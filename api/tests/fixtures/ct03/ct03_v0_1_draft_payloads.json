@@ -1,0 +1,381 @@
+{
+  "document": {
+    "contract_id": "CT-03",
+    "version": "0.1",
+    "date": "2026-10-29",
+    "requirement_status": "approved",
+    "contract_status": "draft",
+    "implementation_status": "not_started",
+    "endpoint_availability": "not_available",
+    "notice": "All identifiers and data are synthetic. Payloads are proposed examples for Team 3 and Team 5 contract review; they are not evidence of an implemented endpoint."
+  },
+  "proposed_endpoint": {
+    "method": "POST",
+    "path": "/internal/v1/engineering/import",
+    "owner": "team3",
+    "caller": "team5",
+    "status": "proposed_not_implemented"
+  },
+  "proposed_headers": {
+    "Authorization": "Bearer <workload-credential>",
+    "Content-Type": "application/json",
+    "Idempotency-Key": "delivery-example-0001",
+    "X-Correlation-ID": "correlation-example-0001"
+  },
+  "examples": {
+    "repository_import": {
+      "schema_version": "1",
+      "organization_id": "org-example-01",
+      "connection_id": "connection-example-github-01",
+      "delivery_id": "delivery-example-repository-0001",
+      "correlation_id": "correlation-example-sync-0001",
+      "entity_type": "repository",
+      "operation": "upsert",
+      "source": {
+        "provider": "github",
+        "account_id": "installation-example-1001",
+        "external_id": "101001",
+        "parent_external_id": null,
+        "revision": "repository-revision-20261029T060000Z"
+      },
+      "references": {
+        "project_id": "project-example-01",
+        "repository_id": null,
+        "pull_request_id": null
+      },
+      "record": {
+        "provider_repository_id": "101001",
+        "owner_login": "nexora-example",
+        "name": "platform-api-example",
+        "full_name": "nexora-example/platform-api-example",
+        "html_url": "https://github.example.invalid/nexora-example/platform-api-example",
+        "default_branch": "main",
+        "visibility": "private",
+        "archived": false,
+        "disabled": false,
+        "provider_created_at": "2026-09-01T08:00:00Z",
+        "provider_updated_at": "2026-10-29T06:00:00Z"
+      },
+      "observed_at": "2026-10-29T06:00:02Z",
+      "sent_at": "2026-10-29T06:00:05Z"
+    },
+    "branch_import": {
+      "schema_version": "1",
+      "organization_id": "org-example-01",
+      "connection_id": "connection-example-github-01",
+      "delivery_id": "delivery-example-branch-0001",
+      "correlation_id": "correlation-example-sync-0001",
+      "entity_type": "branch",
+      "operation": "upsert",
+      "source": {
+        "provider": "github",
+        "account_id": "installation-example-1001",
+        "external_id": "101001:refs/heads/main",
+        "parent_external_id": "101001",
+        "revision": "0123456789abcdef0123456789abcdef01234567"
+      },
+      "references": {
+        "project_id": "project-example-01",
+        "repository_id": "repository-example-01",
+        "pull_request_id": null
+      },
+      "record": {
+        "provider_repository_id": "101001",
+        "name": "main",
+        "head_sha": "0123456789abcdef0123456789abcdef01234567",
+        "is_default": true,
+        "protected": true,
+        "provider_updated_at": "2026-10-29T06:02:00Z"
+      },
+      "observed_at": "2026-10-29T06:02:02Z",
+      "sent_at": "2026-10-29T06:02:04Z"
+    },
+    "commit_import": {
+      "schema_version": "1",
+      "organization_id": "org-example-01",
+      "connection_id": "connection-example-github-01",
+      "delivery_id": "delivery-example-commit-0001",
+      "correlation_id": "correlation-example-sync-0001",
+      "entity_type": "commit",
+      "operation": "upsert",
+      "source": {
+        "provider": "github",
+        "account_id": "installation-example-1001",
+        "external_id": "0123456789abcdef0123456789abcdef01234567",
+        "parent_external_id": "101001",
+        "revision": "0123456789abcdef0123456789abcdef01234567"
+      },
+      "references": {
+        "project_id": "project-example-01",
+        "repository_id": "repository-example-01",
+        "pull_request_id": null
+      },
+      "record": {
+        "provider_repository_id": "101001",
+        "sha": "0123456789abcdef0123456789abcdef01234567",
+        "parent_shas": [
+          "89abcdef0123456789abcdef0123456789abcdef"
+        ],
+        "message": "Example change for CT-03 contract testing",
+        "author": {
+          "name": "Example Developer",
+          "email": "developer@example.invalid",
+          "provider_user_id": "501001"
+        },
+        "committer": {
+          "name": "Example Developer",
+          "email": "developer@example.invalid",
+          "provider_user_id": "501001"
+        },
+        "authored_at": "2026-10-29T05:55:00Z",
+        "committed_at": "2026-10-29T05:56:00Z",
+        "html_url": "https://github.example.invalid/nexora-example/platform-api-example/commit/0123456789abcdef0123456789abcdef01234567"
+      },
+      "observed_at": "2026-10-29T06:02:02Z",
+      "sent_at": "2026-10-29T06:02:05Z"
+    },
+    "pull_request_import": {
+      "schema_version": "1",
+      "organization_id": "org-example-01",
+      "connection_id": "connection-example-github-01",
+      "delivery_id": "delivery-example-pr-0042-revision-08",
+      "correlation_id": "correlation-example-webhook-2042",
+      "entity_type": "pull_request",
+      "operation": "upsert",
+      "source": {
+        "provider": "github",
+        "account_id": "installation-example-1001",
+        "external_id": "2042001",
+        "parent_external_id": "101001",
+        "revision": "pr-2042001-updated-20261029T061500Z"
+      },
+      "references": {
+        "project_id": "project-example-01",
+        "repository_id": "repository-example-01",
+        "pull_request_id": null
+      },
+      "record": {
+        "provider_repository_id": "101001",
+        "provider_pull_request_id": "2042001",
+        "number": 42,
+        "title": "Add example tenant validation",
+        "body": "Synthetic pull-request body for CT-03 contract review.",
+        "state": "open",
+        "draft": false,
+        "source_branch": "feature/example-tenant-validation",
+        "target_branch": "main",
+        "head_sha": "0123456789abcdef0123456789abcdef01234567",
+        "base_sha": "89abcdef0123456789abcdef0123456789abcdef",
+        "author_external_id": "501001",
+        "created_at": "2026-10-29T06:05:00Z",
+        "updated_at": "2026-10-29T06:15:00Z",
+        "closed_at": null,
+        "merged_at": null,
+        "merge_commit_sha": null,
+        "html_url": "https://github.example.invalid/nexora-example/platform-api-example/pull/42"
+      },
+      "observed_at": "2026-10-29T06:15:01Z",
+      "sent_at": "2026-10-29T06:15:04Z"
+    },
+    "changed_file_import": {
+      "schema_version": "1",
+      "organization_id": "org-example-01",
+      "connection_id": "connection-example-github-01",
+      "delivery_id": "delivery-example-pr-0042-file-0001",
+      "correlation_id": "correlation-example-webhook-2042",
+      "entity_type": "changed_file",
+      "operation": "upsert",
+      "source": {
+        "provider": "github",
+        "account_id": "installation-example-1001",
+        "external_id": "2042001:src/security/tenant_context.py",
+        "parent_external_id": "2042001",
+        "revision": "0123456789abcdef0123456789abcdef01234567"
+      },
+      "references": {
+        "project_id": "project-example-01",
+        "repository_id": "repository-example-01",
+        "pull_request_id": "pull-request-example-42"
+      },
+      "record": {
+        "provider_repository_id": "101001",
+        "provider_pull_request_id": "2042001",
+        "path": "src/security/tenant_context.py",
+        "previous_path": null,
+        "status": "modified",
+        "additions": 18,
+        "deletions": 4,
+        "changes": 22,
+        "patch_availability": "available",
+        "patch": "@@ -10,2 +10,3 @@\n-# synthetic old line\n+# synthetic new line\n+# example only"
+      },
+      "observed_at": "2026-10-29T06:15:02Z",
+      "sent_at": "2026-10-29T06:15:05Z"
+    },
+    "changed_file_binary_example": {
+      "schema_version": "1",
+      "organization_id": "org-example-01",
+      "connection_id": "connection-example-github-01",
+      "delivery_id": "delivery-example-pr-0042-file-0002",
+      "correlation_id": "correlation-example-webhook-2042",
+      "entity_type": "changed_file",
+      "operation": "upsert",
+      "source": {
+        "provider": "github",
+        "account_id": "installation-example-1001",
+        "external_id": "2042001:docs/example-diagram.png",
+        "parent_external_id": "2042001",
+        "revision": "0123456789abcdef0123456789abcdef01234567"
+      },
+      "references": {
+        "project_id": "project-example-01",
+        "repository_id": "repository-example-01",
+        "pull_request_id": "pull-request-example-42"
+      },
+      "record": {
+        "provider_repository_id": "101001",
+        "provider_pull_request_id": "2042001",
+        "path": "docs/example-diagram.png",
+        "previous_path": null,
+        "status": "modified",
+        "additions": 0,
+        "deletions": 0,
+        "changes": 0,
+        "patch_availability": "binary",
+        "patch": null
+      },
+      "observed_at": "2026-10-29T06:15:02Z",
+      "sent_at": "2026-10-29T06:15:05Z"
+    },
+    "review_import": {
+      "schema_version": "1",
+      "organization_id": "org-example-01",
+      "connection_id": "connection-example-github-01",
+      "delivery_id": "delivery-example-review-7001",
+      "correlation_id": "correlation-example-webhook-2077",
+      "entity_type": "review",
+      "operation": "upsert",
+      "source": {
+        "provider": "github",
+        "account_id": "installation-example-1001",
+        "external_id": "7001",
+        "parent_external_id": "2042001",
+        "revision": "review-7001-submitted-20261029T062000Z"
+      },
+      "references": {
+        "project_id": "project-example-01",
+        "repository_id": "repository-example-01",
+        "pull_request_id": "pull-request-example-42"
+      },
+      "record": {
+        "provider_repository_id": "101001",
+        "provider_pull_request_id": "2042001",
+        "provider_review_id": "7001",
+        "reviewer_external_id": "501002",
+        "state": "approved",
+        "body": "Synthetic approval for CT-03 contract testing.",
+        "commit_sha": "0123456789abcdef0123456789abcdef01234567",
+        "submitted_at": "2026-10-29T06:20:00Z",
+        "html_url": "https://github.example.invalid/nexora-example/platform-api-example/pull/42#pullrequestreview-7001"
+      },
+      "observed_at": "2026-10-29T06:20:01Z",
+      "sent_at": "2026-10-29T06:20:03Z"
+    }
+  },
+  "acknowledgments": {
+    "applied": {
+      "receipt_id": "receipt-example-pr-0042-revision-08",
+      "delivery_id": "delivery-example-pr-0042-revision-08",
+      "status": "applied",
+      "canonical": {
+        "owner_team": "team3",
+        "type": "pull_request",
+        "id": "pull-request-example-42",
+        "organization_id": "org-example-01",
+        "revision": "pr-revision-08"
+      },
+      "request_id": "request-example-2042",
+      "correlation_id": "correlation-example-webhook-2042"
+    },
+    "duplicate": {
+      "receipt_id": "receipt-example-pr-0042-revision-08",
+      "delivery_id": "delivery-example-pr-0042-revision-08",
+      "status": "duplicate",
+      "canonical": {
+        "owner_team": "team3",
+        "type": "pull_request",
+        "id": "pull-request-example-42",
+        "organization_id": "org-example-01",
+        "revision": "pr-revision-08"
+      },
+      "request_id": "request-example-2042-retry-01",
+      "correlation_id": "correlation-example-webhook-2042"
+    },
+    "ignored_stale": {
+      "receipt_id": "receipt-example-pr-0042-stale-01",
+      "delivery_id": "delivery-example-pr-0042-revision-07",
+      "status": "ignored_stale",
+      "canonical": {
+        "owner_team": "team3",
+        "type": "pull_request",
+        "id": "pull-request-example-42",
+        "organization_id": "org-example-01",
+        "revision": "pr-revision-08"
+      },
+      "request_id": "request-example-2042-stale-01",
+      "correlation_id": "correlation-example-webhook-2042"
+    }
+  },
+  "errors": {
+    "parent_not_ready": {
+      "error": {
+        "code": "PARENT_NOT_READY",
+        "message": "The parent repository or pull-request mapping is not available.",
+        "retryable": true,
+        "details": {
+          "entity_type": "changed_file",
+          "parent_external_id": "2042001"
+        }
+      },
+      "request_id": "request-example-parent-0001",
+      "correlation_id": "correlation-example-webhook-2042"
+    },
+    "schema_validation_failed": {
+      "error": {
+        "code": "SCHEMA_VALIDATION_FAILED",
+        "message": "The request does not conform to CT-03 schema version 1.",
+        "retryable": false,
+        "details": {
+          "field": "record.head_sha",
+          "reason": "required"
+        }
+      },
+      "request_id": "request-example-validation-0001",
+      "correlation_id": "correlation-example-sync-0001"
+    },
+    "idempotency_conflict": {
+      "error": {
+        "code": "IDEMPOTENCY_CONFLICT",
+        "message": "The idempotency key was previously used with a different request fingerprint.",
+        "retryable": false,
+        "details": {
+          "delivery_id": "delivery-example-pr-0042-revision-08"
+        }
+      },
+      "request_id": "request-example-conflict-0001",
+      "correlation_id": "correlation-example-webhook-2042"
+    },
+    "canonical_service_unavailable": {
+      "error": {
+        "code": "CANONICAL_SERVICE_UNAVAILABLE",
+        "message": "The canonical engineering-data service is temporarily unavailable.",
+        "retryable": true,
+        "details": {
+          "retry_after_seconds": 30
+        }
+      },
+      "request_id": "request-example-unavailable-0001",
+      "correlation_id": "correlation-example-sync-0001"
+    }
+  }
+}

@@ -29,3 +29,13 @@ Team 3 consumes normalized engineering data from the platform's integration laye
 
 To provide actionable engineering insights, improve visibility into software delivery, connect work to code, and help teams identify potential risks before changes reach production.
 
+## Documentation
+
+| Document | Role |
+|---|---|
+| [Team 3 canonical data model](api/docs/team3-canonical-data-model.md) | Authoritative entity catalogue, relationships, and boundaries |
+| [CDM design review](api/docs/team3-canonical-data-model-design-review.md) | Decisions for branch membership, actors, scope, metrics, and project references |
+| [ERD deviations](api/docs/eng-001-erd-deviations.md) | Where the schema differs from the original engineering diagram |
+| [Phase 1 migration preflight](api/docs/eng001-phase1-migration-preflight.md) | Read-only checks for revisions `eng001_0003` through `eng001_0007` |
+| [Build and deployment implementation](api/docs/eng001-build-deployment-implementation.md) | `eng001_0008` tables for canonical builds and deployments |
+

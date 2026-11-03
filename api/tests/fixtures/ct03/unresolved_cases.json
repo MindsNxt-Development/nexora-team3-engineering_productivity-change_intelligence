@@ -1,0 +1,99 @@
+{
+  "contract_id": "CT-03",
+  "version": "0.1",
+  "contract_status": "draft",
+  "notice": "CT-03 version 0.1 is a draft. expected_outcome stays unresolved until the named decision is approved. Example values are copied from the draft fixtures. This file does not define ingestion behavior.",
+  "cases": [
+    {
+      "id": "branch-canonical-repository-reference",
+      "fixture": "branch_import",
+      "field": "references.repository_id",
+      "example_value": "repository-example-01",
+      "decision": "CT03-D03",
+      "expected_outcome": "unresolved"
+    },
+    {
+      "id": "changed-file-canonical-pull-request-reference",
+      "fixture": "changed_file_import",
+      "field": "references.pull_request_id",
+      "example_value": "pull-request-example-42",
+      "decision": "CT03-D03",
+      "expected_outcome": "unresolved"
+    },
+    {
+      "id": "review-canonical-pull-request-reference",
+      "fixture": "review_import",
+      "field": "references.pull_request_id",
+      "example_value": "pull-request-example-42",
+      "decision": "CT03-D03",
+      "expected_outcome": "unresolved"
+    },
+    {
+      "id": "branch-external-id-format",
+      "fixture": "branch_import",
+      "field": "source.external_id",
+      "example_value": "101001:refs/heads/main",
+      "decision": "CT03-D03",
+      "expected_outcome": "unresolved"
+    },
+    {
+      "id": "changed-file-external-id-format",
+      "fixture": "changed_file_import",
+      "field": "source.external_id",
+      "example_value": "2042001:src/security/tenant_context.py",
+      "decision": "CT03-D03",
+      "expected_outcome": "unresolved"
+    },
+    {
+      "id": "commit-branch-parent",
+      "fixture": "commit_import",
+      "field": null,
+      "record_omits": "branch_id",
+      "example_value": null,
+      "decision": "CT03-D05",
+      "expected_outcome": "unresolved",
+      "note": "The draft commit record has no branch. The current model requires commit.branch_id."
+    },
+    {
+      "id": "cross-tenant-organization-proof",
+      "fixture": null,
+      "field": null,
+      "example_value": null,
+      "decision": "CT03-D02",
+      "expected_outcome": "unresolved",
+      "note": "The draft examples contain one organization. No second-tenant payload is included."
+    },
+    {
+      "id": "patch-text-storage",
+      "fixture": "changed_file_import",
+      "field": "record.patch",
+      "example_value": "@@ -10,2 +10,3 @@\n-# synthetic old line\n+# synthetic new line\n+# example only",
+      "decision": "CT03-D06",
+      "expected_outcome": "unresolved"
+    },
+    {
+      "id": "missing-parent-error-code",
+      "fixture": "errors.parent_not_ready",
+      "field": "error.code",
+      "example_value": "PARENT_NOT_READY",
+      "decision": "CT03-D08",
+      "expected_outcome": "unresolved"
+    },
+    {
+      "id": "duplicate-delivery-status",
+      "fixture": "acknowledgments.duplicate",
+      "field": "status",
+      "example_value": "duplicate",
+      "decision": "durable delivery receipt semantics",
+      "expected_outcome": "unresolved"
+    },
+    {
+      "id": "stale-update-status",
+      "fixture": "acknowledgments.ignored_stale",
+      "field": "status",
+      "example_value": "ignored_stale",
+      "decision": "CT03-D05",
+      "expected_outcome": "unresolved"
+    }
+  ]
+}
