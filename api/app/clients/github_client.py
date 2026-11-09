@@ -243,6 +243,10 @@ class GitHubClient:
             return NotFoundError(
                 "Pull request files or reviews were not found for this pull request."
             )
+        if path.endswith("/timeline") and "/issues/" in path:
+            return NotFoundError(
+                "Issue timeline was not found or is not accessible with this token."
+            )
         if path.endswith("/commits") or "/commits?" in path or "/commits/" in path:
             return NotFoundError(
                 "Branch or commit reference was not found for this repository."
@@ -478,6 +482,31 @@ class GitHubClient:
         payload = response.json()
         if not isinstance(payload, list):
             raise GitHubAPIError("Unexpected GitHub pull request reviews response.")
+        return payload, has_next_page(response.headers.get("Link"))
+
+    async def list_issue_timeline(
+        self,
+        owner: str,
+        repo: str,
+        issue_number: int,
+        *,
+        page: int = 1,
+        per_page: int = 100,
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """GET /repos/{owner}/{repo}/issues/{issue_number}/timeline.
+
+        Returns one page of timeline events and whether Link indicates another page.
+        Uses the same authenticated client, retries, and rate-limit handling as other
+        list endpoints. Prefer per_page=100 for enrichment budgets.
+        """
+        response = await self.request(
+            "GET",
+            f"/repos/{owner}/{repo}/issues/{issue_number}/timeline",
+            params=github_list_params(page=page, per_page=per_page),
+        )
+        payload = response.json()
+        if not isinstance(payload, list):
+            raise GitHubAPIError("Unexpected GitHub issue timeline response.")
         return payload, has_next_page(response.headers.get("Link"))
 
     async def list_active_organisation_memberships(self) -> list[dict[str, Any]]:

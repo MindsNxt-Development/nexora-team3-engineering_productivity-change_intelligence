@@ -10,6 +10,7 @@ export function AppShell() {
             Connection
           </NavLink>
           <NavLink to="/repositories">Repositories</NavLink>
+          <NavLink to="/analytics">Analytics</NavLink>
         </nav>
       </header>
       <main className="page">

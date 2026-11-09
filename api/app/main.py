@@ -31,9 +31,8 @@ app = FastAPI(
     title=settings.app_name,
     version="0.1.0",
     description=(
-        "Module 1: Repository & Engineering Data Management. "
-        "Phases 1–5 — GitHub connection, live engineering data retrieval, "
-        "pagination and resilient error handling."
+        "Nexora Team 3 API — Module 1 GitHub engineering data and "
+        "Module 2 Phase 1 live PR workflow analytics."
     ),
 )
 

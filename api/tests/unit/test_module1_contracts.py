@@ -22,6 +22,7 @@ EXPECTED_PATHS = {
     "/api/v1/repositories/{owner}/{repo}/pull-requests/{number}",
     "/api/v1/repositories/{owner}/{repo}/pull-requests/{number}/files",
     "/api/v1/repositories/{owner}/{repo}/pull-requests/{number}/reviews",
+    "/api/v1/analytics/repositories/{owner}/{repo}/pr-workflow",
 }
 
 

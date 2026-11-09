@@ -72,6 +72,27 @@ Phase 5 hardens direct GitHub retrieval without changing API contracts:
 - Rate-limit responses may include a `Retry-After` header when GitHub provides one.
 - Standardized pagination helpers (`page` ≥ 1, `per_page` ≤ 100, Link-header `has_next`).
 
+## Module 2 — Live PR workflow analytics (Phases 1–2e)
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/api/v1/analytics/repositories/{owner}/{repo}/pr-workflow` | Bounded live PR workflow metrics |
+
+Query params: `from`, `to` (UTC ISO-8601 or `YYYY-MM-DD`; interval `[from, to)`).
+Defaults to the last 30 days when omitted.
+
+Includes Phase 1 metrics plus:
+
+- Timeline enrichment diagnostics (`timeline_enrichment`)
+- Ready-for-review cycle / first-review timing with created-at fallbacks
+- Reopening summary (`reopen_summary`)
+- Review-request waiting time (`review_request_wait`)
+
+Full metric definitions, PAT needs, request bounds, and completeness rules:
+[docs/MODULE2_PR_WORKFLOW_ANALYTICS.md](docs/MODULE2_PR_WORKFLOW_ANALYTICS.md).
+
+Engineering records are **not** persisted.
+
 ### Caching decision
 
 **No application cache is introduced.** Direct retrieval remains correct because:

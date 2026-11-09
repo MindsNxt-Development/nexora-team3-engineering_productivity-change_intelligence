@@ -39,6 +39,17 @@ class Settings(BaseSettings):
         description="Path to the encrypted local GitHub credential file.",
     )
 
+    # Module 2 Phase 1 — live analytics request bounds (no persistence / workers).
+    analytics_max_open_prs: int = Field(default=30, ge=1, le=100)
+    analytics_max_closed_prs: int = Field(default=30, ge=1, le=100)
+    analytics_max_closed_pages: int = Field(default=2, ge=1, le=5)
+    analytics_max_detail_fetches: int = Field(default=30, ge=1, le=100)
+    analytics_max_review_fetches: int = Field(default=30, ge=1, le=100)
+    analytics_reviews_per_page: int = Field(default=100, ge=1, le=100)
+    # Module 2 Phase 2a — bounded GitHub timeline enrichment.
+    analytics_max_timeline_prs: int = Field(default=30, ge=0, le=100)
+    analytics_max_timeline_pages: int = Field(default=2, ge=1, le=5)
+
     @property
     def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]

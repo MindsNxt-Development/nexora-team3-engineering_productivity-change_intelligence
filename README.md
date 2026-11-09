@@ -2,12 +2,12 @@
 
 ## Current milestone
 
-**Module 1 complete (Phases 1–6):** GitHub organisation connection and live
-repository / branch / commit / pull-request / changed-file / review retrieval,
-with resilient pagination and error handling.
+**Module 1 complete.** **Module 2 Phases 1–2e complete on this branch:** live
+single-repository PR workflow analytics with timeline enrichment, ready-for-review
+cycle/first-review timing (with created-at fallbacks), reopening summary, and
+review-request waiting time.
 
-Module 2 analytics (DORA, productivity metrics, Change Intelligence, RCA) are
-**out of scope** for this milestone.
+Deferred: PostgreSQL sync, DORA, Team 1/2 joins, Change Intelligence, RCA.
 
 ## Architecture
 
@@ -53,7 +53,7 @@ Open http://127.0.0.1:5173 (or http://localhost:5173). Vite proxies `/api` to th
    - **Organisation → Members: Read**
    - **Repository → Metadata: Read**
    - **Repository → Contents: Read** (branches / commits)
-   - **Repository → Pull requests: Read** (PRs / files / reviews)
+   - **Repository → Pull requests: Read** (PRs / files / reviews / timeline events)
 3. Enter only the PAT in **Connection**. Nexora discovers eligible organisations.
 4. If multiple organisations are eligible, choose one from the dropdown.
 5. Use **Repositories** to browse live data. **Disconnect** removes the local encrypted credential file (it does not revoke the GitHub PAT).
@@ -70,6 +70,20 @@ Open http://127.0.0.1:5173 (or http://localhost:5173). Vite proxies `/api` to th
 | Reviews | Reviewer, state, body, submitted time |
 | Reliability | Pagination (`page`, `per_page` ≤ 100), rate-limit / auth / timeout handling |
 
+## Module 2 capabilities
+
+| Area | Behaviour |
+|---|---|
+| Analytics page | Single-repo date-range PR workflow dashboard |
+| Phase 1 metrics | Open age, size, throughput, cycle time, time to first review, review activity |
+| Timeline (2a) | Bounded issue timeline enrichment + event normalization |
+| Ready-for-review (2b) | Primary ready-based cycle/TTFR with created-at fallback + basis labels |
+| Reopening (2c) | Confirmed `reopened` event counts; unavailable ≠ zero |
+| Review-request wait (2d) | Matched individual request→review waits only |
+
+See [api/docs/MODULE2_PR_WORKFLOW_ANALYTICS.md](api/docs/MODULE2_PR_WORKFLOW_ANALYTICS.md)
+for formulas, bounds, PAT needs, and completeness rules.
+
 ## Credential storage (local prototype)
 
 - Credentials are encrypted with Fernet and stored in `api/data/github_connection.enc`.
@@ -81,14 +95,16 @@ Open http://127.0.0.1:5173 (or http://localhost:5173). Vite proxies `/api` to th
 
 ```
 api/app/
-  api/v1/           # HTTP routes (integrations, repositories, health)
-  clients/          # GitHub REST client
+  api/v1/           # HTTP routes (integrations, repositories, analytics, health)
+  clients/          # GitHub REST client (incl. issue timeline)
   core/             # Settings, security, exceptions
   schemas/          # Pydantic contracts
-  services/         # Connection, credential store, repository service
+  services/         # Connection, repository, analytics, timeline helpers
+  docs/             # Module 2 analytics reference
 ui/src/
   features/github-connection/   # Connection screen
   features/repositories/        # Repositories / branches / PRs
+  features/analytics/           # Module 2 Analytics page
   services/                     # FastAPI client layer (never GitHub)
 ```
 
@@ -113,5 +129,6 @@ cd ui && npm test && npm run typecheck && npm run build
 
 - Single-user local credential file (not a multi-tenant secret manager).
 - GitHub may omit patch text for large or binary files.
-- No application cache (by design for Module 1).
-- No Module 2 analytics in this milestone.
+- No application cache (by design).
+- Analytics samples are bounded for rate-limit safety and may be incomplete.
+- Team-only review requests are not mapped to individual waiting times.
