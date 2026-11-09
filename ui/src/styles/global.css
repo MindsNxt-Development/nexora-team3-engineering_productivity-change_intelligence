@@ -1,0 +1,537 @@
+:root {
+  color-scheme: light;
+  --nx-bg: #f3f0e8;
+  --nx-surface: #fffdf8;
+  --nx-ink: #1c2430;
+  --nx-muted: #5b6573;
+  --nx-accent: #0f6a5a;
+  --nx-accent-soft: #d7ebe5;
+  --nx-border: #d7d0c3;
+  --nx-danger: #9b2c2c;
+  --nx-font-display: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+  --nx-font-body: "Segoe UI", "Helvetica Neue", Helvetica, Arial, sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+}
+
+body {
+  margin: 0;
+  font-family: var(--nx-font-body);
+  color: var(--nx-ink);
+  background:
+    radial-gradient(circle at top left, rgba(15, 106, 90, 0.12), transparent 40%),
+    linear-gradient(180deg, #f7f4ec 0%, #ebe6da 100%);
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+button,
+input {
+  font: inherit;
+}
+
+.app-shell {
+  min-height: 100vh;
+  display: grid;
+  grid-template-rows: auto 1fr;
+}
+
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1rem 1.5rem;
+  border-bottom: 1px solid var(--nx-border);
+  background: rgba(255, 253, 248, 0.85);
+  backdrop-filter: blur(8px);
+}
+
+.brand {
+  font-family: var(--nx-font-display);
+  font-size: 1.35rem;
+  letter-spacing: 0.02em;
+}
+
+.nav {
+  display: flex;
+  gap: 1rem;
+  color: var(--nx-muted);
+}
+
+.nav a.active,
+.nav a:hover {
+  color: var(--nx-accent);
+}
+
+.page {
+  width: min(1120px, calc(100% - 2rem));
+  margin: 2rem auto;
+}
+
+.panel {
+  background: var(--nx-surface);
+  border: 1px solid var(--nx-border);
+  padding: 1.5rem;
+}
+
+.panel h1 {
+  margin: 0 0 0.5rem;
+  font-family: var(--nx-font-display);
+  font-size: 2rem;
+  font-weight: 600;
+}
+
+.panel p {
+  margin: 0;
+  color: var(--nx-muted);
+  line-height: 1.5;
+}
+
+.status-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-top: 1.25rem;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.35rem 0.7rem;
+  background: var(--nx-accent-soft);
+  color: var(--nx-accent);
+  border: 1px solid transparent;
+}
+
+.chip.warn {
+  background: #f8e8e8;
+  color: var(--nx-danger);
+}
+
+.muted {
+  color: var(--nx-muted);
+}
+
+.error-text {
+  color: var(--nx-danger);
+  margin-top: 1rem;
+}
+
+.success-text {
+  color: var(--nx-accent);
+  margin-top: 1rem;
+}
+
+.github-panel {
+  display: grid;
+  gap: 1.25rem;
+}
+
+.github-brand {
+  display: flex;
+  gap: 1rem;
+  align-items: flex-start;
+}
+
+.github-mark {
+  width: 2.5rem;
+  height: 2.5rem;
+  flex-shrink: 0;
+  color: #24292f;
+  margin-top: 0.2rem;
+}
+
+.status-card {
+  border: 1px solid var(--nx-border);
+  background: rgba(255, 255, 255, 0.55);
+  padding: 1rem;
+}
+
+.status-card .status-row {
+  margin-top: 0;
+}
+
+.status-detail {
+  margin-top: 0.75rem !important;
+}
+
+.connect-form {
+  display: grid;
+  gap: 1rem;
+}
+
+.field {
+  display: grid;
+  gap: 0.4rem;
+}
+
+.field span {
+  font-size: 0.95rem;
+  color: var(--nx-ink);
+}
+
+.field input,
+.field select {
+  width: 100%;
+  border: 1px solid var(--nx-border);
+  background: #fff;
+  color: var(--nx-ink);
+  padding: 0.7rem 0.8rem;
+}
+
+.field-hint {
+  font-size: 0.85rem;
+  line-height: 1.4;
+}
+
+.token-field {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 0.5rem;
+}
+
+.actions {
+  display: flex;
+  gap: 0.75rem;
+}
+
+.button {
+  border: 1px solid var(--nx-border);
+  background: #fff;
+  color: var(--nx-ink);
+  padding: 0.7rem 1rem;
+  cursor: pointer;
+}
+
+.button:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.button.primary {
+  background: var(--nx-accent);
+  border-color: var(--nx-accent);
+  color: #fff;
+  justify-self: start;
+}
+
+.button.danger {
+  background: #fff;
+  border-color: var(--nx-danger);
+  color: var(--nx-danger);
+}
+
+.button.ghost {
+  background: transparent;
+}
+
+.repo-panel {
+  display: grid;
+  gap: 1.25rem;
+}
+
+.repo-header {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  align-items: flex-start;
+}
+
+.repo-header h1 {
+  margin-bottom: 0.35rem;
+}
+
+.repo-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 1rem;
+}
+
+.repo-card {
+  border: 1px solid var(--nx-border);
+  background: rgba(255, 255, 255, 0.55);
+  padding: 1rem;
+  display: grid;
+  gap: 0.75rem;
+}
+
+.repo-card-top {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  align-items: flex-start;
+}
+
+.repo-name {
+  margin: 0;
+  font-family: var(--nx-font-display);
+  font-size: 1.25rem;
+}
+
+.repo-full-name {
+  margin-top: 0.25rem !important;
+  font-size: 0.9rem;
+}
+
+.repo-description {
+  margin: 0;
+  color: var(--nx-ink);
+  line-height: 1.45;
+}
+
+.repo-meta {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.75rem;
+  margin: 0;
+}
+
+.repo-meta div {
+  display: grid;
+  gap: 0.2rem;
+}
+
+.repo-meta dt {
+  font-size: 0.8rem;
+  color: var(--nx-muted);
+}
+
+.repo-meta dd {
+  margin: 0;
+  color: var(--nx-ink);
+}
+
+.repo-link {
+  color: var(--nx-accent);
+  font-weight: 600;
+  width: fit-content;
+}
+
+.repo-state {
+  display: grid;
+  gap: 0.75rem;
+  justify-items: start;
+}
+
+.pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.detail-grid {
+  display: grid;
+  grid-template-columns: minmax(220px, 0.9fr) minmax(0, 1.4fr);
+  gap: 1rem;
+}
+
+.detail-panel {
+  border: 1px solid var(--nx-border);
+  background: rgba(255, 255, 255, 0.55);
+  padding: 1rem;
+  display: grid;
+  gap: 0.85rem;
+  align-content: start;
+}
+
+.detail-panel h2 {
+  margin: 0;
+  font-family: var(--nx-font-display);
+  font-size: 1.2rem;
+}
+
+.detail-panel-header {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.75rem;
+  align-items: center;
+}
+
+.filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.button.ghost.active-filter {
+  border-color: var(--nx-accent);
+  background: var(--nx-accent-soft);
+  color: var(--nx-accent);
+}
+
+.pr-layout {
+  display: grid;
+  grid-template-columns: minmax(240px, 0.95fr) minmax(0, 1.35fr);
+  gap: 1rem;
+}
+
+.pr-list,
+.file-list,
+.review-list,
+.branch-list,
+.commit-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.5rem;
+}
+
+.pr-detail {
+  display: grid;
+  gap: 1rem;
+}
+
+.pr-detail h3 {
+  margin: 0 0 0.5rem;
+  font-family: var(--nx-font-display);
+  font-size: 1.05rem;
+}
+
+.file-item,
+.review-item {
+  border: 1px solid var(--nx-border);
+  background: #fff;
+  padding: 0.8rem;
+  display: grid;
+  gap: 0.55rem;
+}
+
+.file-top {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.75rem;
+  align-items: flex-start;
+}
+
+.file-name {
+  margin: 0;
+  font-weight: 600;
+  word-break: break-word;
+}
+
+.patch-preview {
+  margin: 0;
+  max-height: 18rem;
+  overflow: auto;
+  padding: 0.75rem;
+  border: 1px solid var(--nx-border);
+  background: #1c2430;
+  color: #f3f0e8;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.78rem;
+  line-height: 1.4;
+  white-space: pre-wrap;
+}
+
+.detail-panel .status-row {
+  margin-top: 0;
+}
+
+.branch-item {
+  width: 100%;
+  text-align: left;
+  border: 1px solid var(--nx-border);
+  background: #fff;
+  padding: 0.7rem 0.8rem;
+  cursor: pointer;
+  display: grid;
+  gap: 0.45rem;
+}
+
+.branch-item.active {
+  border-color: var(--nx-accent);
+  background: var(--nx-accent-soft);
+}
+
+.branch-name {
+  font-weight: 600;
+}
+
+.commit-item {
+  border: 1px solid var(--nx-border);
+  background: #fff;
+  padding: 0.8rem;
+  display: grid;
+  gap: 0.5rem;
+}
+
+.commit-top {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.75rem;
+  align-items: flex-start;
+}
+
+.commit-message {
+  margin: 0;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.commit-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  align-items: center;
+  color: var(--nx-muted);
+  font-size: 0.92rem;
+}
+
+.commit-avatar {
+  border-radius: 999px;
+}
+
+.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.85rem;
+}
+
+@media (max-width: 640px) {
+  .github-brand {
+    flex-direction: column;
+  }
+
+  .token-field {
+    grid-template-columns: 1fr;
+  }
+
+  .button.primary {
+    width: 100%;
+  }
+
+  .repo-header,
+  .repo-card-top {
+    flex-direction: column;
+  }
+
+  .repo-meta {
+    grid-template-columns: 1fr;
+  }
+
+  .detail-grid,
+  .pr-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .commit-top,
+  .file-top {
+    flex-direction: column;
+  }
+}
