@@ -120,3 +120,9 @@ class CredentialStoreError(AppError):
 class NotFoundError(AppError):
     def __init__(self, message: str = "Resource not found.") -> None:
         super().__init__(message, code="not_found")
+
+
+class GitHubConnectionNotFoundError(NotFoundError):
+    def __init__(self, message: str = "GitHub connection was not found.") -> None:
+        super().__init__(message)
+        self.code = "github_connection_not_found"

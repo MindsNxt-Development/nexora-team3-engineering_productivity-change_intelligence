@@ -119,3 +119,75 @@ class RepositoryListQuery(BaseModel):
     )
     sort: str | None = Field(default="updated", description="created|updated|pushed|full_name")
     direction: str | None = Field(default="desc", description="asc|desc")
+
+
+class RepositoryExclusionCounts(BaseModel):
+    """Counts of repositories excluded during organisation discovery."""
+
+    archived: int = 0
+    fork: int = 0
+    disabled: int = 0
+
+
+class OrganisationRepositoryDiscovery(BaseModel):
+    """Complete organisation repository discovery result for org-level metrics.
+
+    ``repositories`` contains only eligible repositories (identity via ``full_name``).
+    Discovery completeness is explicit — truncated/failed walks never claim success.
+    """
+
+    organisation: str
+    repositories: list[RepositorySummary] = Field(default_factory=list)
+    total_discovered: int = 0
+    eligible_count: int = 0
+    excluded: RepositoryExclusionCounts = Field(default_factory=RepositoryExclusionCounts)
+    discovery_complete: bool = False
+    pages_fetched: int = 0
+    truncated: bool = False
+    truncation_notes: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class CatalogueRepository(RepositorySummary):
+    """Unified catalogue entry deduplicated by ``owner/repository`` (full_name)."""
+
+    accessible_via: list[str] = Field(
+        default_factory=list,
+        description="Connection IDs that can access this repository.",
+    )
+    organisations: list[str] = Field(
+        default_factory=list,
+        description="Organisation logins observed for this repository.",
+    )
+
+
+class ConnectionDiscoveryResult(BaseModel):
+    """Per-connection outcome while building the unified catalogue."""
+
+    connection_id: str
+    organisation: str | None = None
+    account_login: str | None = None
+    status: str
+    organisations_discovered: list[str] = Field(default_factory=list)
+    repositories_discovered: int = 0
+    pages_fetched: int = 0
+    discovery_complete: bool = False
+    truncated: bool = False
+    message: str | None = None
+    warnings: list[str] = Field(default_factory=list)
+
+
+class UnifiedRepositoryCatalogue(BaseModel):
+    """Merged repository catalogue across all connected PATs.
+
+    Deduplicated by canonical GitHub identity ``owner/repository`` (full_name).
+    Engineering payloads are never persisted — this is a live discovery result.
+    """
+
+    repositories: list[CatalogueRepository] = Field(default_factory=list)
+    total_repositories: int = 0
+    connection_results: list[ConnectionDiscoveryResult] = Field(default_factory=list)
+    discovery_complete: bool = False
+    truncated: bool = False
+    warnings: list[str] = Field(default_factory=list)
+    message: str | None = None

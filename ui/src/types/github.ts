@@ -1,9 +1,19 @@
-/** TypeScript contracts for Module 1 GitHub integration APIs. */
+/** TypeScript contracts for Module 1 GitHub integration APIs (multi-PAT). */
 
 export interface OrganisationOption {
   login: string;
   name: string | null;
   role: string | null;
+}
+
+export interface GitHubConnectionSummary {
+  connection_id: string;
+  organisation: string | null;
+  organisation_name: string | null;
+  account_login: string | null;
+  membership_verified: boolean;
+  last_validated_at: string | null;
+  status: string;
 }
 
 export interface GitHubStatus {
@@ -16,11 +26,26 @@ export interface GitHubStatus {
   last_validated_at: string | null;
   message: string | null;
   eligible_organisations?: OrganisationOption[];
+  connections?: GitHubConnectionSummary[];
+  connection_id?: string | null;
+}
+
+export interface GitHubConnectionsResponse {
+  connected: boolean;
+  connection_count: number;
+  connections: GitHubConnectionSummary[];
+  message: string | null;
 }
 
 export interface GitHubConnectRequest {
   personal_access_token: string;
   organisation?: string | null;
+}
+
+export interface GitHubValidateRequest {
+  personal_access_token?: string | null;
+  organisation?: string | null;
+  connection_id?: string | null;
 }
 
 export interface GitHubValidationResponse {
@@ -32,6 +57,8 @@ export interface GitHubValidationResponse {
   message: string;
   eligible_organisations?: OrganisationOption[];
   selection_required?: boolean;
+  connection_id?: string | null;
+  status?: string | null;
 }
 
 export interface ApiErrorBody {
@@ -66,6 +93,35 @@ export interface RepositorySummary {
   fork: boolean;
   stargazers_count: number | null;
   forks_count: number | null;
+}
+
+export interface CatalogueRepository extends RepositorySummary {
+  accessible_via: string[];
+  organisations: string[];
+}
+
+export interface ConnectionDiscoveryResult {
+  connection_id: string;
+  organisation: string | null;
+  account_login: string | null;
+  status: string;
+  organisations_discovered: string[];
+  repositories_discovered: number;
+  pages_fetched: number;
+  discovery_complete: boolean;
+  truncated: boolean;
+  message: string | null;
+  warnings: string[];
+}
+
+export interface UnifiedRepositoryCatalogue {
+  repositories: CatalogueRepository[];
+  total_repositories: number;
+  connection_results: ConnectionDiscoveryResult[];
+  discovery_complete: boolean;
+  truncated: boolean;
+  warnings: string[];
+  message: string | null;
 }
 
 export interface RepositoryDetail extends RepositorySummary {

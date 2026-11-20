@@ -106,6 +106,61 @@ class SupportingPullRequest(BaseModel):
     unmatched_review_count: int | None = None
     review_request_data_available: bool = False
     included_in: list[str] = Field(default_factory=list)
+    # Phase 3 unified analytics — repository identity for multi-repo responses.
+    owner: str | None = None
+    repo: str | None = None
+    full_name: str | None = None
+
+
+class UnifiedAnalyticsScope(BaseModel):
+    organisation: str | None = None
+    repository: str | None = None
+    selected_repository_count: int = 0
+    successful_repository_count: int = 0
+    failed_repository_count: int = 0
+    catalogue_repository_count: int = 0
+    catalogue_discovery_complete: bool = False
+    catalogue_truncated: bool = False
+
+
+class UnifiedRepositoryAnalyticsResult(BaseModel):
+    full_name: str
+    owner_login: str
+    name: str
+    status: str
+    connection_id: str | None = None
+    sample_complete: bool = True
+    truncated: bool = False
+    error_code: str | None = None
+    error_message: str | None = None
+    warnings: list[str] = Field(default_factory=list)
+
+
+class UnifiedPrWorkflowAnalyticsResponse(BaseModel):
+    """Combined PR workflow analytics across catalogue repositories."""
+
+    scope: UnifiedAnalyticsScope
+    range_from: datetime
+    range_to: datetime
+    as_of: datetime
+    data_freshness: str = "live_github"
+    open_pr_age: OpenPrAgeMetric
+    pr_size: SizeMetric
+    throughput: CountMetric
+    cycle_time: DurationMetric
+    time_to_first_review: DurationMetric
+    review_activity: ReviewActivityMetric
+    review_request_wait: ReviewRequestWaitMetric | None = None
+    reopen_summary: ReopenSummary | None = None
+    pull_requests: list[SupportingPullRequest] = Field(default_factory=list)
+    repository_results: list[UnifiedRepositoryAnalyticsResult] = Field(
+        default_factory=list
+    )
+    limits: AnalyticsRequestLimits
+    timeline_enrichment: TimelineEnrichmentStatus | None = None
+    partial: bool = False
+    sample_complete: bool = True
+    warnings: list[str] = Field(default_factory=list)
 
 
 class AnalyticsRequestLimits(BaseModel):

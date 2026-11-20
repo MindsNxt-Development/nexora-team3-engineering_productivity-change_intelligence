@@ -11,6 +11,12 @@ api/data/*.enc
 api/data/*.enc.tmp
 !api/data/.gitkeep
 
+# Local SQLite database (Phase 1 foundation)
+api/data/*.db
+api/data/*.db-wal
+api/data/*.db-shm
+api/data/*.db-journal
+
 # Python
 __pycache__/
 *.py[cod]

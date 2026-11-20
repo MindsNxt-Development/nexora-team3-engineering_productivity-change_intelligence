@@ -7,9 +7,12 @@ GitHub remains the source of truth; responses are never persisted.
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import logging
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -56,8 +59,34 @@ class OrganisationDiscoveryResult:
     memberships_by_login: dict[str, dict[str, Any]]
 
 
+@dataclass(frozen=True, slots=True)
+class RepositoryFileContent:
+    """Decoded repository file payload from the GitHub Contents API.
+
+    Used by DORA Discovery Phase 1 for workflow YAML retrieval. Engineering
+    events are not persisted — callers hold this in memory only.
+    """
+
+    path: str
+    name: str
+    sha: str | None
+    size: int | None
+    encoding: str | None
+    content_base64: str | None
+    decoded_text: str | None
+    download_url: str | None
+    html_url: str | None
+    type: str
+    raw: dict[str, Any]
+
+
 class GitHubClient:
-    """Thin async wrapper around the GitHub REST API."""
+    """Thin async wrapper around the GitHub REST API.
+
+    One ``httpx.AsyncClient`` is owned per ``GitHubClient`` instance (request-scoped
+    via FastAPI dependencies). Clients are never shared across PATs/tokens.
+    Call ``aclose()`` at the end of the request lifecycle.
+    """
 
     def __init__(
         self,
@@ -72,6 +101,14 @@ class GitHubClient:
         self._retry_backoff = max(0.0, float(settings.github_api_retry_backoff_seconds))
         self._token = token.strip()
         self._organisation = (organisation or "").strip()
+        self._http: httpx.AsyncClient | None = None
+        self._closed = False
+        # Request-scoped instrumentation / memo (not shared across users).
+        self.http_requests_attempted = 0
+        self.http_requests_completed = 0
+        self.transient_retries = 0
+        self._pr_detail_cache: dict[tuple[str, str, int], dict[str, Any]] = {}
+        self._compare_cache: dict[tuple[str, str, str, str], dict[str, Any]] = {}
 
     @property
     def organisation(self) -> str:
@@ -88,6 +125,36 @@ class GitHubClient:
     def _safe_log_message(self, message: str) -> str:
         return redact_secrets(message, self._token)
 
+    def _ensure_http(self) -> httpx.AsyncClient:
+        if self._closed:
+            raise GitHubUnavailableError("GitHub client has been closed.")
+        if self._http is None:
+            # Connection reuse within this GitHubClient / PAT lifecycle only.
+            self._http = httpx.AsyncClient(
+                base_url=self._base_url,
+                timeout=self._timeout,
+                headers=self._headers(),
+            )
+        return self._http
+
+    def ensure_http_ready(self) -> None:
+        """Eagerly create the shared HTTP session before concurrent awaits."""
+        self._ensure_http()
+
+    async def aclose(self) -> None:
+        """Close the underlying HTTP client. Safe to call multiple times."""
+        self._closed = True
+        client = self._http
+        self._http = None
+        if client is not None:
+            await client.aclose()
+
+    async def __aenter__(self) -> GitHubClient:
+        return self
+
+    async def __aexit__(self, *args: object) -> None:
+        await self.aclose()
+
     async def request(
         self,
         method: str,
@@ -97,23 +164,23 @@ class GitHubClient:
         raise_for_status: bool = True,
     ) -> httpx.Response:
         """Perform one GitHub request with bounded retries for transient failures."""
-        url = f"{self._base_url}{path}"
         attempts = self._transient_retries + 1
         last_error: Exception | None = None
+        http = self._ensure_http()
 
         for attempt in range(attempts):
+            self.http_requests_attempted += 1
             try:
-                async with httpx.AsyncClient(timeout=self._timeout) as client:
-                    response = await client.request(
-                        method,
-                        url,
-                        headers=self._headers(),
-                        params=params,
-                    )
+                response = await http.request(
+                    method,
+                    path,
+                    params=params,
+                )
             except httpx.TimeoutException as exc:
                 last_error = GitHubTimeoutError()
                 if attempt + 1 >= attempts:
                     raise last_error from exc
+                self.transient_retries += 1
                 await self._backoff(attempt)
                 continue
             except httpx.ConnectError as exc:
@@ -128,6 +195,7 @@ class GitHubClient:
                 )
                 if attempt + 1 >= attempts:
                     raise last_error from exc
+                self.transient_retries += 1
                 await self._backoff(attempt)
                 continue
             except httpx.HTTPError as exc:
@@ -142,6 +210,7 @@ class GitHubClient:
                 )
                 if attempt + 1 >= attempts:
                     raise last_error from exc
+                self.transient_retries += 1
                 await self._backoff(attempt)
                 continue
 
@@ -157,6 +226,7 @@ class GitHubClient:
                     attempt + 1,
                     attempts,
                 )
+                self.transient_retries += 1
                 await self._backoff(attempt)
                 continue
 
@@ -164,6 +234,7 @@ class GitHubClient:
                 self._raise_for_status(response, path=path)
             else:
                 self._raise_if_auth_or_rate_limit(response)
+            self.http_requests_completed += 1
             return response
 
         # Unreachable: loop either returns or raises.
@@ -195,6 +266,19 @@ class GitHubClient:
                 "Unable to list or verify organisation memberships. "
                 "Grant the fine-grained PAT Organisation → Members: Read "
                 "and ensure it is authorised for the target organisation."
+            )
+        if response.status_code == 403 and "/actions/" in path:
+            raise GitHubPermissionError(
+                "GitHub token lacks repository Actions: Read permission required "
+                "to retrieve workflow runs for deployment metrics. Grant Actions: Read "
+                "on the fine-grained PAT for the connected organisation repositories. "
+                "Actions write, Secrets, SSH, and Deployments write are not required."
+            )
+        if response.status_code == 403 and "/contents/" in path:
+            raise GitHubPermissionError(
+                "GitHub token lacks repository Contents: Read permission required "
+                "to retrieve workflow YAML and other repository files. Grant "
+                "Contents: Read on the fine-grained PAT for the target repositories."
             )
         if response.status_code == 403:
             raise GitHubPermissionError()
@@ -246,6 +330,29 @@ class GitHubClient:
         if path.endswith("/timeline") and "/issues/" in path:
             return NotFoundError(
                 "Issue timeline was not found or is not accessible with this token."
+            )
+        if "/actions/workflows/" in path and path.rstrip("/").endswith("/runs"):
+            return NotFoundError(
+                "Deployment workflow was not found or Actions are not available "
+                "for this repository with this token."
+            )
+        if "/actions/workflows" in path:
+            return NotFoundError(
+                "GitHub Actions workflows were not found or are not accessible "
+                "with this token for this repository."
+            )
+        if "/actions/" in path:
+            return NotFoundError(
+                "GitHub Actions resource was not found or is not accessible with this token."
+            )
+        if "/contents/" in path:
+            return NotFoundError(
+                "Repository file or directory was not found or is not accessible "
+                "with this token."
+            )
+        if "/compare/" in path:
+            return NotFoundError(
+                "Commit comparison was not found for the requested base/head SHAs."
             )
         if path.endswith("/commits") or "/commits?" in path or "/commits/" in path:
             return NotFoundError(
@@ -434,7 +541,15 @@ class GitHubClient:
     async def get_pull_request(
         self, owner: str, repo: str, pull_number: int
     ) -> dict[str, Any]:
-        """GET /repos/{owner}/{repo}/pulls/{pull_number}."""
+        """GET /repos/{owner}/{repo}/pulls/{pull_number}.
+
+        Request-local memoization avoids duplicate detail fetches for the same PR
+        within a single GitHubClient lifecycle.
+        """
+        cache_key = (owner.strip(), repo.strip(), int(pull_number))
+        cached = self._pr_detail_cache.get(cache_key)
+        if cached is not None:
+            return cached
         response = await self.request(
             "GET",
             f"/repos/{owner}/{repo}/pulls/{pull_number}",
@@ -442,6 +557,7 @@ class GitHubClient:
         payload = response.json()
         if not isinstance(payload, dict):
             raise GitHubAPIError("Unexpected GitHub pull request response.")
+        self._pr_detail_cache[cache_key] = payload
         return payload
 
     async def list_pull_request_files(
@@ -507,6 +623,239 @@ class GitHubClient:
         payload = response.json()
         if not isinstance(payload, list):
             raise GitHubAPIError("Unexpected GitHub issue timeline response.")
+        return payload, has_next_page(response.headers.get("Link"))
+
+    async def list_workflow_runs(
+        self,
+        owner: str,
+        repo: str,
+        workflow_id: str | int,
+        *,
+        page: int = 1,
+        per_page: int = 30,
+        branch: str | None = None,
+        status: str | None = None,
+        created: str | None = None,
+        exclude_pull_requests: bool = True,
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """GET /repos/{owner}/{repo}/actions/workflows/{workflow_id}/runs.
+
+        ``workflow_id`` may be a numeric id or a workflow filename
+        (for example ``deploy-frontend.yml``). Returns one page of runs and
+        whether Link indicates another page. Requires Actions: Read.
+        """
+        workflow_ref = str(workflow_id).strip()
+        if not workflow_ref:
+            raise GitHubValidationError("A workflow id or filename is required.")
+
+        extra: dict[str, Any] = {
+            "exclude_pull_requests": "true" if exclude_pull_requests else "false",
+        }
+        if branch:
+            extra["branch"] = branch
+        if status:
+            extra["status"] = status
+        if created:
+            extra["created"] = created
+
+        response = await self.request(
+            "GET",
+            f"/repos/{owner}/{repo}/actions/workflows/{workflow_ref}/runs",
+            params=github_list_params(page=page, per_page=per_page, extra=extra),
+        )
+        payload = response.json()
+        if not isinstance(payload, dict):
+            raise GitHubAPIError("Unexpected GitHub workflow runs response.")
+        runs = payload.get("workflow_runs")
+        if not isinstance(runs, list):
+            raise GitHubAPIError("Unexpected GitHub workflow runs payload.")
+        return runs, has_next_page(response.headers.get("Link"))
+
+    async def list_workflows(
+        self,
+        owner: str,
+        repo: str,
+        *,
+        page: int = 1,
+        per_page: int = 30,
+    ) -> tuple[list[dict[str, Any]], bool, int | None]:
+        """GET /repos/{owner}/{repo}/actions/workflows — one page of workflows.
+
+        Returns ``(workflows, has_next, total_count)``. ``total_count`` is taken
+        from the GitHub payload when present. Callers must bound fan-out across
+        pages; this method never walks all pages itself. Requires Actions: Read.
+
+        Does not classify workflows as deployments — discovery Phase 1 only.
+        """
+        owner_ref = owner.strip()
+        repo_ref = repo.strip()
+        if not owner_ref or not repo_ref:
+            raise GitHubValidationError(
+                "Repository owner and name are required to list workflows."
+            )
+
+        response = await self.request(
+            "GET",
+            f"/repos/{owner_ref}/{repo_ref}/actions/workflows",
+            params=github_list_params(page=page, per_page=per_page),
+        )
+        payload = response.json()
+        if not isinstance(payload, dict):
+            raise GitHubAPIError("Unexpected GitHub workflows response.")
+        workflows = payload.get("workflows")
+        if not isinstance(workflows, list):
+            raise GitHubAPIError("Unexpected GitHub workflows payload.")
+        total_raw = payload.get("total_count")
+        total_count = int(total_raw) if isinstance(total_raw, int) else None
+        return workflows, has_next_page(response.headers.get("Link")), total_count
+
+    async def get_repository_file_content(
+        self,
+        owner: str,
+        repo: str,
+        path: str,
+        *,
+        ref: str | None = None,
+    ) -> RepositoryFileContent:
+        """GET /repos/{owner}/{repo}/contents/{path} for a single file.
+
+        Decodes base64 file content into ``decoded_text`` when encoding is
+        ``base64``. Raises ``GitHubValidationError`` when the path resolves to a
+        directory listing (Phase 1 targets workflow YAML files only).
+        Requires Contents: Read. Does not persist file contents.
+        """
+        owner_ref = owner.strip()
+        repo_ref = repo.strip()
+        file_path = path.strip().lstrip("/")
+        if not owner_ref or not repo_ref:
+            raise GitHubValidationError(
+                "Repository owner and name are required to fetch file contents."
+            )
+        if not file_path:
+            raise GitHubValidationError("A repository file path is required.")
+
+        encoded_path = quote(file_path, safe="/")
+        params: dict[str, Any] | None = None
+        ref_value = (ref or "").strip()
+        if ref_value:
+            params = {"ref": ref_value}
+
+        response = await self.request(
+            "GET",
+            f"/repos/{owner_ref}/{repo_ref}/contents/{encoded_path}",
+            params=params,
+        )
+        payload = response.json()
+        if isinstance(payload, list):
+            raise GitHubValidationError(
+                "Repository path refers to a directory; provide a file path "
+                "to retrieve workflow YAML or other file contents."
+            )
+        if not isinstance(payload, dict):
+            raise GitHubAPIError("Unexpected GitHub contents response.")
+        if payload.get("type") == "dir":
+            raise GitHubValidationError(
+                "Repository path refers to a directory; provide a file path "
+                "to retrieve workflow YAML or other file contents."
+            )
+
+        encoding = payload.get("encoding")
+        content_raw = payload.get("content")
+        content_base64 = content_raw if isinstance(content_raw, str) else None
+        decoded_text: str | None = None
+        if (
+            isinstance(encoding, str)
+            and encoding.lower() == "base64"
+            and content_base64
+        ):
+            try:
+                # GitHub may wrap base64 with newlines.
+                compact = "".join(content_base64.split())
+                decoded_text = base64.b64decode(compact, validate=False).decode(
+                    "utf-8",
+                    errors="replace",
+                )
+            except (binascii.Error, ValueError) as exc:
+                raise GitHubAPIError(
+                    "GitHub file content could not be decoded as base64 text."
+                ) from exc
+
+        path_value = payload.get("path")
+        name_value = payload.get("name")
+        return RepositoryFileContent(
+            path=str(path_value) if path_value else file_path,
+            name=str(name_value) if name_value else file_path.rsplit("/", 1)[-1],
+            sha=str(payload["sha"]) if payload.get("sha") is not None else None,
+            size=int(payload["size"]) if isinstance(payload.get("size"), int) else None,
+            encoding=str(encoding) if isinstance(encoding, str) else None,
+            content_base64=content_base64,
+            decoded_text=decoded_text,
+            download_url=(
+                str(payload["download_url"])
+                if payload.get("download_url") is not None
+                else None
+            ),
+            html_url=(
+                str(payload["html_url"]) if payload.get("html_url") is not None else None
+            ),
+            type=str(payload.get("type") or "file"),
+            raw=payload,
+        )
+
+    async def compare_commits(
+        self,
+        owner: str,
+        repo: str,
+        base: str,
+        head: str,
+    ) -> dict[str, Any]:
+        """GET /repos/{owner}/{repo}/compare/{base}...{head}.
+
+        Returns the comparison payload. GitHub truncates the ``commits`` array
+        at 250 entries; callers must check ``total_commits`` / ``ahead_by``.
+        Request-local memoization avoids duplicate compares for the same pair.
+        """
+        base_ref = str(base or "").strip()
+        head_ref = str(head or "").strip()
+        if not base_ref or not head_ref:
+            raise GitHubValidationError(
+                "Both base and head commit SHAs are required for comparison."
+            )
+        cache_key = (owner.strip(), repo.strip(), base_ref, head_ref)
+        cached = self._compare_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        response = await self.request(
+            "GET",
+            f"/repos/{owner}/{repo}/compare/{base_ref}...{head_ref}",
+        )
+        payload = response.json()
+        if not isinstance(payload, dict):
+            raise GitHubAPIError("Unexpected GitHub compare response.")
+        self._compare_cache[cache_key] = payload
+        return payload
+
+    async def list_commit_pull_requests(
+        self,
+        owner: str,
+        repo: str,
+        sha: str,
+        *,
+        page: int = 1,
+        per_page: int = 30,
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """GET /repos/{owner}/{repo}/commits/{sha}/pulls — PRs associated with a commit."""
+        commit_sha = str(sha or "").strip()
+        if not commit_sha:
+            raise GitHubValidationError("A commit SHA is required to list associated pull requests.")
+        response = await self.request(
+            "GET",
+            f"/repos/{owner}/{repo}/commits/{commit_sha}/pulls",
+            params=github_list_params(page=page, per_page=per_page),
+        )
+        payload = response.json()
+        if not isinstance(payload, list):
+            raise GitHubAPIError("Unexpected GitHub commit pull requests response.")
         return payload, has_next_page(response.headers.get("Link"))
 
     async def list_active_organisation_memberships(self) -> list[dict[str, Any]]:

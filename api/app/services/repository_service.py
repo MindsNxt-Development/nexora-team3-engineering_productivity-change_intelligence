@@ -10,19 +10,26 @@ from datetime import datetime
 from typing import Any
 
 from app.clients.github_client import GitHubClient
-from app.core.exceptions import AppError, GitHubValidationError
+from app.core.exceptions import AppError, GitHubRateLimitError, GitHubValidationError
 from app.schemas.common import PaginatedResponse
 from app.schemas.repository import (
     BranchSummary,
     ChangedFileSummary,
     CommitSummary,
+    OrganisationRepositoryDiscovery,
     PullRequestDetail,
     PullRequestSummary,
     RepositoryDetail,
+    RepositoryExclusionCounts,
     RepositorySummary,
     ReviewSummary,
 )
 from app.utils.pagination import clamp_per_page, normalize_page
+
+# Safety bound for complete org walks (100 pages × 100 repos). If exhausted with
+# has_next remaining, discovery is marked incomplete — never silently complete.
+_MAX_ORG_REPO_DISCOVERY_PAGES = 100
+_ORG_REPO_DISCOVERY_PER_PAGE = 100
 
 
 def _parse_datetime(value: Any) -> datetime | None:
@@ -311,6 +318,136 @@ class RepositoryService:
             page=safe_page,
             per_page=safe_per_page,
             has_next=has_next,
+        )
+
+    async def discover_organisation_repositories(
+        self,
+        *,
+        exclude_archived: bool = True,
+        exclude_forks: bool = True,
+        exclude_disabled: bool = True,
+        type: str = "all",
+        sort: str = "full_name",
+        direction: str = "asc",
+        max_pages: int = _MAX_ORG_REPO_DISCOVERY_PAGES,
+        per_page: int = _ORG_REPO_DISCOVERY_PER_PAGE,
+    ) -> OrganisationRepositoryDiscovery:
+        """Walk every organisation repository page for org-level metrics.
+
+        Defaults exclude archived, fork and disabled repositories. Private
+        repositories remain eligible when the connected PAT can see them.
+        Existing paginated ``list_repositories`` behaviour is unchanged.
+        """
+        organisation = (self._github.organisation or "").strip()
+        if not organisation:
+            return OrganisationRepositoryDiscovery(
+                organisation="",
+                discovery_complete=False,
+                truncated=True,
+                truncation_notes=[
+                    "No connected organisation is available for repository discovery."
+                ],
+                warnings=[
+                    "Organisation repository discovery could not start because no "
+                    "organisation is bound to the GitHub client."
+                ],
+            )
+
+        safe_per_page = clamp_per_page(per_page, maximum=_ORG_REPO_DISCOVERY_PER_PAGE)
+        page_limit = max(1, int(max_pages))
+        seen_ids: set[int] = set()
+        discovered: list[RepositorySummary] = []
+        excluded = RepositoryExclusionCounts()
+        pages_fetched = 0
+        truncated = False
+        truncation_notes: list[str] = []
+        warnings: list[str] = []
+        discovery_complete = False
+
+        page = 1
+        try:
+            while page <= page_limit:
+                payloads, has_next = await self._github.list_organisation_repositories(
+                    page=page,
+                    per_page=safe_per_page,
+                    type=type,
+                    sort=sort,
+                    direction=direction,
+                )
+                pages_fetched += 1
+
+                for payload in payloads:
+                    summary = map_repository_summary(payload)
+                    if summary.id in seen_ids:
+                        continue
+                    seen_ids.add(summary.id)
+                    discovered.append(summary)
+
+                    # Count every matching exclusion reason (a repo can match several).
+                    if exclude_archived and summary.archived:
+                        excluded.archived += 1
+                    if exclude_forks and summary.fork:
+                        excluded.fork += 1
+                    if exclude_disabled and summary.disabled:
+                        excluded.disabled += 1
+
+                if not has_next:
+                    discovery_complete = True
+                    break
+
+                if page >= page_limit:
+                    truncated = True
+                    truncation_notes.append(
+                        f"Organisation repository discovery stopped after {page_limit} "
+                        f"page(s) ({safe_per_page} per page); additional repositories "
+                        "may exist."
+                    )
+                    warnings.append(
+                        "Repository discovery is incomplete because the safety page "
+                        "limit was reached before GitHub reported the final page."
+                    )
+                    break
+
+                page += 1
+        except GitHubRateLimitError as exc:
+            truncated = True
+            truncation_notes.append(
+                f"Organisation repository discovery interrupted by GitHub rate limit "
+                f"after {pages_fetched} page(s)."
+            )
+            warnings.append(exc.message)
+        except AppError as exc:
+            truncated = True
+            truncation_notes.append(
+                f"Organisation repository discovery interrupted by GitHub API error "
+                f"after {pages_fetched} page(s)."
+            )
+            warnings.append(exc.message)
+
+        eligible: list[RepositorySummary] = []
+        for repo in discovered:
+            if exclude_archived and repo.archived:
+                continue
+            if exclude_forks and repo.fork:
+                continue
+            if exclude_disabled and repo.disabled:
+                continue
+            eligible.append(repo)
+
+        # Stable identity order for downstream aggregation.
+        eligible.sort(key=lambda item: item.full_name.lower())
+
+        return OrganisationRepositoryDiscovery(
+            organisation=organisation,
+            repositories=eligible,
+            total_discovered=len(discovered),
+            eligible_count=len(eligible),
+            excluded=excluded,
+            discovery_complete=discovery_complete and not truncated,
+            pages_fetched=pages_fetched,
+            truncated=truncated,
+            truncation_notes=truncation_notes,
+            warnings=warnings,
         )
 
     async def get_repository(self, owner: str, repo: str) -> RepositoryDetail:

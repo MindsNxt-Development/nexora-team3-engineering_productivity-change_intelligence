@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query
 
-from app.dependencies import repository_service
+from app.dependencies import repository_service, unified_catalogue_service
 from app.schemas.common import PaginatedResponse
 from app.schemas.repository import (
     BranchSummary,
@@ -22,8 +22,10 @@ from app.schemas.repository import (
     RepositoryDetail,
     RepositorySummary,
     ReviewSummary,
+    UnifiedRepositoryCatalogue,
 )
 from app.services.repository_service import RepositoryService
+from app.services.unified_catalogue_service import UnifiedCatalogueService
 
 router = APIRouter(prefix="/repositories", tags=["repositories"])
 
@@ -44,6 +46,7 @@ async def list_repositories(
     direction: str = Query("desc", pattern="^(asc|desc)$"),
     service: RepositoryService = Depends(repository_service),
 ) -> PaginatedResponse[RepositorySummary]:
+    """List repositories for the primary connected organisation (Module 1)."""
     return await service.list_repositories(
         page=page,
         per_page=per_page,
@@ -51,6 +54,22 @@ async def list_repositories(
         sort=sort,
         direction=direction,
     )
+
+
+@router.get("/catalogue", response_model=UnifiedRepositoryCatalogue)
+async def get_unified_repository_catalogue(
+    service: UnifiedCatalogueService = Depends(unified_catalogue_service),
+) -> UnifiedRepositoryCatalogue:
+    """Live unified repository catalogue across all connected PATs."""
+    return await service.get_catalogue()
+
+
+@router.post("/catalogue/refresh", response_model=UnifiedRepositoryCatalogue)
+async def refresh_unified_repository_catalogue(
+    service: UnifiedCatalogueService = Depends(unified_catalogue_service),
+) -> UnifiedRepositoryCatalogue:
+    """Re-run live discovery across all connected PATs (no persistence)."""
+    return await service.get_catalogue()
 
 
 @router.get("/{owner}/{repo}", response_model=RepositoryDetail)

@@ -9,6 +9,7 @@ import type {
   RepositoryDetail,
   RepositorySummary,
   ReviewSummary,
+  UnifiedRepositoryCatalogue,
 } from "@/types/github";
 
 const BASE = "/api/v1/repositories";
@@ -19,6 +20,16 @@ export function listRepositories(page = 1, perPage = 30): Promise<PaginatedRespo
     per_page: String(perPage),
   });
   return apiRequest(`${BASE}?${params.toString()}`);
+}
+
+export function getRepositoryCatalogue(): Promise<UnifiedRepositoryCatalogue> {
+  return apiRequest<UnifiedRepositoryCatalogue>(`${BASE}/catalogue`);
+}
+
+export function refreshRepositoryCatalogue(): Promise<UnifiedRepositoryCatalogue> {
+  return apiRequest<UnifiedRepositoryCatalogue>(`${BASE}/catalogue/refresh`, {
+    method: "POST",
+  });
 }
 
 export function getRepository(owner: string, repo: string): Promise<RepositoryDetail> {

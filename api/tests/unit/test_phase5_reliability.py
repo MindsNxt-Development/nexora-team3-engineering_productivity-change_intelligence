@@ -41,6 +41,7 @@ def settings(tmp_path: Path) -> Settings:
     cfg = Settings(
         credentials_encryption_key=key,
         credentials_file_path=str(path),
+        workflow_registry_file_path=str(tmp_path / "deployment_workflow_registry.enc"),
         github_api_timeout_seconds=5.0,
         github_api_transient_retries=0,
         github_api_retry_backoff_seconds=0.0,
@@ -72,6 +73,7 @@ def _gh_client(settings: Settings, *, retries: int = 0) -> GitHubClient:
         Settings(
             credentials_encryption_key=settings.credentials_encryption_key,
             credentials_file_path=str(settings.credentials_path),
+            workflow_registry_file_path=settings.workflow_registry_file_path,
             github_api_timeout_seconds=1.0,
             github_api_transient_retries=retries,
             github_api_retry_backoff_seconds=0.0,

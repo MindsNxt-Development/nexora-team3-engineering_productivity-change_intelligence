@@ -95,6 +95,9 @@ export interface SupportingPullRequest {
   unmatched_review_count?: number | null;
   review_request_data_available?: boolean;
   included_in: string[];
+  owner?: string | null;
+  repo?: string | null;
+  full_name?: string | null;
 }
 
 export interface AnalyticsRequestLimits {
@@ -165,5 +168,52 @@ export interface PrWorkflowAnalyticsResponse {
   pull_requests: SupportingPullRequest[];
   limits: AnalyticsRequestLimits;
   timeline_enrichment?: TimelineEnrichmentStatus | null;
+  warnings: string[];
+}
+
+export interface UnifiedAnalyticsScope {
+  organisation: string | null;
+  repository: string | null;
+  selected_repository_count: number;
+  successful_repository_count: number;
+  failed_repository_count: number;
+  catalogue_repository_count: number;
+  catalogue_discovery_complete: boolean;
+  catalogue_truncated: boolean;
+}
+
+export interface UnifiedRepositoryAnalyticsResult {
+  full_name: string;
+  owner_login: string;
+  name: string;
+  status: string;
+  connection_id: string | null;
+  sample_complete: boolean;
+  truncated: boolean;
+  error_code: string | null;
+  error_message: string | null;
+  warnings: string[];
+}
+
+export interface UnifiedPrWorkflowAnalyticsResponse {
+  scope: UnifiedAnalyticsScope;
+  range_from: string;
+  range_to: string;
+  as_of: string;
+  data_freshness: string;
+  open_pr_age: OpenPrAgeMetric;
+  pr_size: SizeMetric;
+  throughput: CountMetric;
+  cycle_time: DurationMetric;
+  time_to_first_review: DurationMetric;
+  review_activity: ReviewActivityMetric;
+  review_request_wait?: ReviewRequestWaitMetric | null;
+  reopen_summary?: ReopenSummary | null;
+  pull_requests: SupportingPullRequest[];
+  repository_results: UnifiedRepositoryAnalyticsResult[];
+  limits: AnalyticsRequestLimits;
+  timeline_enrichment?: TimelineEnrichmentStatus | null;
+  partial: boolean;
+  sample_complete: boolean;
   warnings: string[];
 }

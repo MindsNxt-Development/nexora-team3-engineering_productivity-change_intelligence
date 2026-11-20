@@ -10,6 +10,9 @@ class GitHubConnectRequest(BaseModel):
 
     Organisation login is optional and only accepted when selecting from
     previously discovered eligible organisations (never typed freely by the user).
+
+    When a connection already exists, this request **adds** another PAT rather
+    than replacing existing connections.
     """
 
     personal_access_token: str = Field(min_length=1, max_length=255)
@@ -39,6 +42,11 @@ class GitHubConnectRequest(BaseModel):
 class GitHubValidateRequest(BaseModel):
     personal_access_token: str | None = Field(default=None, max_length=255)
     organisation: str | None = Field(default=None, max_length=255)
+    connection_id: str | None = Field(
+        default=None,
+        max_length=64,
+        description="Validate a stored connection by id when no PAT is supplied.",
+    )
 
     @field_validator("organisation")
     @classmethod
@@ -56,11 +64,31 @@ class GitHubValidateRequest(BaseModel):
         cleaned = value.strip()
         return cleaned or None
 
+    @field_validator("connection_id")
+    @classmethod
+    def normalise_connection_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
 
 class OrganisationOption(BaseModel):
     login: str
     name: str | None = None
     role: str | None = None
+
+
+class GitHubConnectionSummary(BaseModel):
+    """Public connection metadata. Never includes the raw PAT."""
+
+    connection_id: str
+    organisation: str | None = None
+    organisation_name: str | None = None
+    account_login: str | None = None
+    membership_verified: bool = False
+    last_validated_at: str | None = None
+    status: str = "connected"
 
 
 class GitHubStatusResponse(BaseModel):
@@ -73,6 +101,15 @@ class GitHubStatusResponse(BaseModel):
     last_validated_at: str | None = None
     message: str | None = None
     eligible_organisations: list[OrganisationOption] = Field(default_factory=list)
+    connections: list[GitHubConnectionSummary] = Field(default_factory=list)
+    connection_id: str | None = None
+
+
+class GitHubConnectionsResponse(BaseModel):
+    connected: bool
+    connection_count: int = 0
+    connections: list[GitHubConnectionSummary] = Field(default_factory=list)
+    message: str | None = None
 
 
 class GitHubValidationResponse(BaseModel):
@@ -84,3 +121,5 @@ class GitHubValidationResponse(BaseModel):
     message: str
     eligible_organisations: list[OrganisationOption] = Field(default_factory=list)
     selection_required: bool = False
+    connection_id: str | None = None
+    status: str | None = None

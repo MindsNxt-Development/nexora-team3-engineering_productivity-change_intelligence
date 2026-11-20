@@ -1,16 +1,28 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
+import {
+  ListSkeleton,
+  LoadingButtonContent,
+  RefreshIndicator,
+  RepositoriesPageSkeleton,
+} from "@/components/common/Loading";
 import { StateMessage } from "@/components/common/StateMessage";
 import { ApiError } from "@/services/apiClient";
 import { getGitHubStatus } from "@/services/githubIntegrationApi";
 import { PullRequestsPanel } from "@/features/repositories/PullRequestsPanel";
-import { listBranches, listCommits, listRepositories } from "@/services/repositoryApi";
+import {
+  getRepositoryCatalogue,
+  listBranches,
+  listCommits,
+  refreshRepositoryCatalogue,
+} from "@/services/repositoryApi";
 import type {
   BranchSummary,
+  CatalogueRepository,
   CommitSummary,
   GitHubStatus,
-  RepositorySummary,
+  UnifiedRepositoryCatalogue,
 } from "@/types/github";
 
 type RepoDetailTab = "branches" | "pulls";
@@ -51,11 +63,19 @@ function formatDateTime(value: string | null): string {
   });
 }
 
-function visibilityLabel(repo: RepositorySummary): string {
+function visibilityLabel(repo: CatalogueRepository): string {
   if (repo.visibility) {
     return repo.visibility.charAt(0).toUpperCase() + repo.visibility.slice(1);
   }
   return repo.private ? "Private" : "Public";
+}
+
+function repoMatchesOrganisation(repo: CatalogueRepository, organisation: string): boolean {
+  if (organisation === "all") {
+    return true;
+  }
+  const orgs = repo.organisations.length ? repo.organisations : [repo.owner_login];
+  return orgs.includes(organisation) || repo.owner_login === organisation;
 }
 
 export function RepositoriesPage() {
@@ -63,13 +83,14 @@ export function RepositoriesPage() {
   const [connectionLoading, setConnectionLoading] = useState(true);
   const [connectionError, setConnectionError] = useState<string | null>(null);
 
-  const [repositories, setRepositories] = useState<RepositorySummary[]>([]);
+  const [catalogue, setCatalogue] = useState<UnifiedRepositoryCatalogue | null>(null);
+  const [organisationFilter, setOrganisationFilter] = useState("all");
   const [page, setPage] = useState(1);
-  const [hasNext, setHasNext] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const [selectedRepo, setSelectedRepo] = useState<RepositorySummary | null>(null);
+  const [selectedRepo, setSelectedRepo] = useState<CatalogueRepository | null>(null);
   const [detailTab, setDetailTab] = useState<RepoDetailTab>("branches");
 
   const [branches, setBranches] = useState<BranchSummary[]>([]);
@@ -104,24 +125,65 @@ export function RepositoriesPage() {
     }
   }, []);
 
-  const loadRepositories = useCallback(async (targetPage: number) => {
-    setLoading(true);
+  const loadCatalogue = useCallback(async (mode: "load" | "refresh" = "load") => {
+    if (mode === "refresh") {
+      setRefreshing(true);
+    } else {
+      setLoading(true);
+    }
     setError(null);
     try {
-      const response = await listRepositories(targetPage, PAGE_SIZE);
-      setRepositories(response.items);
-      setPage(response.page);
-      setHasNext(response.has_next);
+      const response =
+        mode === "refresh"
+          ? await refreshRepositoryCatalogue()
+          : await getRepositoryCatalogue();
+      setCatalogue(response);
     } catch (err) {
-      setRepositories([]);
-      setError(err instanceof ApiError ? err.message : "Unable to load repositories.");
+      if (mode === "load") {
+        setCatalogue(null);
+      }
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : "Unable to load the unified repository catalogue.",
+      );
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   }, []);
 
+  const organisations = useMemo(() => {
+    const values = new Set<string>();
+    for (const repo of catalogue?.repositories ?? []) {
+      for (const org of repo.organisations) {
+        if (org) {
+          values.add(org);
+        }
+      }
+      if (repo.owner_login) {
+        values.add(repo.owner_login);
+      }
+    }
+    return Array.from(values).sort((a, b) => a.localeCompare(b));
+  }, [catalogue]);
+
+  const filteredRepositories = useMemo(() => {
+    const repos = catalogue?.repositories ?? [];
+    return repos.filter((repo) => repoMatchesOrganisation(repo, organisationFilter));
+  }, [catalogue, organisationFilter]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredRepositories.length / PAGE_SIZE) || 1);
+  const currentPage = Math.min(page, totalPages);
+  const pageRepositories = useMemo(() => {
+    const start = (currentPage - 1) * PAGE_SIZE;
+    return filteredRepositories.slice(start, start + PAGE_SIZE);
+  }, [filteredRepositories, currentPage]);
+  const hasNext = currentPage * PAGE_SIZE < filteredRepositories.length;
+  const hasPrevious = currentPage > 1;
+
   const loadBranches = useCallback(
-    async (repo: RepositorySummary, targetPage: number, append = false) => {
+    async (repo: CatalogueRepository, targetPage: number, append = false) => {
       const requestId = append ? branchRequestId.current : ++branchRequestId.current;
       setBranchesLoading(true);
       setBranchesError(null);
@@ -159,7 +221,7 @@ export function RepositoriesPage() {
 
   const loadCommits = useCallback(
     async (
-      repo: RepositorySummary,
+      repo: CatalogueRepository,
       branch: string,
       targetPage: number,
       append = false,
@@ -206,12 +268,12 @@ export function RepositoriesPage() {
 
   useEffect(() => {
     if (connection?.connected) {
-      void loadRepositories(1);
+      void loadCatalogue("load");
     }
-  }, [connection?.connected, loadRepositories]);
+  }, [connection?.connected, loadCatalogue]);
 
   async function handleSelectRepository(
-    repo: RepositorySummary,
+    repo: CatalogueRepository,
     tab: RepoDetailTab = "branches",
   ) {
     branchRequestId.current += 1;
@@ -265,13 +327,13 @@ export function RepositoriesPage() {
   }
 
   if (connectionLoading) {
-    return <StateMessage title="Repositories" description="Checking GitHub connection…" />;
+    return <RepositoriesPageSkeleton />;
   }
 
   if (connectionError) {
     return (
       <section className="panel">
-        <StateMessage title="Repositories" description={connectionError} tone="error" />
+        <StateMessage title="Code Repositories" description={connectionError} tone="error" />
         <div className="actions" style={{ marginTop: "1rem" }}>
           <button type="button" className="button primary" onClick={() => void loadConnection()}>
             Retry
@@ -284,7 +346,7 @@ export function RepositoriesPage() {
   if (!connection?.connected) {
     return (
       <section className="panel">
-        <h1>Repositories</h1>
+        <h1>Code Repositories</h1>
         <p className="muted">
           Connect a GitHub organisation before discovering repositories.
         </p>
@@ -311,6 +373,9 @@ export function RepositoriesPage() {
             </button>
             <h1>{selectedRepo.name}</h1>
             <p className="muted">{selectedRepo.full_name}</p>
+            <p className="muted" data-testid="selected-repo-owner">
+              Owner / organisation: <strong>{selectedRepo.owner_login}</strong>
+            </p>
           </div>
           {selectedRepo.html_url ? (
             <a
@@ -353,18 +418,29 @@ export function RepositoriesPage() {
           <section className="detail-panel" data-testid="branch-panel">
             <div className="detail-panel-header">
               <h2>Branches</h2>
-              <button
-                type="button"
-                className="button ghost"
-                disabled={branchesLoading}
-                onClick={() => void loadBranches(selectedRepo, 1)}
-              >
-                {branchesLoading && branches.length === 0 ? "Loading…" : "Refresh"}
-              </button>
+              <div className="nx-skeleton-row">
+                <RefreshIndicator
+                  active={Boolean(branchesLoading && branches.length > 0)}
+                  testId="branches-refresh-indicator"
+                />
+                <button
+                  type="button"
+                  className="button ghost"
+                  disabled={branchesLoading}
+                  onClick={() => void loadBranches(selectedRepo, 1)}
+                >
+                  <LoadingButtonContent
+                    loading={branchesLoading && branches.length === 0}
+                    loadingLabel="Loading"
+                  >
+                    Refresh
+                  </LoadingButtonContent>
+                </button>
+              </div>
             </div>
 
             {branchesLoading && branches.length === 0 ? (
-              <p className="muted">Loading branches…</p>
+              <ListSkeleton rows={6} testId="branches-loading" />
             ) : null}
 
             {branchesError ? (
@@ -417,7 +493,9 @@ export function RepositoriesPage() {
                 disabled={branchesLoading}
                 onClick={() => void loadBranches(selectedRepo, branchPage + 1, true)}
               >
-                {branchesLoading ? "Loading…" : "Load more branches"}
+                <LoadingButtonContent loading={branchesLoading} loadingLabel="Loading">
+                  Load more branches
+                </LoadingButtonContent>
               </button>
             ) : null}
           </section>
@@ -426,14 +504,25 @@ export function RepositoriesPage() {
             <div className="detail-panel-header">
               <h2>Commits{selectedBranch ? ` · ${selectedBranch}` : ""}</h2>
               {selectedBranch ? (
-                <button
-                  type="button"
-                  className="button ghost"
-                  disabled={commitsLoading}
-                  onClick={() => void loadCommits(selectedRepo, selectedBranch, 1)}
-                >
-                  {commitsLoading && commits.length === 0 ? "Loading…" : "Refresh"}
-                </button>
+                <div className="nx-skeleton-row">
+                  <RefreshIndicator
+                    active={Boolean(commitsLoading && commits.length > 0)}
+                    testId="commits-refresh-indicator"
+                  />
+                  <button
+                    type="button"
+                    className="button ghost"
+                    disabled={commitsLoading}
+                    onClick={() => void loadCommits(selectedRepo, selectedBranch, 1)}
+                  >
+                    <LoadingButtonContent
+                      loading={commitsLoading && commits.length === 0}
+                      loadingLabel="Loading"
+                    >
+                      Refresh
+                    </LoadingButtonContent>
+                  </button>
+                </div>
               ) : null}
             </div>
 
@@ -442,7 +531,7 @@ export function RepositoriesPage() {
             ) : null}
 
             {selectedBranch && commitsLoading && commits.length === 0 ? (
-              <p className="muted">Loading commits…</p>
+              <ListSkeleton rows={5} testId="commits-loading" />
             ) : null}
 
             {commitsError ? (
@@ -515,7 +604,9 @@ export function RepositoriesPage() {
                   void loadCommits(selectedRepo, selectedBranch, commitPage + 1, true)
                 }
               >
-                {commitsLoading ? "Loading…" : "Load more commits"}
+                <LoadingButtonContent loading={commitsLoading} loadingLabel="Loading">
+                  Load more commits
+                </LoadingButtonContent>
               </button>
             ) : null}
           </section>
@@ -525,29 +616,66 @@ export function RepositoriesPage() {
     );
   }
 
+  const catalogueBusy = loading || refreshing;
+  const emptyCatalogue = !loading && !error && (catalogue?.total_repositories ?? 0) === 0;
+  const emptyFilter =
+    !loading &&
+    !error &&
+    (catalogue?.total_repositories ?? 0) > 0 &&
+    filteredRepositories.length === 0;
+
   return (
     <section className="panel repo-panel">
       <div className="repo-header">
         <div>
-          <h1>Repositories</h1>
+          <h1>Code Repositories</h1>
           <p className="muted">
-            Live repositories for{" "}
-            <strong>{connection.organisation_name || connection.organisation}</strong>,
-            fetched directly from GitHub through Nexora.
+            Unified repository catalogue across all connected GitHub tokens. Duplicates are
+            shown once.
           </p>
         </div>
-        <button
-          type="button"
-          className="button ghost"
-          onClick={() => void loadRepositories(page)}
-          disabled={loading}
-        >
-          {loading ? "Refreshing…" : "Refresh"}
-        </button>
+        <div className="nx-skeleton-row">
+          <RefreshIndicator active={Boolean(catalogueBusy && catalogue)} />
+          <button
+            type="button"
+            className="button ghost"
+            onClick={() => void loadCatalogue("refresh")}
+            disabled={catalogueBusy}
+          >
+            <LoadingButtonContent
+              loading={refreshing}
+              loadingLabel="Refreshing"
+            >
+              Refresh
+            </LoadingButtonContent>
+          </button>
+        </div>
       </div>
 
-      {loading && repositories.length === 0 ? (
-        <StateMessage title="Loading repositories" description="Fetching organisation repositories from GitHub…" />
+      <div className="catalogue-filters" data-testid="repositories-filters">
+        <label className="field">
+          <span>Organisation</span>
+          <select
+            value={organisationFilter}
+            onChange={(event) => {
+              setOrganisationFilter(event.target.value);
+              setPage(1);
+            }}
+            disabled={loading && !catalogue}
+            data-testid="repositories-org-filter"
+          >
+            <option value="all">All organisations</option>
+            {organisations.map((org) => (
+              <option key={org} value={org}>
+                {org}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+
+      {loading && !catalogue ? (
+        <ListSkeleton rows={6} testId="repositories-loading" />
       ) : null}
 
       {error ? (
@@ -558,28 +686,41 @@ export function RepositoriesPage() {
           <button
             type="button"
             className="button primary"
-            onClick={() => void loadRepositories(page)}
+            onClick={() => void loadCatalogue(catalogue ? "refresh" : "load")}
           >
             Retry
           </button>
         </div>
       ) : null}
 
-      {!loading && !error && repositories.length === 0 ? (
+      {emptyCatalogue ? (
         <StateMessage
           title="No repositories found"
-          description="This organisation has no repositories accessible with the current token, or the list is empty."
+          description="No repositories were discovered across the connected GitHub tokens."
         />
       ) : null}
 
-      {repositories.length > 0 ? (
+      {emptyFilter ? (
+        <StateMessage
+          title="No repositories match"
+          description="No repositories match the selected organisation filter."
+        />
+      ) : null}
+
+      {pageRepositories.length > 0 ? (
         <ul className="repo-list" data-testid="repository-list">
-          {repositories.map((repo) => (
-            <li key={repo.id} className="repo-card">
+          {pageRepositories.map((repo) => (
+            <li key={repo.full_name} className="repo-card" data-testid={`repo-card-${repo.full_name}`}>
               <div className="repo-card-top">
                 <div>
                   <h2 className="repo-name">{repo.name}</h2>
                   <p className="muted repo-full-name">{repo.full_name}</p>
+                  <p className="muted" data-testid={`repo-owner-${repo.full_name}`}>
+                    Owner / organisation: <strong>{repo.owner_login}</strong>
+                    {repo.organisations.length > 1
+                      ? ` · also ${repo.organisations.filter((org) => org !== repo.owner_login).join(", ")}`
+                      : ""}
+                  </p>
                 </div>
                 <div className="status-row">
                   <span className={`chip ${repo.private ? "warn" : ""}`}>
@@ -640,22 +781,33 @@ export function RepositoriesPage() {
         </ul>
       ) : null}
 
-      {(page > 1 || hasNext) && !error ? (
+      {catalogue && !error ? (
+        <p className="muted catalogue-footer" data-testid="repositories-summary">
+          Showing {pageRepositories.length} of {filteredRepositories.length} filtered
+          {organisationFilter === "all" ? "" : ` · ${organisationFilter}`}
+          {" · "}
+          {catalogue.total_repositories} unique in catalogue
+          {catalogue.discovery_complete ? "" : " · discovery incomplete"}
+          {catalogue.truncated ? " · truncated" : ""}.
+        </p>
+      ) : null}
+
+      {(hasPrevious || hasNext) && !error ? (
         <div className="pagination" data-testid="pagination">
           <button
             type="button"
             className="button ghost"
-            disabled={loading || page <= 1}
-            onClick={() => void loadRepositories(page - 1)}
+            disabled={catalogueBusy || !hasPrevious}
+            onClick={() => setPage((current) => Math.max(1, current - 1))}
           >
             Previous
           </button>
-          <span className="muted">Page {page}</span>
+          <span className="muted">Page {currentPage}</span>
           <button
             type="button"
             className="button ghost"
-            disabled={loading || !hasNext}
-            onClick={() => void loadRepositories(page + 1)}
+            disabled={catalogueBusy || !hasNext}
+            onClick={() => setPage((current) => current + 1)}
           >
             Next
           </button>

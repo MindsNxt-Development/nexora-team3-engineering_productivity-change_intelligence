@@ -61,6 +61,7 @@ def settings(tmp_path: Path) -> Settings:
     cfg = Settings(
         credentials_encryption_key=key,
         credentials_file_path=str(path),
+        workflow_registry_file_path=str(tmp_path / "deployment_workflow_registry.enc"),
         github_api_timeout_seconds=5.0,
     )
     store = CredentialStore(cfg)
@@ -195,6 +196,7 @@ def test_list_repositories_missing_connection(tmp_path: Path) -> None:
     cfg = Settings(
         credentials_encryption_key=key,
         credentials_file_path=str(tmp_path / "missing.enc"),
+        workflow_registry_file_path=str(tmp_path / "deployment_workflow_registry.enc"),
     )
     app.dependency_overrides[settings_dependency] = lambda: cfg
     app.dependency_overrides[github_client] = (

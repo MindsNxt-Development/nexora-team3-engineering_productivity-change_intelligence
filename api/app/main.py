@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -24,16 +27,30 @@ from app.core.exceptions import (
     GitHubValidationError,
     NotFoundError,
 )
+from app.db import init_db, shutdown_db
 
 settings = get_settings()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    """Initialise SQLite connectivity on startup; dispose on shutdown."""
+    init_db(get_settings())
+    try:
+        yield
+    finally:
+        shutdown_db()
+
 
 app = FastAPI(
     title=settings.app_name,
     version="0.1.0",
     description=(
-        "Nexora Team 3 API — Module 1 GitHub engineering data and "
-        "Module 2 Phase 1 live PR workflow analytics."
+        "Nexora Team 3 API — Module 1 GitHub engineering data, "
+        "Module 2 live PR workflow analytics, and "
+        "Module 3 Phase 3a GitHub Actions deployment events."
     ),
+    lifespan=lifespan,
 )
 
 app.add_middleware(

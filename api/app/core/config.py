@@ -38,6 +38,102 @@ class Settings(BaseSettings):
         default=str(_API_ROOT / "data" / "github_connection.enc"),
         description="Path to the encrypted local GitHub credential file.",
     )
+    # DORA Discovery Phase 3 — encrypted workflow configuration registry (not runs/metrics).
+    workflow_registry_file_path: str = Field(
+        default=str(_API_ROOT / "data" / "deployment_workflow_registry.enc"),
+        description="Path to the encrypted local deployment workflow registry file.",
+    )
+    # Phase 1 SQLite foundation — local engineering-data database (no entity tables yet).
+    database_file_path: str = Field(
+        default=str(_API_ROOT / "data" / "nexora.db"),
+        description="Path to the local SQLite database file.",
+    )
+    # Phase 2 — persist live catalogue discoveries into SQLite (write-through).
+    catalogue_persist_enabled: bool = Field(
+        default=True,
+        description="Upsert discovered organisations/repositories after live catalogue fetch.",
+    )
+    # Phase 2 — optional DB-backed catalogue reconstruction (default off until parity validated).
+    catalogue_read_from_database: bool = Field(
+        default=False,
+        description=(
+            "When true, replace the live repository list with SQLite reconstruction "
+            "after persistence. Live GitHub discovery still runs."
+        ),
+    )
+    # Phase 3 — workflow registry backend. Encrypted file remains SoT until parity validated.
+    workflow_registry_use_database: bool = Field(
+        default=False,
+        description=(
+            "When true, read/write workflow registry configuration from SQLite. "
+            "Default false keeps the encrypted registry as the active source of truth."
+        ),
+    )
+    # Phase 7 — SQLite analytics reads (default off; live GitHub remains SoT).
+    analytics_read_from_sqlite: bool = Field(
+        default=False,
+        description=(
+            "Master switch for SQLite analytics reads. Default false keeps live GitHub. "
+            "When true with empty allowlists, all repositories use SQLite (full cutover). "
+            "When true with allowlists, only matching repositories/organisations use SQLite."
+        ),
+    )
+    analytics_sqlite_repository_allowlist: str = Field(
+        default="",
+        description=(
+            "Comma-separated owner/repo identities (case-insensitive) eligible for "
+            "SQLite analytics when analytics_read_from_sqlite is true. Empty means "
+            "no repository-level restriction (see organisation allowlist / full mode)."
+        ),
+    )
+    analytics_sqlite_organisation_allowlist: str = Field(
+        default="",
+        description=(
+            "Comma-separated organisation logins (case-insensitive). When the master "
+            "flag is true, repositories owned by these organisations use SQLite. "
+            "Empty means no organisation-level restriction."
+        ),
+    )
+    analytics_sqlite_max_staleness_hours: int | None = Field(
+        default=None,
+        ge=1,
+        description=(
+            "Optional readiness gate: SyncEntityStatus.last_success_at older than this "
+            "many hours fails the freshness check. None means no staleness policy is "
+            "enforced (operators must apply an agreed threshold). Proposed default for "
+            "review: 72 hours."
+        ),
+    )
+    analytics_sqlite_parity_compare: bool = Field(
+        default=False,
+        description=(
+            "Reserved dual-run comparison flag. Currently unused — Phase 7.7 parity "
+            "harness is the supported comparison mechanism. Default false."
+        ),
+    )
+    # Phase 4 — workflow-run synchronisation bounds (manual trigger only).
+    sync_workflow_runs_initial_days: int = Field(default=180, ge=1, le=730)
+    sync_workflow_runs_overlap_days: int = Field(default=2, ge=0, le=30)
+    sync_workflow_runs_max_pages_per_workflow: int = Field(default=50, ge=1, le=200)
+    sync_workflow_runs_per_page: int = Field(default=100, ge=1, le=100)
+    # Phase 5 — pull-request graph synchronisation bounds (manual trigger only).
+    sync_pull_requests_initial_days: int = Field(default=180, ge=1, le=730)
+    sync_pull_requests_overlap_days: int = Field(default=2, ge=0, le=30)
+    sync_pull_requests_max_pages: int = Field(default=50, ge=1, le=200)
+    sync_pull_requests_per_page: int = Field(default=100, ge=1, le=100)
+    sync_pull_request_reviews_max_pages: int = Field(default=20, ge=1, le=100)
+    sync_pull_request_files_max_pages: int = Field(default=20, ge=1, le=100)
+    sync_pull_request_timeline_max_pages: int = Field(default=20, ge=1, le=100)
+    sync_pull_request_child_per_page: int = Field(default=100, ge=1, le=100)
+    # Phase 6 — lead-time commit snapshot synchronisation (manual trigger only).
+    # Independent from live metrics_max_compares_per_request / metrics_max_commit_pr_lookups.
+    sync_lead_time_commits_initial_days: int = Field(default=180, ge=1, le=730)
+    sync_lead_time_commits_overlap_days: int = Field(default=2, ge=0, le=30)
+    sync_lead_time_max_compares_per_repo: int = Field(default=100, ge=1, le=500)
+    sync_lead_time_max_commit_pr_lookups: int = Field(default=50, ge=0, le=250)
+    sync_lead_time_commit_pr_per_page: int = Field(default=5, ge=1, le=30)
+    sync_lead_time_workflow_runs_max_pages: int = Field(default=50, ge=1, le=200)
+    sync_lead_time_workflow_runs_per_page: int = Field(default=100, ge=1, le=100)
 
     # Module 2 Phase 1 — live analytics request bounds (no persistence / workers).
     analytics_max_open_prs: int = Field(default=30, ge=1, le=100)
@@ -50,6 +146,38 @@ class Settings(BaseSettings):
     analytics_max_timeline_prs: int = Field(default=30, ge=0, le=100)
     analytics_max_timeline_pages: int = Field(default=2, ge=1, le=5)
 
+    # Module 3 Phase 3a — bounded GitHub Actions deployment history.
+    deployments_max_pages_per_workflow: int = Field(default=3, ge=1, le=10)
+    deployments_github_per_page: int = Field(default=50, ge=1, le=100)
+
+    # DORA Discovery Phase 2 — read-only workflow classification bounds.
+    discovery_max_workflow_pages: int = Field(default=3, ge=1, le=10)
+    discovery_workflows_per_page: int = Field(default=50, ge=1, le=100)
+    discovery_max_yaml_fetches_per_repo: int = Field(default=20, ge=1, le=100)
+    discovery_max_repositories: int = Field(default=50, ge=1, le=200)
+    discovery_repo_concurrency: int = Field(default=2, ge=1, le=3)
+
+    # Module 3 Phase 3b — DORA Deployment Frequency / Lead Time bounds.
+    metrics_baseline_lookback_days: int = Field(default=90, ge=1, le=365)
+    metrics_max_compares_per_request: int = Field(default=20, ge=1, le=50)
+    metrics_max_supporting_commits: int = Field(default=50, ge=1, le=250)
+    metrics_max_commit_pr_lookups: int = Field(default=10, ge=0, le=50)
+    # Module 3 Phase 3c — recovery matching may need successes after ``to``.
+    metrics_recovery_lookahead_days: int = Field(default=90, ge=0, le=365)
+
+    # Module 3 Phase 3d — Code Churn & File Revisit bounds.
+    metrics_revisit_window_days: int = Field(default=30, ge=1, le=180)
+    metrics_churn_max_closed_pages: int = Field(default=5, ge=1, le=10)
+    metrics_churn_closed_per_page: int = Field(default=50, ge=1, le=100)
+    metrics_churn_max_prs: int = Field(default=50, ge=1, le=100)
+    metrics_churn_max_detail_fetches: int = Field(default=50, ge=1, le=100)
+    # Must be >= metrics_churn_max_prs so in-window PRs kept for churn are also
+    # eligible for file enrichment; a lower default systematically marked File
+    # Revisit incomplete whenever the in-window sample exceeded this cap.
+    metrics_revisit_max_file_prs: int = Field(default=50, ge=1, le=100)
+    metrics_revisit_max_file_pages_per_pr: int = Field(default=2, ge=1, le=5)
+    metrics_files_per_page: int = Field(default=100, ge=1, le=100)
+
     @property
     def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
@@ -57,6 +185,19 @@ class Settings(BaseSettings):
     @property
     def credentials_path(self) -> Path:
         return Path(self.credentials_file_path).expanduser().resolve()
+
+    @property
+    def workflow_registry_path(self) -> Path:
+        return Path(self.workflow_registry_file_path).expanduser().resolve()
+
+    @property
+    def database_path(self) -> Path:
+        return Path(self.database_file_path).expanduser().resolve()
+
+    @property
+    def database_url(self) -> str:
+        # Absolute path so Alembic and the app share the same SQLite file.
+        return f"sqlite:///{self.database_path}"
 
 
 @lru_cache

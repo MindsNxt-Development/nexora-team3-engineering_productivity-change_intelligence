@@ -14,6 +14,24 @@ export class ApiError extends Error {
   }
 }
 
+/** Thrown when a fetch is intentionally aborted (repo/date change, unmount). */
+export class RequestAbortedError extends Error {
+  constructor(message = "Request aborted") {
+    super(message);
+    this.name = "RequestAbortedError";
+  }
+}
+
+export function isAbortError(error: unknown): boolean {
+  if (error instanceof RequestAbortedError) {
+    return true;
+  }
+  if (error instanceof DOMException && error.name === "AbortError") {
+    return true;
+  }
+  return error instanceof Error && error.name === "AbortError";
+}
+
 function messageFromBody(body: ApiErrorBody | null, status: number): string {
   if (!body) {
     return `Request failed (${status})`;
@@ -42,14 +60,26 @@ async function parseBody(response: Response): Promise<ApiErrorBody | null> {
 }
 
 export async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const response = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    headers: {
-      Accept: "application/json",
-      ...(init.body ? { "Content-Type": "application/json" } : {}),
-      ...init.headers,
-    },
-  });
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE}${path}`, {
+      ...init,
+      headers: {
+        Accept: "application/json",
+        ...(init.body ? { "Content-Type": "application/json" } : {}),
+        ...init.headers,
+      },
+    });
+  } catch (error) {
+    if (init.signal?.aborted || isAbortError(error)) {
+      throw new RequestAbortedError();
+    }
+    throw error;
+  }
+
+  if (init.signal?.aborted) {
+    throw new RequestAbortedError();
+  }
 
   if (!response.ok) {
     const body = await parseBody(response);

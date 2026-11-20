@@ -106,6 +106,7 @@ def settings(tmp_path: Path) -> Settings:
     cfg = Settings(
         credentials_encryption_key=key,
         credentials_file_path=str(path),
+        workflow_registry_file_path=str(tmp_path / "deployment_workflow_registry.enc"),
         github_api_timeout_seconds=5.0,
         github_api_transient_retries=0,
         analytics_max_open_prs=10,

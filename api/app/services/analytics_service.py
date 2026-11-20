@@ -1,8 +1,9 @@
-"""Module 2 Phase 1 + Phase 2a — live single-repository PR workflow analytics.
+"""Module 2 Phase 1 + Phase 2a — single-repository PR workflow analytics.
 
-Calculates metrics on demand from GitHub via the existing GitHubClient.
-Phase 2a adds bounded timeline enrichment; Phase 1 metric formulas are unchanged.
-Does not persist engineering records.
+Live path: calculates metrics on demand from GitHub via GitHubClient.
+Phase 7.4: when ``analytics_read_from_sqlite`` is enabled, the eight PR workflow
+metrics read persisted SQLite data with no live GitHub fallback for those metrics.
+Metric formulas are unchanged.
 """
 
 from __future__ import annotations
@@ -10,7 +11,7 @@ from __future__ import annotations
 import statistics
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.clients.github_client import GitHubClient
 from app.core.config import Settings
@@ -40,6 +41,13 @@ from app.schemas.analytics import (
     TimelineEnrichmentStatus,
 )
 from app.schemas.repository import PullRequestDetail, PullRequestSummary, ReviewSummary
+from app.services.analytics_sqlite_pr_adapter import (
+    orm_pull_request_to_detail,
+    orm_pull_request_to_summary,
+    orm_review_to_summary,
+    orm_timeline_to_normalized,
+    timeline_status_from_pr,
+)
 from app.services.repository_service import (
     map_pull_request_detail,
     map_pull_request_summary,
@@ -61,6 +69,9 @@ from app.services.review_request_wait import (
     match_review_request_waits,
 )
 from app.services.timeline_events import NormalizedTimelineEvent, map_timeline_events
+
+if TYPE_CHECKING:
+    from app.services.analytics_sqlite_provider import AnalyticsSqliteDataProvider
 
 QUALIFYING_REVIEW_STATES = frozenset({"APPROVED", "CHANGES_REQUESTED", "COMMENTED"})
 AGE_BUCKETS: tuple[tuple[str, float | None, float | None], ...] = (
@@ -160,11 +171,39 @@ class _PrBundle:
 
 
 class AnalyticsService:
-    def __init__(self, github_client: GitHubClient, settings: Settings) -> None:
+    def __init__(
+        self,
+        github_client: GitHubClient | None,
+        settings: Settings,
+        *,
+        sqlite_provider: AnalyticsSqliteDataProvider | None = None,
+    ) -> None:
         self._github = github_client
         self._settings = settings
+        self._sqlite_provider = sqlite_provider
         self._requests_used = 0
         self._timeline_requests_used = 0
+
+    def _sqlite_analytics_enabled(
+        self, owner: str | None = None, repo: str | None = None
+    ) -> bool:
+        from app.services.analytics_sqlite_cutover import uses_sqlite_for_repository
+
+        if owner is None or repo is None:
+            return bool(self._settings.analytics_read_from_sqlite)
+        return uses_sqlite_for_repository(self._settings, owner, repo)
+
+    def _ensure_sqlite_provider(self) -> AnalyticsSqliteDataProvider:
+        if self._sqlite_provider is None:
+            from app.services.analytics_sqlite_provider import AnalyticsSqliteDataProvider
+
+            self._sqlite_provider = AnalyticsSqliteDataProvider(self._settings)
+        return self._sqlite_provider
+
+    def _require_github(self) -> GitHubClient:
+        if self._github is None:
+            raise RuntimeError("GitHubClient is required when analytics_read_from_sqlite is false.")
+        return self._github
 
     async def _list_pulls(
         self,
@@ -178,7 +217,7 @@ class AnalyticsService:
         direction: str = "desc",
     ) -> tuple[list[dict[str, Any]], bool]:
         self._requests_used += 1
-        return await self._github.list_pull_requests(
+        return await self._require_github().list_pull_requests(
             owner,
             repo,
             state=state,
@@ -192,13 +231,13 @@ class AnalyticsService:
         self, owner: str, repo: str, number: int
     ) -> dict[str, Any]:
         self._requests_used += 1
-        return await self._github.get_pull_request(owner, repo, number)
+        return await self._require_github().get_pull_request(owner, repo, number)
 
     async def _list_reviews(
         self, owner: str, repo: str, number: int
     ) -> list[dict[str, Any]]:
         self._requests_used += 1
-        payloads, _has_next = await self._github.list_pull_request_reviews(
+        payloads, _has_next = await self._require_github().list_pull_request_reviews(
             owner,
             repo,
             number,
@@ -218,7 +257,7 @@ class AnalyticsService:
     ) -> tuple[list[dict[str, Any]], bool]:
         self._requests_used += 1
         self._timeline_requests_used += 1
-        return await self._github.list_issue_timeline(
+        return await self._require_github().list_issue_timeline(
             owner,
             repo,
             issue_number,
@@ -233,11 +272,251 @@ class AnalyticsService:
         *,
         from_raw: str | None = None,
         to_raw: str | None = None,
+        as_of: datetime | None = None,
     ) -> PrWorkflowAnalyticsResponse:
         self._requests_used = 0
         self._timeline_requests_used = 0
-        as_of = datetime.now(timezone.utc)
+        as_of = ensure_utc(as_of or datetime.now(timezone.utc))
         range_from, range_to = resolve_date_range(from_raw, to_raw, now=as_of)
+        if self._sqlite_analytics_enabled(owner, repo):
+            return await self._get_pr_workflow_analytics_from_sqlite(
+                owner,
+                repo,
+                range_from=range_from,
+                range_to=range_to,
+                as_of=as_of,
+            )
+        return await self._get_pr_workflow_analytics_live(
+            owner,
+            repo,
+            range_from=range_from,
+            range_to=range_to,
+            as_of=as_of,
+        )
+
+    async def _get_pr_workflow_analytics_from_sqlite(
+        self,
+        owner: str,
+        repo: str,
+        *,
+        range_from: datetime,
+        range_to: datetime,
+        as_of: datetime,
+    ) -> PrWorkflowAnalyticsResponse:
+        """Phase 7.4 — eight PR metrics from SQLite; no GitHub calls."""
+        warnings: list[str] = [
+            "Phase 7.4: PR workflow metrics use SQLite-persisted pull request graph "
+            "(analytics_read_from_sqlite=true)."
+        ]
+        truncation_notes: list[str] = []
+        provider = self._ensure_sqlite_provider()
+        graph = provider.collect_pr_workflow_graph(
+            owner=owner,
+            repo=repo,
+            range_from=range_from,
+            range_to=range_to,
+        )
+        warnings.extend(graph.notes)
+
+        open_summaries = [orm_pull_request_to_summary(pr) for pr in graph.open_prs]
+        merged_in_window = [
+            orm_pull_request_to_summary(pr) for pr in graph.merged_in_window
+        ]
+
+        # Candidate set: open + merged-in-window (same membership as live path).
+        candidates: dict[int, PullRequestSummary] = {}
+        orm_by_number: dict[int, Any] = {}
+        for pr in graph.open_prs:
+            summary = orm_pull_request_to_summary(pr)
+            candidates[pr.number] = summary
+            orm_by_number[pr.number] = pr
+        for pr in graph.merged_in_window:
+            summary = orm_pull_request_to_summary(pr)
+            candidates[pr.number] = summary
+            orm_by_number[pr.number] = pr
+
+        bundles: dict[int, _PrBundle] = {}
+        prs_attempted = 0
+        prs_succeeded = 0
+        prs_failed = 0
+        prs_with_events = 0
+        prs_without_relevant_events = 0
+        pages_capped = 0
+        timeline_complete_flag = True
+
+        for number, summary in candidates.items():
+            row = orm_by_number[number]
+            reviews = [
+                orm_review_to_summary(r)
+                for r in graph.reviews_by_pr_id.get(row.id, [])
+            ]
+            # Incomplete review sync or per-PR flag → still use available reviews.
+            events = []
+            for event_row in graph.timeline_by_pr_id.get(row.id, []):
+                mapped = orm_timeline_to_normalized(event_row)
+                if mapped is not None:
+                    events.append(mapped)
+            events.sort(key=lambda e: (e.created_at, e.event_id or 0))
+
+            status = timeline_status_from_pr(row)
+            if row.timeline_complete:
+                status = "succeeded_with_events" if events else "succeeded_empty"
+            elif status == "pages_capped":
+                pages_capped += 1
+                timeline_complete_flag = False
+            elif status == "not_attempted":
+                # Entity-level timeline sync incomplete → treat as failed retrieval
+                # for attempted candidates (do not invent empty success).
+                if graph.timeline_incomplete:
+                    status = "failed"
+                    prs_failed += 1
+                    timeline_complete_flag = False
+                else:
+                    # Sync claims complete but this PR never got timeline — incomplete.
+                    status = "failed"
+                    prs_failed += 1
+                    timeline_complete_flag = False
+
+            prs_attempted += 1
+            if status in {"succeeded_empty", "succeeded_with_events", "pages_capped"}:
+                prs_succeeded += 1
+                if events:
+                    prs_with_events += 1
+                else:
+                    prs_without_relevant_events += 1
+            if not row.timeline_complete:
+                timeline_complete_flag = False
+            if not row.reviews_complete:
+                # Reviews used for first-review / activity; mark later via reviews_incomplete.
+                pass
+
+            bundles[number] = _PrBundle(
+                summary=summary,
+                detail=orm_pull_request_to_detail(row),
+                reviews=reviews,
+                timeline_events=events,
+                timeline_status=status,
+            )
+
+        if graph.timeline_incomplete:
+            timeline_complete_flag = False
+        timeline_enrichment = TimelineEnrichmentStatus(
+            enabled=True,
+            prs_attempted=prs_attempted,
+            prs_succeeded=prs_succeeded,
+            prs_failed=prs_failed,
+            prs_with_events=prs_with_events,
+            prs_without_relevant_events=prs_without_relevant_events,
+            pages_fetched=0,
+            pages_capped=pages_capped,
+            timeline_requests_used=0,
+            complete=timeline_complete_flag and not graph.timeline_incomplete,
+            notes=list(graph.notes),
+        )
+
+        open_age = self._compute_open_pr_age(open_summaries, as_of=as_of)
+        throughput = self._compute_throughput(merged_in_window, as_of=as_of)
+        cycle_time = self._compute_cycle_time(
+            merged_in_window, bundles=bundles, as_of=as_of, warnings=warnings
+        )
+        size = self._compute_pr_size(bundles, as_of=as_of)
+        first_review = self._compute_time_to_first_review(
+            bundles, as_of=as_of, warnings=warnings
+        )
+        review_activity = self._compute_review_activity(bundles, as_of=as_of)
+        supporting = self._build_supporting_rows(
+            bundles=bundles,
+            open_summaries=open_summaries,
+            merged_in_window=merged_in_window,
+            as_of=as_of,
+        )
+        reopen_summary = self._compute_reopen_summary(bundles, warnings=warnings)
+        review_request_wait = self._compute_review_request_wait(
+            bundles, as_of=as_of, warnings=warnings
+        )
+
+        # Completeness from sync — never silently treat partial sync as complete.
+        if graph.pr_collection_incomplete or graph.data_missing:
+            open_age.meta.sample_complete = False
+            throughput.meta.sample_complete = False
+            cycle_time.meta.sample_complete = False
+            size.meta.sample_complete = False
+            first_review.meta.sample_complete = False
+            review_activity.meta.sample_complete = False
+            review_request_wait.meta.sample_complete = False
+            reopen_summary.sample_complete = False
+            truncation_notes.append(
+                "Persisted pull_requests sync is incomplete or missing; "
+                "PR workflow samples may omit eligible PRs."
+            )
+        if graph.reviews_incomplete or any(
+            not orm_by_number[n].reviews_complete for n in bundles
+        ):
+            first_review.meta.sample_complete = False
+            review_activity.meta.sample_complete = False
+            review_request_wait.meta.sample_complete = False
+        if graph.files_incomplete:
+            # Size uses detail line counts on the PR row; file-list incompleteness
+            # does not alone invalidate size, but mark when detail fields absent
+            # for candidates that never received detail sync.
+            if any(
+                orm_by_number[n].detail_synced_at is None
+                and orm_by_number[n].additions is None
+                and orm_by_number[n].deletions is None
+                and orm_by_number[n].changed_files is None
+                for n in bundles
+            ):
+                size.meta.sample_complete = False
+        if not timeline_enrichment.complete:
+            cycle_time.meta.sample_complete = False
+            first_review.meta.sample_complete = False
+            reopen_summary.sample_complete = False
+            review_request_wait.meta.sample_complete = False
+
+        truncated = bool(truncation_notes) or graph.pr_collection_incomplete
+        warnings.extend(truncation_notes)
+
+        return PrWorkflowAnalyticsResponse(
+            owner=owner,
+            repo=repo,
+            range_from=range_from,
+            range_to=range_to,
+            as_of=as_of,
+            data_freshness="sqlite",
+            open_pr_age=open_age,
+            pr_size=size,
+            throughput=throughput,
+            cycle_time=cycle_time,
+            time_to_first_review=first_review,
+            review_activity=review_activity,
+            review_request_wait=review_request_wait,
+            reopen_summary=reopen_summary,
+            pull_requests=supporting,
+            limits=AnalyticsRequestLimits(
+                max_open_prs=self._settings.analytics_max_open_prs,
+                max_closed_prs=self._settings.analytics_max_closed_prs,
+                max_closed_pages=self._settings.analytics_max_closed_pages,
+                max_detail_fetches=self._settings.analytics_max_detail_fetches,
+                max_review_fetches=self._settings.analytics_max_review_fetches,
+                max_timeline_prs=self._settings.analytics_max_timeline_prs,
+                max_timeline_pages=self._settings.analytics_max_timeline_pages,
+                github_requests_used=0,
+                truncated=truncated,
+                truncation_notes=truncation_notes,
+            ),
+            timeline_enrichment=timeline_enrichment,
+            warnings=warnings,
+        )
+
+    async def _get_pr_workflow_analytics_live(
+        self,
+        owner: str,
+        repo: str,
+        *,
+        range_from: datetime,
+        range_to: datetime,
+        as_of: datetime,
+    ) -> PrWorkflowAnalyticsResponse:
         warnings: list[str] = []
         truncation_notes: list[str] = []
         truncated = False

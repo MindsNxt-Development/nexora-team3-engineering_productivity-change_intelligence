@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,14 +8,14 @@ import * as githubApi from "@/services/githubIntegrationApi";
 import * as repositoryApi from "@/services/repositoryApi";
 import type {
   BranchSummary,
+  CatalogueRepository,
   ChangedFileSummary,
   CommitSummary,
   GitHubStatus,
-  PaginatedResponse,
   PullRequestDetail,
   PullRequestSummary,
-  RepositorySummary,
   ReviewSummary,
+  UnifiedRepositoryCatalogue,
 } from "@/types/github";
 
 vi.mock("@/services/githubIntegrationApi");
@@ -43,14 +43,19 @@ const disconnectedStatus: GitHubStatus = {
   message: "GitHub organisation is not connected.",
 };
 
-function repo(name: string, id: number): RepositorySummary {
+function catalogueRepo(
+  name: string,
+  id: number,
+  overrides: Partial<CatalogueRepository> = {},
+): CatalogueRepository {
+  const owner = overrides.owner_login ?? "acme-org";
   return {
     id,
     name,
-    full_name: `acme-org/${name}`,
-    owner_login: "acme-org",
+    full_name: overrides.full_name ?? `${owner}/${name}`,
+    owner_login: owner,
     description: `${name} description`,
-    html_url: `https://github.com/acme-org/${name}`,
+    html_url: `https://github.com/${owner}/${name}`,
     private: name === "secret",
     visibility: name === "secret" ? "private" : "public",
     default_branch: "main",
@@ -63,15 +68,26 @@ function repo(name: string, id: number): RepositorySummary {
     fork: false,
     stargazers_count: 2,
     forks_count: 1,
+    accessible_via: ["conn-a"],
+    organisations: [owner],
+    ...overrides,
   };
 }
 
-function pageResponse(
-  items: RepositorySummary[],
-  page = 1,
-  hasNext = false,
-): PaginatedResponse<RepositorySummary> {
-  return { items, page, per_page: 10, has_next: hasNext };
+function catalogueResponse(
+  repositories: CatalogueRepository[],
+  overrides: Partial<UnifiedRepositoryCatalogue> = {},
+): UnifiedRepositoryCatalogue {
+  return {
+    repositories,
+    total_repositories: repositories.length,
+    connection_results: [],
+    discovery_complete: true,
+    truncated: false,
+    warnings: [],
+    message: `Unified catalogue contains ${repositories.length} unique repositories.`,
+    ...overrides,
+  };
 }
 
 function renderPage() {
@@ -94,10 +110,18 @@ describe("RepositoriesPage", () => {
     expect(screen.getByRole("link", { name: "Go to connection" })).toBeInTheDocument();
   });
 
-  it("loads and displays repositories", async () => {
+  it("loads the unified catalogue across organisations by default", async () => {
     vi.mocked(githubApi.getGitHubStatus).mockResolvedValue(connectedStatus);
-    vi.mocked(repositoryApi.listRepositories).mockResolvedValue(
-      pageResponse([repo("alpha", 1), repo("secret", 2), repo("legacy", 3)]),
+    vi.mocked(repositoryApi.getRepositoryCatalogue).mockResolvedValue(
+      catalogueResponse([
+        catalogueRepo("alpha", 1),
+        catalogueRepo("secret", 2),
+        catalogueRepo("legacy", 3),
+        catalogueRepo("shared", 4, {
+          owner_login: "beta-org",
+          organisations: ["beta-org", "acme-org"],
+        }),
+      ]),
     );
 
     renderPage();
@@ -107,14 +131,43 @@ describe("RepositoriesPage", () => {
     expect(screen.getByText("alpha description")).toBeInTheDocument();
     expect(screen.getByText("Private")).toBeInTheDocument();
     expect(screen.getByText("Archived")).toBeInTheDocument();
-    expect(screen.getAllByText("TypeScript").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("main").length).toBeGreaterThan(0);
-    expect(repositoryApi.listRepositories).toHaveBeenCalledWith(1, 10);
+    expect(screen.getByText("shared")).toBeInTheDocument();
+    expect(screen.getByTestId("repo-owner-acme-org/alpha")).toHaveTextContent(
+      "Owner / organisation: acme-org",
+    );
+    expect(screen.getByTestId("repo-owner-beta-org/shared")).toHaveTextContent("beta-org");
+    expect(screen.getByTestId("repositories-org-filter")).toHaveValue("all");
+    expect(screen.getByText(/Unified repository catalogue/i)).toBeInTheDocument();
+    expect(repositoryApi.getRepositoryCatalogue).toHaveBeenCalled();
+    expect(repositoryApi.listRepositories).not.toHaveBeenCalled();
+  });
+
+  it("filters the unified catalogue by organisation", async () => {
+    vi.mocked(githubApi.getGitHubStatus).mockResolvedValue(connectedStatus);
+    vi.mocked(repositoryApi.getRepositoryCatalogue).mockResolvedValue(
+      catalogueResponse([
+        catalogueRepo("alpha", 1),
+        catalogueRepo("beta", 2, {
+          owner_login: "beta-org",
+          organisations: ["beta-org"],
+        }),
+      ]),
+    );
+    const user = userEvent.setup();
+    renderPage();
+
+    expect(await screen.findByText("alpha")).toBeInTheDocument();
+    expect(screen.getByText("beta")).toBeInTheDocument();
+
+    await user.selectOptions(screen.getByTestId("repositories-org-filter"), "beta-org");
+    expect(screen.queryByText("alpha")).not.toBeInTheDocument();
+    expect(screen.getByText("beta")).toBeInTheDocument();
+    expect(screen.getByTestId("repositories-summary")).toHaveTextContent("beta-org");
   });
 
   it("shows an empty state", async () => {
     vi.mocked(githubApi.getGitHubStatus).mockResolvedValue(connectedStatus);
-    vi.mocked(repositoryApi.listRepositories).mockResolvedValue(pageResponse([]));
+    vi.mocked(repositoryApi.getRepositoryCatalogue).mockResolvedValue(catalogueResponse([]));
 
     renderPage();
 
@@ -124,9 +177,11 @@ describe("RepositoriesPage", () => {
   it("shows an error state and retries", async () => {
     const { ApiError } = await import("@/services/apiClient");
     vi.mocked(githubApi.getGitHubStatus).mockResolvedValue(connectedStatus);
-    vi.mocked(repositoryApi.listRepositories)
-      .mockRejectedValueOnce(new ApiError("GitHub API rate limit exceeded. Try again later.", 429))
-      .mockResolvedValueOnce(pageResponse([repo("alpha", 1)]));
+    vi.mocked(repositoryApi.getRepositoryCatalogue)
+      .mockRejectedValueOnce(
+        new ApiError("GitHub API rate limit exceeded. Try again later.", 429),
+      )
+      .mockResolvedValueOnce(catalogueResponse([catalogueRepo("alpha", 1)]));
 
     const user = userEvent.setup();
     renderPage();
@@ -135,13 +190,16 @@ describe("RepositoriesPage", () => {
     await user.click(screen.getByRole("button", { name: "Retry" }));
 
     expect(await screen.findByText("alpha")).toBeInTheDocument();
-    expect(repositoryApi.listRepositories).toHaveBeenCalledTimes(2);
+    expect(repositoryApi.getRepositoryCatalogue).toHaveBeenCalledTimes(2);
   });
 
-  it("refreshes the current page", async () => {
+  it("refreshes the catalogue on demand", async () => {
     vi.mocked(githubApi.getGitHubStatus).mockResolvedValue(connectedStatus);
-    vi.mocked(repositoryApi.listRepositories).mockResolvedValue(
-      pageResponse([repo("alpha", 1)]),
+    vi.mocked(repositoryApi.getRepositoryCatalogue).mockResolvedValue(
+      catalogueResponse([catalogueRepo("alpha", 1)]),
+    );
+    vi.mocked(repositoryApi.refreshRepositoryCatalogue).mockResolvedValue(
+      catalogueResponse([catalogueRepo("alpha", 1), catalogueRepo("beta", 2)]),
     );
     const user = userEvent.setup();
 
@@ -150,30 +208,33 @@ describe("RepositoriesPage", () => {
 
     await user.click(screen.getByRole("button", { name: "Refresh" }));
     await waitFor(() => {
-      expect(repositoryApi.listRepositories).toHaveBeenCalledTimes(2);
+      expect(repositoryApi.refreshRepositoryCatalogue).toHaveBeenCalledTimes(1);
     });
+    expect(await screen.findByText("beta")).toBeInTheDocument();
   });
 
-  it("supports pagination next and previous", async () => {
+  it("supports client-side pagination next and previous", async () => {
+    const repos = Array.from({ length: 12 }, (_, index) =>
+      catalogueRepo(`repo-${index + 1}`, index + 1),
+    );
     vi.mocked(githubApi.getGitHubStatus).mockResolvedValue(connectedStatus);
-    vi.mocked(repositoryApi.listRepositories)
-      .mockResolvedValueOnce(pageResponse([repo("alpha", 1)], 1, true))
-      .mockResolvedValueOnce(pageResponse([repo("beta", 2)], 2, false))
-      .mockResolvedValueOnce(pageResponse([repo("alpha", 1)], 1, true));
+    vi.mocked(repositoryApi.getRepositoryCatalogue).mockResolvedValue(
+      catalogueResponse(repos),
+    );
 
     const user = userEvent.setup();
     renderPage();
 
-    expect(await screen.findByText("alpha")).toBeInTheDocument();
+    expect(await screen.findByText("repo-1")).toBeInTheDocument();
     expect(screen.getByTestId("pagination")).toBeInTheDocument();
+    expect(screen.queryByText("repo-11")).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Next" }));
-    expect(await screen.findByText("beta")).toBeInTheDocument();
-    expect(repositoryApi.listRepositories).toHaveBeenLastCalledWith(2, 10);
+    expect(await screen.findByText("repo-11")).toBeInTheDocument();
+    expect(screen.queryByText("repo-1")).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Previous" }));
-    expect(await screen.findByText("alpha")).toBeInTheDocument();
-    expect(repositoryApi.listRepositories).toHaveBeenLastCalledWith(1, 10);
+    expect(await screen.findByText("repo-1")).toBeInTheDocument();
   });
 
   it("loads branches for a selected repository and commits for a selected branch", async () => {
@@ -206,7 +267,9 @@ describe("RepositoriesPage", () => {
     ];
 
     vi.mocked(githubApi.getGitHubStatus).mockResolvedValue(connectedStatus);
-    vi.mocked(repositoryApi.listRepositories).mockResolvedValue(pageResponse([repo("alpha", 1)]));
+    vi.mocked(repositoryApi.getRepositoryCatalogue).mockResolvedValue(
+      catalogueResponse([catalogueRepo("alpha", 1)]),
+    );
     vi.mocked(repositoryApi.listBranches).mockResolvedValue({
       items: branches,
       page: 1,
@@ -229,6 +292,7 @@ describe("RepositoriesPage", () => {
     expect(await screen.findByTestId("branch-list")).toBeInTheDocument();
     expect(screen.getByText("Protected")).toBeInTheDocument();
     expect(screen.getByText("Select a branch to view its commits.")).toBeInTheDocument();
+    expect(screen.getByTestId("selected-repo-owner")).toHaveTextContent("acme-org");
 
     await user.click(screen.getByRole("button", { name: /main/i }));
     expect(await screen.findByTestId("commit-list")).toBeInTheDocument();
@@ -241,7 +305,9 @@ describe("RepositoriesPage", () => {
   it("shows branch empty state and commit error with retry", async () => {
     const { ApiError } = await import("@/services/apiClient");
     vi.mocked(githubApi.getGitHubStatus).mockResolvedValue(connectedStatus);
-    vi.mocked(repositoryApi.listRepositories).mockResolvedValue(pageResponse([repo("alpha", 1)]));
+    vi.mocked(repositoryApi.getRepositoryCatalogue).mockResolvedValue(
+      catalogueResponse([catalogueRepo("alpha", 1)]),
+    );
     vi.mocked(repositoryApi.listBranches).mockResolvedValue({
       items: [
         {
@@ -288,7 +354,9 @@ describe("RepositoriesPage", () => {
 
   it("loads more commits and navigates back to repositories", async () => {
     vi.mocked(githubApi.getGitHubStatus).mockResolvedValue(connectedStatus);
-    vi.mocked(repositoryApi.listRepositories).mockResolvedValue(pageResponse([repo("alpha", 1)]));
+    vi.mocked(repositoryApi.getRepositoryCatalogue).mockResolvedValue(
+      catalogueResponse([catalogueRepo("alpha", 1)]),
+    );
     vi.mocked(repositoryApi.listBranches).mockResolvedValue({
       items: [
         {
@@ -433,7 +501,9 @@ describe("RepositoriesPage", () => {
     ];
 
     vi.mocked(githubApi.getGitHubStatus).mockResolvedValue(connectedStatus);
-    vi.mocked(repositoryApi.listRepositories).mockResolvedValue(pageResponse([repo("alpha", 1)]));
+    vi.mocked(repositoryApi.getRepositoryCatalogue).mockResolvedValue(
+      catalogueResponse([catalogueRepo("alpha", 1)]),
+    );
     vi.mocked(repositoryApi.listPullRequests).mockImplementation(
       async (_owner, _repo, _page, _perPage, state = "open") => {
         if (state === "closed") {
@@ -504,7 +574,9 @@ describe("RepositoriesPage", () => {
   it("shows pull request empty, error and load-more states without breaking branch flow", async () => {
     const { ApiError } = await import("@/services/apiClient");
     vi.mocked(githubApi.getGitHubStatus).mockResolvedValue(connectedStatus);
-    vi.mocked(repositoryApi.listRepositories).mockResolvedValue(pageResponse([repo("alpha", 1)]));
+    vi.mocked(repositoryApi.getRepositoryCatalogue).mockResolvedValue(
+      catalogueResponse([catalogueRepo("alpha", 1)]),
+    );
     vi.mocked(repositoryApi.listPullRequests)
       .mockResolvedValueOnce({ items: [], page: 1, per_page: 10, has_next: false })
       .mockRejectedValueOnce(new ApiError("GitHub API rate limit exceeded.", 429))
@@ -580,7 +652,8 @@ describe("RepositoriesPage", () => {
       await screen.findByText("No pull requests found for this filter."),
     ).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    const prPanel = screen.getByTestId("pull-requests-panel");
+    await user.click(within(prPanel).getByRole("button", { name: "Refresh" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("rate limit");
     await user.click(screen.getByRole("button", { name: "Retry" }));
 

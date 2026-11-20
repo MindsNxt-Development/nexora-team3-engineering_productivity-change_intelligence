@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import {
+  ListSkeleton,
+  LoadingButtonContent,
+  RefreshIndicator,
+  Skeleton,
+} from "@/components/common/Loading";
 import { ApiError } from "@/services/apiClient";
 import {
   getPullRequest,
@@ -213,6 +219,7 @@ export function PullRequestsPanel({ repository }: PullRequestsPanelProps) {
 
   useEffect(() => {
     detailRequestId.current += 1;
+    setPullRequests([]);
     setSelectedNumber(null);
     setDetail(null);
     setFiles([]);
@@ -281,14 +288,25 @@ export function PullRequestsPanel({ repository }: PullRequestsPanelProps) {
       <section className="detail-panel">
         <div className="detail-panel-header">
           <h2>Pull requests</h2>
-          <button
-            type="button"
-            className="button ghost"
-            disabled={prsLoading}
-            onClick={() => void loadPullRequests(1, stateFilter)}
-          >
-            {prsLoading && pullRequests.length === 0 ? "Loading…" : "Refresh"}
-          </button>
+          <div className="nx-skeleton-row">
+            <RefreshIndicator
+              active={Boolean(prsLoading && pullRequests.length > 0)}
+              testId="prs-refresh-indicator"
+            />
+            <button
+              type="button"
+              className="button ghost"
+              disabled={prsLoading}
+              onClick={() => void loadPullRequests(1, stateFilter)}
+            >
+              <LoadingButtonContent
+                loading={prsLoading && pullRequests.length === 0}
+                loadingLabel="Loading"
+              >
+                Refresh
+              </LoadingButtonContent>
+            </button>
+          </div>
         </div>
 
         <div className="filter-row" role="group" aria-label="Pull request state filter">
@@ -298,6 +316,7 @@ export function PullRequestsPanel({ repository }: PullRequestsPanelProps) {
               type="button"
               className={`button ghost ${stateFilter === state ? "active-filter" : ""}`}
               onClick={() => setStateFilter(state)}
+              disabled={prsLoading}
             >
               {state.charAt(0).toUpperCase() + state.slice(1)}
             </button>
@@ -305,7 +324,7 @@ export function PullRequestsPanel({ repository }: PullRequestsPanelProps) {
         </div>
 
         {prsLoading && pullRequests.length === 0 ? (
-          <p className="muted">Loading pull requests…</p>
+          <ListSkeleton rows={5} testId="prs-loading" />
         ) : null}
 
         {prsError ? (
@@ -360,7 +379,9 @@ export function PullRequestsPanel({ repository }: PullRequestsPanelProps) {
             disabled={prsLoading}
             onClick={() => void loadPullRequests(prPage + 1, stateFilter, true)}
           >
-            {prsLoading ? "Loading…" : "Load more pull requests"}
+            <LoadingButtonContent loading={prsLoading} loadingLabel="Loading">
+              Load more pull requests
+            </LoadingButtonContent>
           </button>
         ) : null}
       </section>
@@ -370,7 +391,14 @@ export function PullRequestsPanel({ repository }: PullRequestsPanelProps) {
           <p className="muted">Select a pull request to view details, changed files and reviews.</p>
         ) : null}
 
-        {detailLoading ? <p className="muted">Loading pull request details…</p> : null}
+        {detailLoading && !detail ? (
+          <div data-testid="pr-detail-loading" aria-busy="true" className="nx-skeleton-stack">
+            <Skeleton width="70%" height={22} />
+            <Skeleton width="40%" height={14} />
+            <Skeleton width="100%" height={64} rounded="md" />
+            <ListSkeleton rows={3} />
+          </div>
+        ) : null}
 
         {detailError ? (
           <div className="repo-state">
@@ -446,8 +474,12 @@ export function PullRequestsPanel({ repository }: PullRequestsPanelProps) {
             <section data-testid="changed-files-section">
               <h3>Changed files</h3>
               {filesLoading && files.length === 0 ? (
-                <p className="muted">Loading changed files…</p>
+                <ListSkeleton rows={4} testId="files-loading" />
               ) : null}
+              <RefreshIndicator
+                active={Boolean(filesLoading && files.length > 0)}
+                testId="files-refresh-indicator"
+              />
               {filesError ? (
                 <p className="error-text" role="alert">
                   {filesError}
@@ -513,7 +545,9 @@ export function PullRequestsPanel({ repository }: PullRequestsPanelProps) {
                   disabled={filesLoading}
                   onClick={() => void handleLoadMoreFiles()}
                 >
-                  {filesLoading ? "Loading…" : "Load more files"}
+                  <LoadingButtonContent loading={filesLoading} loadingLabel="Loading">
+                    Load more files
+                  </LoadingButtonContent>
                 </button>
               ) : null}
             </section>
@@ -521,8 +555,12 @@ export function PullRequestsPanel({ repository }: PullRequestsPanelProps) {
             <section data-testid="reviews-section">
               <h3>Reviews</h3>
               {reviewsLoading && reviews.length === 0 ? (
-                <p className="muted">Loading reviews…</p>
+                <ListSkeleton rows={3} testId="reviews-loading" />
               ) : null}
+              <RefreshIndicator
+                active={Boolean(reviewsLoading && reviews.length > 0)}
+                testId="reviews-refresh-indicator"
+              />
               {reviewsError ? (
                 <p className="error-text" role="alert">
                   {reviewsError}
@@ -573,7 +611,9 @@ export function PullRequestsPanel({ repository }: PullRequestsPanelProps) {
                   disabled={reviewsLoading}
                   onClick={() => void handleLoadMoreReviews()}
                 >
-                  {reviewsLoading ? "Loading…" : "Load more reviews"}
+                  <LoadingButtonContent loading={reviewsLoading} loadingLabel="Loading">
+                    Load more reviews
+                  </LoadingButtonContent>
                 </button>
               ) : null}
             </section>
