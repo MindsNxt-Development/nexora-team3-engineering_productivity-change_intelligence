@@ -1,0 +1,33 @@
+# Change Intelligence PostgreSQL — independent of Engineering Productivity SQLite.
+# Usage:
+#   docker compose -f docker-compose.ci.yml up -d
+#   docker compose -f docker-compose.ci.yml ps
+#   docker compose -f docker-compose.ci.yml down
+
+services:
+  ci-postgres:
+    image: postgres:16-alpine
+    container_name: nexora-ci-postgres
+    environment:
+      POSTGRES_DB: ${CI_POSTGRES_DB:-nexora_ci}
+      POSTGRES_USER: ${CI_POSTGRES_USER:-nexora_ci}
+      POSTGRES_PASSWORD: ${CI_POSTGRES_PASSWORD:-nexora_ci_dev}
+    ports:
+      - "${CI_POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - ci_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${CI_POSTGRES_USER:-nexora_ci} -d ${CI_POSTGRES_DB:-nexora_ci}",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 5s
+    restart: unless-stopped
+
+volumes:
+  ci_postgres_data:
+    name: nexora_ci_postgres_data

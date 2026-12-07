@@ -25,6 +25,18 @@ class Settings(BaseSettings):
 
     github_api_base_url: str = "https://api.github.com"
     github_api_timeout_seconds: float = 30.0
+
+    # OpenAI-compatible language model. The key stays on the server.
+    nvidia_api_key: str = Field(
+        default="",
+        description="NVIDIA API key for the OpenAI-compatible endpoint. Never log or return it.",
+    )
+    nvidia_model: str = "nvidia/nemotron-3-ultra-550b-a55b"
+    nvidia_base_url: str = "https://integrate.api.nvidia.com/v1"
+    # Normal completions. Nemotron Ultra's default reasoning mode can run well past 30s.
+    nvidia_api_timeout_seconds: float = Field(default=120.0, ge=1.0, le=600.0)
+    # Connectivity probe only. Kept separate so a short health check cannot inherit the analysis budget.
+    nvidia_health_timeout_seconds: float = Field(default=20.0, ge=1.0, le=120.0)
     # Bounded retries for transient network / GitHub 5xx failures only.
     github_api_transient_retries: int = Field(default=2, ge=0, le=3)
     github_api_retry_backoff_seconds: float = Field(default=0.05, ge=0.0)
@@ -46,8 +58,29 @@ class Settings(BaseSettings):
     # Phase 1 SQLite foundation — local engineering-data database (no entity tables yet).
     database_file_path: str = Field(
         default=str(_API_ROOT / "data" / "nexora.db"),
-        description="Path to the local SQLite database file.",
+        description="Path to the local SQLite database file (Engineering Productivity only).",
     )
+    # Phase 3.1 — Change Intelligence PostgreSQL (independent from EP SQLite).
+    ci_database_url: str = Field(
+        default="",
+        description=(
+            "SQLAlchemy URL for the Change Intelligence PostgreSQL database "
+            "(for example postgresql+psycopg://user:pass@host:5433/nexora_ci). "
+            "Never log this value. Empty keeps the in-memory mapping-review store "
+            "unless ci_mapping_store_backend explicitly requires PostgreSQL."
+        ),
+    )
+    ci_mapping_store_backend: str = Field(
+        default="auto",
+        description=(
+            "Mapping-review store backend: 'memory', 'postgresql', or 'auto'. "
+            "'auto' selects postgresql when ci_database_url is set, otherwise memory. "
+            "Production (app_env=production) requires postgresql."
+        ),
+    )
+    ci_database_pool_size: int = Field(default=5, ge=1, le=50)
+    ci_database_max_overflow: int = Field(default=10, ge=0, le=50)
+    ci_database_pool_timeout_seconds: float = Field(default=30.0, ge=1.0, le=300.0)
     # Phase 2 — persist live catalogue discoveries into SQLite (write-through).
     catalogue_persist_enabled: bool = Field(
         default=True,
@@ -198,6 +231,35 @@ class Settings(BaseSettings):
     def database_url(self) -> str:
         # Absolute path so Alembic and the app share the same SQLite file.
         return f"sqlite:///{self.database_path}"
+
+    @property
+    def resolved_ci_mapping_store_backend(self) -> str:
+        """Return 'memory' or 'postgresql' after applying auto/production rules."""
+        raw = (self.ci_mapping_store_backend or "auto").strip().lower()
+        if raw not in {"memory", "postgresql", "auto"}:
+            raise ValueError(
+                "CI_MAPPING_STORE_BACKEND must be one of: memory, postgresql, auto."
+            )
+        if self.app_env.strip().lower() == "production":
+            if raw == "memory":
+                raise ValueError(
+                    "In-memory CI mapping store is not allowed when APP_ENV=production."
+                )
+            if raw == "auto":
+                raw = "postgresql"
+            if not self.ci_database_url.strip():
+                raise ValueError(
+                    "CI_DATABASE_URL is required when APP_ENV=production "
+                    "(Change Intelligence PostgreSQL)."
+                )
+            return "postgresql"
+        if raw == "auto":
+            return "postgresql" if self.ci_database_url.strip() else "memory"
+        if raw == "postgresql" and not self.ci_database_url.strip():
+            raise ValueError(
+                "CI_DATABASE_URL is required when CI_MAPPING_STORE_BACKEND=postgresql."
+            )
+        return raw
 
 
 @lru_cache

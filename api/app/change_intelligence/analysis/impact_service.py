@@ -1,0 +1,581 @@
+"""Phase 5.4 unified repository impact analysis orchestration.
+
+No public HTTP route. No risk scores. Repository impact works without task mapping.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from hashlib import sha1
+
+from app.change_intelligence.analysis.change_detection import (
+    change_summary_fingerprint,
+    detect_base_head_changes,
+)
+from app.change_intelligence.analysis.extraction_service import (
+    DependencyExtractionService,
+)
+from app.change_intelligence.analysis.impact_traversal import analyze_impact
+from app.change_intelligence.analysis.scope_comparison import (
+    build_scope_result_from_phase4,
+)
+from app.change_intelligence.analysis.scope_validation_llm import explain_scope_comparison
+from app.change_intelligence.providers.contracts import RepositorySnapshotProvider
+from app.change_intelligence.schemas.analysis import CodeChangeAnalysisResponse
+from app.change_intelligence.schemas.dependency_extraction import ExtractionStatus
+from app.change_intelligence.schemas.dependency_graph import (
+    DependencyGraph,
+    GraphEdgeResolutionStatus,
+    GraphEdgeType,
+)
+from app.change_intelligence.schemas.impact import (
+    ImpactAnalysisStatus,
+    ImpactCoverage,
+    RepositoryImpactAnalysisResult,
+)
+from app.change_intelligence.schemas.repository_impact import (
+    TraversalLimits,
+    UnifiedImpactAnalysisResult,
+)
+from app.change_intelligence.schemas.repository_snapshot import (
+    RepositoryPathInventoryRequest,
+    RepositorySnapshotRequest,
+    SnapshotFileAvailability,
+    SnapshotResultStatus,
+)
+from app.change_intelligence.services.change_analysis import ChangeAnalysisService
+from app.llm.service import LLMService
+
+
+def _analysis_id(*parts: str) -> str:
+    digest = sha1("|".join(parts).encode()).hexdigest()[:16]
+    return f"impact-analysis:{digest}"
+
+
+def _unresolved_internal_imports(graph: DependencyGraph | None) -> list[str]:
+    """Import edges with no target that are not classified stdlib/external.
+
+    Unresolved call/reference edges (parameters, builtins, attribute calls) are
+    reported as notes; they do not mean a repository module was not analyzed.
+    """
+    if graph is None:
+        return []
+    labels: list[str] = []
+    for edge in graph.edges:
+        if edge.edge_type != GraphEdgeType.MODULE_IMPORT or edge.target_node_id is not None:
+            continue
+        if edge.resolution_status not in {
+            GraphEdgeResolutionStatus.UNRESOLVED,
+            GraphEdgeResolutionStatus.AMBIGUOUS,
+        }:
+            continue
+        label = edge.unresolved_label or edge.edge_id
+        if label.startswith(("stdlib:", "external:")):
+            continue
+        labels.append(label)
+    return labels
+
+
+class RepositoryImpactService:
+    """Run base/head change detection, graph impact, and optional scope comparison."""
+
+    def __init__(
+        self,
+        snapshot_provider: RepositorySnapshotProvider,
+        extraction_service: DependencyExtractionService | None = None,
+        *,
+        change_analysis_service: ChangeAnalysisService | None = None,
+        traversal_limits: TraversalLimits | None = None,
+        scope_llm: LLMService | None = None,
+    ) -> None:
+        self._snapshots = snapshot_provider
+        self._extraction = extraction_service or DependencyExtractionService(
+            snapshot_provider
+        )
+        self._change_analysis = change_analysis_service
+        self._limits = traversal_limits or TraversalLimits()
+        self._scope_llm = scope_llm
+
+    async def analyze(
+        self,
+        *,
+        repository_id: str,
+        base_revision: str,
+        head_revision: str,
+        paths: list[str] | None = None,
+        pull_request_number: int | None = None,
+        task_id: str | None = None,
+        include_scope: bool = True,
+        include_extractions: bool = False,
+        code_change: CodeChangeAnalysisResponse | None = None,
+    ) -> UnifiedImpactAnalysisResult:
+        """``code_change`` reuses an existing Module 4–6 result for the scope comparison."""
+        analyzed_at = datetime.now(tz=UTC)
+        limitations: list[str] = [
+            "Impact describes structural dependency reachability — not risk, "
+            "severity readiness, or merge readiness",
+            "Out-of-scope does not mean unsafe; impact does not mean risk",
+            "Unresolved and ambiguous graph edges are never invented into findings",
+        ]
+
+        base_extraction = await self._extraction.extract(
+            repository_id=repository_id,
+            revision=base_revision,
+            paths=paths,
+        )
+        head_extraction = await self._extraction.extract(
+            repository_id=repository_id,
+            revision=head_revision,
+            paths=paths,
+        )
+
+        if base_extraction.status in {
+            ExtractionStatus.REPOSITORY_NOT_FOUND,
+            ExtractionStatus.REVISION_NOT_FOUND,
+        } or head_extraction.status in {
+            ExtractionStatus.REPOSITORY_NOT_FOUND,
+            ExtractionStatus.REVISION_NOT_FOUND,
+        }:
+            return self._failed(
+                repository_id=repository_id,
+                base_revision=base_revision,
+                head_revision=head_revision,
+                analyzed_at=analyzed_at,
+                explanation=(
+                    f"Cannot analyze impact: base status="
+                    f"{base_extraction.status.value}, head status="
+                    f"{head_extraction.status.value}."
+                ),
+                limitations=limitations,
+                pull_request_number=pull_request_number,
+                task_id=task_id,
+            )
+
+        content_maps = await self._load_content_maps(
+            repository_id=repository_id,
+            base_revision=base_revision,
+            head_revision=head_revision,
+            paths=paths,
+        )
+        change_summary = detect_base_head_changes(
+            repository_id=repository_id,
+            base=base_extraction,
+            head=head_extraction,
+            base_content=content_maps["base_content"],
+            head_content=content_maps["head_content"],
+            base_availability=content_maps["base_availability"],
+            head_availability=content_maps["head_availability"],
+        )
+        limitations.extend(change_summary.limitations)
+
+        head_graph = head_extraction.dependency_graph
+        base_graph = base_extraction.dependency_graph
+        if head_graph is None:
+            findings = []
+            from app.change_intelligence.schemas.repository_impact import (
+                TraversalCompleteness,
+                TraversalReport,
+            )
+
+            traversal = TraversalReport(
+                completeness=TraversalCompleteness.INCOMPLETE_GRAPH,
+                max_depth_configured=self._limits.max_depth,
+                max_nodes_configured=self._limits.max_nodes,
+                limitations=["Head dependency graph missing — impact not computed."],
+            )
+            unresolved = []
+            limitations.append("Head dependency graph missing")
+        else:
+            findings, traversal, unresolved = analyze_impact(
+                repository_id=repository_id,
+                graph=head_graph,
+                change_summary=change_summary,
+                head_symbols=head_extraction.symbols,
+                limits=self._limits,
+                base_graph=base_graph,
+                base_symbols=base_extraction.symbols,
+            )
+            limitations.extend(traversal.limitations)
+
+        coverage = self._merge_coverage(
+            base_extraction.coverage,
+            head_extraction.coverage,
+            change_summary.unavailable_files,
+            unresolved_notes=unresolved,
+            traversal_incomplete=traversal.truncated
+            or traversal.completeness.value != "complete",
+            unresolved_internal_imports=_unresolved_internal_imports(head_graph),
+            extraction_partial=(
+                base_extraction.status == ExtractionStatus.PARTIAL
+                or head_extraction.status == ExtractionStatus.PARTIAL
+            ),
+        )
+        limitations.extend(coverage.limitations)
+
+        status = ImpactAnalysisStatus.COMPLETE
+        if (
+            base_extraction.status == ExtractionStatus.PARTIAL
+            or head_extraction.status == ExtractionStatus.PARTIAL
+            or coverage.incomplete_coverage
+            or traversal.truncated
+            or change_summary.unavailable_files
+        ):
+            status = ImpactAnalysisStatus.PARTIAL
+
+        fingerprint = change_summary_fingerprint(change_summary)
+        analysis_id = _analysis_id(
+            repository_id,
+            base_revision,
+            head_revision,
+            fingerprint,
+            *(f.finding_id for f in findings),
+        )
+
+        impact_envelope = RepositoryImpactAnalysisResult(
+            analysis_id=analysis_id,
+            status=status,
+            analyzed_at=analyzed_at,
+            repository_id=repository_id,
+            pull_request_number=pull_request_number,
+            base_revision=base_revision,
+            head_revision=head_revision,
+            task_id=task_id,
+            findings=findings,
+            coverage=coverage,
+            explanation=(
+                f"Repository impact: {len(findings)} finding(s); "
+                f"traversal {traversal.completeness.value}; "
+                f"{len(unresolved)} unresolved dependency note(s)."
+            ),
+        )
+
+        scope = None
+        phase4_id = None
+        if include_scope:
+            reusable = (
+                code_change is not None
+                and code_change.repository_id == repository_id
+                and code_change.pull_request_number == pull_request_number
+            )
+            phase4 = (
+                code_change
+                if reusable
+                else await self._maybe_phase4(
+                    repository_id=repository_id,
+                    pull_request_number=pull_request_number,
+                    task_id=task_id,
+                )
+            )
+            scope = await self._scope_from_phase4(
+                phase4,
+                pull_request_number=pull_request_number,
+                requested=True,
+            )
+            if scope.phase4_analysis is not None:
+                phase4_id = scope.phase4_analysis.analysis_id
+                impact_envelope = impact_envelope.model_copy(
+                    update={"phase4_analysis_id": phase4_id}
+                )
+            limitations.extend(scope.limitations)
+        else:
+            scope = await self._scope_from_phase4(
+                None,
+                pull_request_number=pull_request_number,
+                requested=False,
+            )
+
+        limitations = list(dict.fromkeys(limitations))
+        explanation = (
+            f"{change_summary.explanation} {impact_envelope.explanation} "
+            f"Scope: {scope.availability.value}."
+        )
+
+        return UnifiedImpactAnalysisResult(
+            analysis_id=analysis_id,
+            status=status,
+            analyzed_at=analyzed_at,
+            repository_id=repository_id,
+            base_revision=base_revision,
+            head_revision=head_revision,
+            pull_request_number=pull_request_number,
+            task_id=task_id,
+            change_summary=change_summary,
+            impact=impact_envelope,
+            findings=findings,
+            traversal=traversal,
+            scope=scope,
+            base_extraction_id=base_extraction.extraction_id,
+            head_extraction_id=head_extraction.extraction_id,
+            head_dependency_graph=head_graph,
+            base_extraction=base_extraction if include_extractions else None,
+            head_extraction=head_extraction if include_extractions else None,
+            unresolved_dependencies=unresolved,
+            coverage=coverage,
+            limitations=limitations,
+            explanation=explanation,
+        )
+
+    async def _scope_from_phase4(
+        self,
+        response: CodeChangeAnalysisResponse | None,
+        *,
+        pull_request_number: int | None,
+        requested: bool,
+    ):
+        """Deterministic scope, then a grounded model explanation when configured."""
+        result = build_scope_result_from_phase4(
+            response,
+            pull_request_number=pull_request_number,
+            requested=requested,
+        )
+        return await explain_scope_comparison(result, self._scope_llm)
+
+    async def _maybe_phase4(
+        self,
+        *,
+        repository_id: str,
+        pull_request_number: int | None,
+        task_id: str | None,
+    ) -> CodeChangeAnalysisResponse | None:
+        if pull_request_number is None or self._change_analysis is None:
+            return None
+        try:
+            return await self._change_analysis.analyze_pull_request(
+                repository_id,
+                pull_request_number,
+                task_id=task_id,
+            )
+        except Exception as exc:  # noqa: BLE001 — scope must not fail impact
+            # Keep impact usable; encode failure in a synthetic empty response path.
+            _ = exc
+            return None
+
+    async def _load_content_maps(
+        self,
+        *,
+        repository_id: str,
+        base_revision: str,
+        head_revision: str,
+        paths: list[str] | None,
+    ) -> dict[str, dict]:
+        base_inv = await self._snapshots.list_paths(
+            RepositoryPathInventoryRequest(
+                repository_id=repository_id, revision=base_revision
+            )
+        )
+        head_inv = await self._snapshots.list_paths(
+            RepositoryPathInventoryRequest(
+                repository_id=repository_id, revision=head_revision
+            )
+        )
+        selected = paths
+        if selected is None:
+            selected = sorted(set(base_inv.paths) | set(head_inv.paths))
+
+        base_snap = await self._snapshots.get_snapshot(
+            RepositorySnapshotRequest(
+                repository_id=repository_id,
+                revision=base_revision,
+                paths=selected,
+            )
+        )
+        head_snap = await self._snapshots.get_snapshot(
+            RepositorySnapshotRequest(
+                repository_id=repository_id,
+                revision=head_revision,
+                paths=selected,
+            )
+        )
+
+        def _maps(snap) -> tuple[dict[str, str | None], dict[str, str]]:
+            content: dict[str, str | None] = {}
+            availability: dict[str, str] = {}
+            if snap.status in {
+                SnapshotResultStatus.REPOSITORY_NOT_FOUND,
+                SnapshotResultStatus.REVISION_NOT_FOUND,
+            }:
+                return content, availability
+            for item in snap.files:
+                availability[item.path] = item.availability.value
+                if item.availability == SnapshotFileAvailability.AVAILABLE:
+                    content[item.path] = item.content
+                elif item.availability == SnapshotFileAvailability.TRUNCATED:
+                    content[item.path] = item.content
+                else:
+                    content[item.path] = None
+            return content, availability
+
+        base_content, base_av = _maps(base_snap)
+        head_content, head_av = _maps(head_snap)
+        return {
+            "base_content": base_content,
+            "head_content": head_content,
+            "base_availability": base_av,
+            "head_availability": head_av,
+        }
+
+    @staticmethod
+    def _merge_coverage(
+        base_cov,
+        head_cov,
+        unavailable_files,
+        *,
+        unresolved_notes: list | None = None,
+        traversal_incomplete: bool,
+        unresolved_internal_imports: list[str] | None = None,
+        extraction_partial: bool = False,
+    ) -> ImpactCoverage:
+        missing = sorted(set(base_cov.missing_files) | set(head_cov.missing_files))
+        truncated = sorted(set(base_cov.truncated_files) | set(head_cov.truncated_files))
+        unsupported = sorted(set(base_cov.unsupported_files) | set(head_cov.unsupported_files))
+        binary = sorted(set(base_cov.binary_files) | set(head_cov.binary_files))
+        not_analyzed = sorted(
+            set(base_cov.syntax_error_files)
+            | set(head_cov.syntax_error_files)
+            | set(base_cov.size_limited_files)
+            | set(head_cov.size_limited_files)
+            | set(base_cov.python_files_skipped)
+            | set(head_cov.python_files_skipped)
+        )
+        internal_imports = sorted(set(unresolved_internal_imports or []))
+        gaps: list[str] = []
+        if missing:
+            gaps.append(f"missing files: {', '.join(missing)}")
+        if truncated:
+            gaps.append(f"truncated files: {', '.join(truncated)}")
+        if unsupported:
+            gaps.append(f"unsupported files: {', '.join(unsupported)}")
+        if binary:
+            gaps.append(f"binary files: {', '.join(binary)}")
+        if not_analyzed:
+            gaps.append(f"files not parsed: {', '.join(not_analyzed)}")
+        if unavailable_files:
+            gaps.append(f"unavailable comparisons: {', '.join(unavailable_files)}")
+        if internal_imports:
+            gaps.append(f"unresolved internal imports: {', '.join(internal_imports)}")
+        if traversal_incomplete:
+            gaps.append("impact traversal incomplete or truncated")
+        if extraction_partial:
+            gaps.append("dependency extraction partial")
+        limitations = list(
+            dict.fromkeys(
+                [
+                    *base_cov.limitations[:5],
+                    *head_cov.limitations[:5],
+                    "complete_repository_analysis is never claimed for Phase 5.4",
+                ]
+            )
+        )
+        if traversal_incomplete:
+            limitations.append("Impact traversal was incomplete or truncated")
+        notes = unresolved_notes or []
+        if notes:
+            stdlib_n = sum(1 for n in notes if (n.label or "").startswith("stdlib:"))
+            external_n = sum(1 for n in notes if (n.label or "").startswith("external:"))
+            ambiguous_n = sum(
+                1 for n in notes if (n.resolution_status or "") == "ambiguous"
+            )
+            other_n = len(notes) - stdlib_n - external_n - ambiguous_n
+            limitations.append(
+                "Non-resolved dependency notes retained in coverage: "
+                f"total={len(notes)}, stdlib={stdlib_n}, external={external_n}, "
+                f"ambiguous={ambiguous_n}, unresolved_or_other={other_n} "
+                "(not treated as unaffected)"
+            )
+        if gaps:
+            limitations.append("Coverage incomplete: " + "; ".join(gaps))
+        return ImpactCoverage(
+            languages_supported=["python"],
+            languages_analyzed=["python"],
+            files_requested=sorted(
+                set(base_cov.python_files_discovered)
+                | set(head_cov.python_files_discovered)
+            ),
+            files_loaded=sorted(
+                set(base_cov.python_files_parsed) | set(head_cov.python_files_parsed)
+            ),
+            missing_files=missing,
+            truncated_files=truncated,
+            unsupported_paths=unsupported,
+            binary_paths=binary,
+            incomplete_coverage=bool(gaps),
+            limitations=limitations
+            + (
+                [f"Unavailable comparisons: {', '.join(unavailable_files)}"]
+                if unavailable_files
+                else []
+            ),
+        )
+
+    def _failed(
+        self,
+        *,
+        repository_id: str,
+        base_revision: str,
+        head_revision: str,
+        analyzed_at: datetime,
+        explanation: str,
+        limitations: list[str],
+        pull_request_number: int | None,
+        task_id: str | None,
+    ) -> UnifiedImpactAnalysisResult:
+        from app.change_intelligence.schemas.repository_impact import (
+            BaseHeadChangeSummary,
+            TraversalCompleteness,
+            TraversalReport,
+        )
+
+        coverage = ImpactCoverage(
+            languages_supported=["python"],
+            incomplete_coverage=True,
+            limitations=limitations,
+        )
+        analysis_id = _analysis_id(repository_id, base_revision, head_revision, "failed")
+        change_summary = BaseHeadChangeSummary(
+            repository_id=repository_id,
+            base_revision=base_revision,
+            head_revision=head_revision,
+            explanation="Change detection not run — revision or repository missing.",
+            limitations=limitations,
+        )
+        impact = RepositoryImpactAnalysisResult(
+            analysis_id=analysis_id,
+            status=ImpactAnalysisStatus.FAILED,
+            analyzed_at=analyzed_at,
+            repository_id=repository_id,
+            pull_request_number=pull_request_number,
+            base_revision=base_revision,
+            head_revision=head_revision,
+            task_id=task_id,
+            findings=[],
+            coverage=coverage,
+            explanation=explanation,
+        )
+        return UnifiedImpactAnalysisResult(
+            analysis_id=analysis_id,
+            status=ImpactAnalysisStatus.FAILED,
+            analyzed_at=analyzed_at,
+            repository_id=repository_id,
+            base_revision=base_revision,
+            head_revision=head_revision,
+            pull_request_number=pull_request_number,
+            task_id=task_id,
+            change_summary=change_summary,
+            impact=impact,
+            findings=[],
+            traversal=TraversalReport(
+                completeness=TraversalCompleteness.NOT_RUN,
+                max_depth_configured=self._limits.max_depth,
+                max_nodes_configured=self._limits.max_nodes,
+                limitations=["Impact traversal not run"],
+            ),
+            scope=build_scope_result_from_phase4(
+                None,
+                pull_request_number=pull_request_number,
+                requested=False,
+            ),
+            unresolved_dependencies=[],
+            coverage=coverage,
+            limitations=limitations,
+            explanation=explanation,
+        )

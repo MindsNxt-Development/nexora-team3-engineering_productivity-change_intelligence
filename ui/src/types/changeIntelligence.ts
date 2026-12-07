@@ -1,0 +1,423 @@
+/** Phase 3 mapping-review contracts mirrored from the Change Intelligence API. */
+
+export type MappingRelationshipType =
+  | "pull_request_task"
+  | "pull_request_project"
+  | "pull_request_repository"
+  | "commit_task"
+  | "employee_task_assignment";
+
+export type MappingReviewStatus =
+  | "confirmed_automatically"
+  | "pending_review"
+  | "confirmed_by_reviewer"
+  | "rejected_by_reviewer"
+  | "conflict_requiring_review"
+  | "unresolved";
+
+export type MappingDecisionAction =
+  | "system_seed"
+  | "confirm"
+  | "reject"
+  | "correct"
+  | "reopen";
+
+export type MappingTargetEntityType =
+  | "task"
+  | "project"
+  | "repository"
+  | "employee"
+  | "none";
+
+export type ReviewerAuthenticity = "development_test";
+
+export interface ReviewerIdentity {
+  reviewer_id: string;
+  display_name: string;
+  authenticity: ReviewerAuthenticity;
+}
+
+export interface MappingSourceProvenance {
+  source_systems: string[];
+  source_record_ids: string[];
+  method: string;
+  explanation: string | null;
+}
+
+export interface MappingCandidate {
+  candidate_id: string;
+  target_entity_type: MappingTargetEntityType;
+  target_entity_id: string | null;
+  provenance: MappingSourceProvenance;
+  explanation: string;
+  is_automatic_suggestion: boolean;
+}
+
+export interface MappingOverride {
+  override_id: string;
+  mapping_id: string;
+  relationship_type: MappingRelationshipType;
+  target_entity_type: MappingTargetEntityType;
+  target_entity_id: string | null;
+  reviewer: ReviewerIdentity;
+  rationale: string;
+  created_at: string;
+  decision_id: string;
+}
+
+export interface MappingSubjectReferences {
+  repository_id: string | null;
+  pull_request_id: string | null;
+  pull_request_number: number | null;
+  commit_sha: string | null;
+  project_id: string | null;
+  task_id: string | null;
+  employee_id: string | null;
+}
+
+export interface TaskReferenceContext {
+  task_id: string;
+  location?: string;
+  raw_value?: string | null;
+}
+
+export interface MappingOriginalAssociation {
+  status: string;
+  method: string | null;
+  task_id: string | null;
+  project_id: string | null;
+  repository_id: string | null;
+  employee_id: string | null;
+  candidate_source_ids: string[];
+  pull_request_references: TaskReferenceContext[];
+  branch_references: TaskReferenceContext[];
+  explanation: string;
+  association: Record<string, unknown> | null;
+}
+
+export interface MappingReviewItem {
+  mapping_id: string;
+  relationship_type: MappingRelationshipType;
+  status: MappingReviewStatus;
+  subject: MappingSubjectReferences;
+  original_association: MappingOriginalAssociation;
+  candidates: MappingCandidate[];
+  current_override: MappingOverride | null;
+  latest_decision_id: string | null;
+  source_fingerprint: string;
+  source_changed_since_review: boolean;
+  automatic_confirmed: boolean;
+  version: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MappingDecision {
+  decision_id: string;
+  mapping_id: string;
+  action: MappingDecisionAction;
+  previous_status: MappingReviewStatus | null;
+  new_status: MappingReviewStatus;
+  previous_decision_id: string | null;
+  selected_candidate_id: string | null;
+  corrected_target_entity_type: MappingTargetEntityType | null;
+  corrected_target_entity_id: string | null;
+  reviewer: ReviewerIdentity | null;
+  rationale: string | null;
+  reopen_reason: string | null;
+  source_identifiers: string[];
+  source_fingerprint: string;
+  decided_at: string;
+}
+
+export interface MappingDecisionHistoryEntry {
+  decision: MappingDecision;
+  original_association_snapshot: MappingOriginalAssociation;
+  previous_override: MappingOverride | null;
+  new_override: MappingOverride | null;
+}
+
+export interface MappingReviewListResponse {
+  items: MappingReviewItem[];
+  total: number;
+  storage: "in_memory_dev" | "postgresql";
+}
+
+export interface MappingReviewDetailResponse {
+  item: MappingReviewItem;
+  history: MappingDecisionHistoryEntry[];
+  storage: "in_memory_dev" | "postgresql";
+}
+
+export interface MappingDecisionHistoryResponse {
+  mapping_id: string;
+  entries: MappingDecisionHistoryEntry[];
+  storage: "in_memory_dev" | "postgresql";
+}
+
+export interface MappingDecisionConcurrencyFields {
+  expected_version?: number | null;
+  idempotency_key?: string | null;
+}
+
+export interface ConfirmMappingRequest extends MappingDecisionConcurrencyFields {
+  reviewer: ReviewerIdentity;
+  candidate_id: string;
+  rationale: string;
+}
+
+export interface RejectMappingRequest extends MappingDecisionConcurrencyFields {
+  reviewer: ReviewerIdentity;
+  candidate_id?: string | null;
+  rationale: string;
+}
+
+export interface CorrectMappingRequest extends MappingDecisionConcurrencyFields {
+  reviewer: ReviewerIdentity;
+  target_entity_type: MappingTargetEntityType;
+  target_entity_id: string;
+  rationale: string;
+  candidate_id?: string | null;
+}
+
+export interface ReopenMappingRequest extends MappingDecisionConcurrencyFields {
+  reviewer: ReviewerIdentity;
+  rationale: string;
+  reopen_reason: string;
+}
+
+export interface ListMappingReviewsParams {
+  status?: MappingReviewStatus | null;
+  relationship_type?: MappingRelationshipType | null;
+  include_automatic?: boolean;
+}
+
+export type ReadinessStatusName =
+  | "ready"
+  | "conditionally_ready"
+  | "not_ready"
+  | "insufficient_evidence";
+
+export interface PocFileChange {
+  path: string;
+  change_type: string;
+  additions: number;
+  deletions: number;
+  summary: string | null;
+}
+
+export interface PocTaskView {
+  task_id: string | null;
+  title: string | null;
+  description: string | null;
+  category: string | null;
+  mapping_status: string | null;
+  mapping_method: string | null;
+  mapping_explanation: string | null;
+  explicit_mapping: boolean;
+}
+
+export interface PocScopeView {
+  within_scope: string | null;
+  summary: string | null;
+  out_of_scope_paths: string[];
+  in_scope_paths: string[];
+  partially_related_paths: string[];
+  uncertain_paths: string[];
+  requirements_covered: string[];
+  requirements_not_covered: string[];
+  missing_evidence: string[];
+  other_tasks: string[];
+  declared_task_dependencies: string[];
+}
+
+export interface PocDependencyEdge {
+  changed_path: string | null;
+  relationship: string;
+  impacted_path: string;
+  explanation: string;
+}
+
+export interface PocUnresolvedDependency {
+  label: string;
+  source_file_path: string | null;
+  resolution_status: string | null;
+  explanation: string;
+}
+
+export interface PocImpactView {
+  available: boolean;
+  explanation: string | null;
+  edges: PocDependencyEdge[];
+  unresolved: PocUnresolvedDependency[];
+  limitations: string[];
+}
+
+export interface PocRiskDimension {
+  dimension: string;
+  score: number | null;
+  scored: boolean;
+  status: string;
+  explanation: string;
+  reasons: string[];
+}
+
+export interface PocRiskView {
+  available: boolean;
+  level: string | null;
+  score: number | null;
+  explanation: string | null;
+  coverage_ratio: number | null;
+  coverage_explanation: string | null;
+  meets_minimum_coverage: boolean | null;
+  unscored_dimensions: string[];
+  dimensions: PocRiskDimension[];
+  limitations: string[];
+}
+
+export interface PocTestView {
+  recommendation_id: string;
+  name: string;
+  priority: string | null;
+  reason: string;
+  related_files: string[];
+  executed: boolean | null;
+  execution_label: string;
+  observed_result?: string | null;
+  traceability_status?: string | null;
+}
+
+export interface PocCheckView {
+  name: string;
+  requirement: string;
+  execution_status: string;
+  observed_result: string;
+  identity_status: string;
+  workflow_name?: string | null;
+  source_url?: string | null;
+  run_id?: string | null;
+  started_at?: string | null;
+  completed_at?: string | null;
+}
+
+export interface PocValidationView {
+  available: boolean;
+  explanation: string | null;
+  checks: PocCheckView[];
+  missing_evidence: string[];
+  limitations: string[];
+}
+
+export interface PocReadinessItem {
+  title: string;
+  detail: string;
+}
+
+export interface PocReadinessView {
+  available: boolean;
+  status: ReadinessStatusName | null;
+  summary: string | null;
+  explanation: string | null;
+  blockers: PocReadinessItem[];
+  conditions: PocReadinessItem[];
+  missing_evidence: PocReadinessItem[];
+  rationale: string[];
+}
+
+export interface PocReportFact {
+  name: string;
+  value: string | null;
+  items: string[];
+}
+
+export interface PocReportSection {
+  section_id: string;
+  title: string;
+  present: boolean;
+  evidence_accepted: boolean;
+  summary: string;
+  facts: PocReportFact[];
+}
+
+export interface PocStageNote {
+  name: string;
+  execution_status: string;
+  identity_status: string | null;
+  reason: string | null;
+}
+
+export interface PocModelItem {
+  kind: string;
+  statement: string;
+  reference: string;
+}
+
+export interface PocModelModule {
+  module: string;
+  title: string;
+  status: string;
+  model_calls: number;
+  items: PocModelItem[];
+  limitations: string[];
+}
+
+export interface PocModelExplanations {
+  available: boolean;
+  provider: string | null;
+  model: string | null;
+  model_calls: number;
+  notice: string | null;
+  modules: PocModelModule[];
+  error: string | null;
+}
+
+export interface PocPullRequest {
+  id: string;
+  pull_request_number: number;
+  title: string;
+  repository_name: string;
+  source_branch: string | null;
+  target_branch: string | null;
+  base_revision?: string | null;
+  head_revision?: string | null;
+  author: string | null;
+  created_at: string | null;
+  state: string | null;
+  organization_id: string | null;
+  organization_name: string | null;
+  team_id: string | null;
+  team_name: string | null;
+  project_id: string | null;
+  project_name: string | null;
+  employee_id: string | null;
+  employee_name: string | null;
+  task_id: string | null;
+  task_title: string | null;
+  files_changed: number;
+  lines_added: number;
+  lines_deleted: number;
+  readiness_status: ReadinessStatusName | null;
+  risk_level: string | null;
+  risk_score: number | null;
+  analyzed_at: string | null;
+  files: PocFileChange[];
+  task: PocTaskView;
+  scope: PocScopeView;
+  change_summary: string | null;
+  impact: PocImpactView;
+  risk: PocRiskView;
+  tests: PocTestView[];
+  validation: PocValidationView;
+  readiness: PocReadinessView;
+  report_sections: PocReportSection[];
+  stages: PocStageNote[];
+  limitations: string[];
+  model_explanations?: PocModelExplanations;
+}
+
+export interface PocDashboardResponse {
+  generated_at: string | null;
+  data_source: string;
+  hierarchy_notes: string[];
+  pull_requests: PocPullRequest[];
+}

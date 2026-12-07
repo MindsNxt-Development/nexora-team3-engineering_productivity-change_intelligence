@@ -10,6 +10,17 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.api.router import api_router
+from app.change_intelligence.core.errors import (
+    ChangeIntelligenceConflictError,
+    ChangeIntelligenceNotFoundError,
+    ChangeIntelligenceProviderUnavailable,
+    ChangeIntelligenceValidationError,
+)
+from app.change_intelligence.persistence.db import (
+    ChangeIntelligenceDatabaseError,
+    init_ci_db,
+    shutdown_ci_db,
+)
 from app.core.config import get_settings
 from app.core.exceptions import (
     AppError,
@@ -34,11 +45,15 @@ settings = get_settings()
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    """Initialise SQLite connectivity on startup; dispose on shutdown."""
-    init_db(get_settings())
+    """Initialise EP SQLite and optional CI PostgreSQL; dispose on shutdown."""
+    resolved = get_settings()
+    init_db(resolved)
+    if resolved.resolved_ci_mapping_store_backend == "postgresql":
+        init_ci_db(resolved)
     try:
         yield
     finally:
+        shutdown_ci_db()
         shutdown_db()
 
 
@@ -62,6 +77,63 @@ app.add_middleware(
 )
 
 app.include_router(api_router, prefix=settings.api_prefix)
+
+
+@app.exception_handler(ChangeIntelligenceNotFoundError)
+async def change_intelligence_not_found_handler(
+    _: Request, exc: ChangeIntelligenceNotFoundError
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=404,
+        content={"code": exc.code, "message": exc.message},
+    )
+
+
+@app.exception_handler(ChangeIntelligenceValidationError)
+async def change_intelligence_validation_handler(
+    _: Request, exc: ChangeIntelligenceValidationError
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=422,
+        content={"code": exc.code, "message": exc.message},
+    )
+
+
+@app.exception_handler(ChangeIntelligenceConflictError)
+async def change_intelligence_conflict_handler(
+    _: Request, exc: ChangeIntelligenceConflictError
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=409,
+        content={"code": exc.code, "message": exc.message},
+    )
+
+
+@app.exception_handler(ChangeIntelligenceProviderUnavailable)
+async def change_intelligence_provider_unavailable_handler(
+    _: Request, exc: ChangeIntelligenceProviderUnavailable
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=503,
+        content={
+            "code": "ci_provider_unavailable",
+            "message": exc.message,
+            "provider": exc.provider.value,
+        },
+    )
+
+
+@app.exception_handler(ChangeIntelligenceDatabaseError)
+async def change_intelligence_database_handler(
+    _: Request, exc: ChangeIntelligenceDatabaseError
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=503,
+        content={
+            "code": "ci_database_unavailable",
+            "message": exc.message,
+        },
+    )
 
 
 def _error_body(exc: AppError) -> dict[str, str]:

@@ -45,6 +45,17 @@ function IconMetrics() {
   );
 }
 
+function IconChange() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+      <path
+        fill="currentColor"
+        d="M4 5h16v2H4V5zm2 4h12v2H6V9zm-2 4h16v2H4v-2zm2 4h8v2H6v-2z"
+      />
+    </svg>
+  );
+}
+
 function IconMenu() {
   return (
     <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
@@ -84,6 +95,12 @@ const NAV_ITEMS = [
     label: "Engineering Intelligence",
     end: false,
     icon: <IconMetrics />,
+  },
+  {
+    to: "/change-intelligence",
+    label: "Change Intelligence",
+    end: false,
+    icon: <IconChange />,
   },
 ] as const;
 

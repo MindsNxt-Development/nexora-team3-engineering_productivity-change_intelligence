@@ -32,6 +32,7 @@ def isolate_analytics_mode_from_dotenv(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ANALYTICS_READ_FROM_SQLITE", "false")
     monkeypatch.setenv("ANALYTICS_SQLITE_REPOSITORY_ALLOWLIST", "")
     monkeypatch.setenv("ANALYTICS_SQLITE_ORGANISATION_ALLOWLIST", "")
+    monkeypatch.setenv("NVIDIA_API_KEY", "")
 
 
 @pytest.fixture
@@ -53,6 +54,9 @@ def settings(encryption_key: str, credentials_file: Path, tmp_path: Path) -> Set
         database_file_path=str(tmp_path / "nexora.db"),
         github_api_timeout_seconds=5.0,
         github_api_base_url="https://api.github.com",
+        nvidia_api_key="",
+        nvidia_api_timeout_seconds=120.0,
+        nvidia_health_timeout_seconds=20.0,
     )
 
 

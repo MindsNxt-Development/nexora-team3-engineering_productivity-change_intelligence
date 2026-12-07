@@ -1,0 +1,522 @@
+import { render } from "@testing-library/react";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+
+import { ChangeIntelligencePage } from "@/features/change-intelligence/ChangeIntelligencePage";
+import { PullRequestReportPage } from "@/features/change-intelligence/PullRequestReportPage";
+import type { PocDashboardResponse, PocPullRequest } from "@/types/changeIntelligence";
+
+export function pullRequest(
+  partial: Partial<PocPullRequest> &
+    Pick<PocPullRequest, "pull_request_number" | "title" | "readiness_status">,
+): PocPullRequest {
+  const number = partial.pull_request_number;
+  return {
+    id: `repo:${number}`,
+    repository_name: "shopcore/checkout",
+    source_branch: "feature/checkout-inventory",
+    target_branch: "main",
+    author: "checkout-owner",
+    created_at: "2026-03-02T09:00:00Z",
+    state: "open",
+    organization_id: null,
+    organization_name: null,
+    team_id: null,
+    team_name: null,
+    project_id: null,
+    project_name: null,
+    employee_id: null,
+    employee_name: null,
+    task_id: null,
+    task_title: null,
+    files_changed: 0,
+    lines_added: 0,
+    lines_deleted: 0,
+    risk_level: null,
+    risk_score: null,
+    analyzed_at: "2026-03-02T10:00:00Z",
+    files: [],
+    task: {
+      task_id: null,
+      title: null,
+      description: null,
+      category: null,
+      mapping_status: "missing",
+      mapping_method: "none",
+      mapping_explanation: "No explicit task mapping was supplied.",
+      explicit_mapping: false,
+    },
+    scope: {
+      within_scope: null,
+      summary: null,
+      out_of_scope_paths: [],
+      in_scope_paths: [],
+      partially_related_paths: [],
+      uncertain_paths: [],
+      requirements_covered: [],
+      requirements_not_covered: [],
+      missing_evidence: ["Task mapping was not supplied."],
+      other_tasks: [],
+      declared_task_dependencies: [],
+    },
+    change_summary: null,
+    impact: {
+      available: false,
+      explanation: "Impact analysis is unavailable.",
+      edges: [],
+      unresolved: [],
+      limitations: [],
+    },
+    risk: {
+      available: false,
+      level: null,
+      score: null,
+      explanation: "Risk assessment is unavailable.",
+      coverage_ratio: null,
+      coverage_explanation: null,
+      meets_minimum_coverage: null,
+      unscored_dimensions: [],
+      dimensions: [],
+      limitations: [],
+    },
+    tests: [],
+    validation: {
+      available: false,
+      explanation: "Validation evidence is unavailable.",
+      checks: [],
+      missing_evidence: ["No CI check records were supplied."],
+      limitations: [],
+    },
+    readiness: {
+      available: partial.readiness_status !== null,
+      status: partial.readiness_status,
+      summary: partial.readiness_status ? `Decision ${partial.readiness_status}` : null,
+      explanation: partial.readiness_status
+        ? `Because ${partial.readiness_status}`
+        : "Readiness was not produced.",
+      blockers: [],
+      conditions: [],
+      missing_evidence:
+        partial.readiness_status === "insufficient_evidence"
+          ? [{ title: "Task mapping unavailable", detail: "No explicit mapping was supplied." }]
+          : [],
+      rationale: [],
+    },
+    report_sections: [
+      {
+        section_id: "readiness",
+        title: "Readiness",
+        present: true,
+        evidence_accepted: partial.readiness_status === "conditionally_ready",
+        summary: "Stored report section.",
+        facts: [],
+      },
+    ],
+    stages: [],
+    limitations: [],
+    ...partial,
+  };
+}
+
+export const TASK_ID = "team2:task:checkout-inventory-reservation";
+
+const pr88 = pullRequest({
+  pull_request_number: 88,
+  title: "Reserve inventory when checkout starts",
+  readiness_status: "conditionally_ready",
+  organization_id: "org-shopcore",
+  organization_name: "Shopcore",
+  team_id: "team-checkout",
+  team_name: "Checkout Experience",
+  project_id: "proj-commerce",
+  project_name: "Shopcore commerce",
+  employee_id: "emp-mina",
+  employee_name: "Mina Assignee",
+  head_revision: "2222222222222222222222222222222222222222",
+  task_id: TASK_ID,
+  task_title: "Reserve inventory during checkout",
+  risk_level: "low",
+  risk_score: 21.15,
+  files_changed: 3,
+  lines_added: 12,
+  lines_deleted: 2,
+  change_summary:
+    "2 changed file(s); diff completeness=complete; 1 commit(s); 3 contributor identity(ies).",
+  files: [
+    {
+      path: "shopcore/checkout.py",
+      change_type: "modified",
+      additions: 8,
+      deletions: 2,
+      summary: `Diff and path evidence overlap multiple tokens from explicit task requirements (req:title:${TASK_ID}, req:ac:${TASK_ID}:1).`,
+    },
+    {
+      path: "shopcore/orders.py",
+      change_type: "added",
+      additions: 4,
+      deletions: 0,
+      summary: `Diff and path evidence overlap multiple tokens from explicit task requirements (req:description:${TASK_ID}).`,
+    },
+  ],
+  task: {
+    task_id: TASK_ID,
+    title: "Reserve inventory during checkout",
+    description: "Checkout must reserve inventory through the order service.",
+    category: "in_progress",
+    mapping_status: "resolved",
+    mapping_method: "pull_request_metadata",
+    mapping_explanation: "Resolved from an explicit source-owned task ID.",
+    explicit_mapping: true,
+  },
+  scope: {
+    within_scope: "in_scope",
+    summary: "All analyzed files were classified in-scope.",
+    out_of_scope_paths: [],
+    in_scope_paths: ["shopcore/checkout.py", "shopcore/orders.py"],
+    partially_related_paths: [],
+    uncertain_paths: [],
+    requirements_covered: ["Checkout calls inventory reservation."],
+    requirements_not_covered: ["Inventory reservation creates an order."],
+    missing_evidence: [],
+    other_tasks: [],
+    declared_task_dependencies: [],
+  },
+  impact: {
+    available: true,
+    explanation: "Compared base 111111111111… to head 222222222222…: 1 added, 1 modified file(s).",
+    edges: [
+      {
+        changed_path: "shopcore/checkout.py",
+        relationship: "changed_component",
+        impacted_path: "shopcore/checkout.py",
+        explanation: "Component 'shopcore.checkout' changed between base and head.",
+      },
+      {
+        changed_path: "shopcore/checkout.py",
+        relationship: "changed_component",
+        impacted_path: "shopcore/checkout.py",
+        explanation: "Component 'checkout' changed between base and head.",
+      },
+      {
+        changed_path: "shopcore/orders.py",
+        relationship: "changed_component",
+        impacted_path: "shopcore/orders.py",
+        explanation: "Component 'Order' changed between base and head.",
+      },
+      {
+        changed_path: "shopcore/checkout.py",
+        relationship: "confirmed_call",
+        impacted_path: "tests/test_checkout.py",
+        explanation: "Direct impact via function_call (depth 1).",
+      },
+      {
+        changed_path: "shopcore/checkout.py",
+        relationship: "confirmed_call",
+        impacted_path: "tests/test_checkout.py",
+        explanation: "Duplicate edge from a second extractor.",
+      },
+    ],
+    unresolved: [
+      {
+        label: "order_id",
+        source_file_path: "shopcore/checkout.py",
+        resolution_status: "unresolved",
+        explanation:
+          "Graph edge edge:2a5b2a5ea72f01d40dcd has no target node (unresolved); not traversed as a resolved dependency.",
+      },
+      {
+        label: "order_id",
+        source_file_path: "shopcore/orders.py",
+        resolution_status: "unresolved",
+        explanation:
+          "Graph edge edge:6366fc1af858bebf0e94 has no target node (unresolved); not traversed as a resolved dependency.",
+      },
+    ],
+    limitations: [],
+  },
+  risk: {
+    available: true,
+    level: "low",
+    score: 21.15,
+    explanation: "Weighted risk from scored dimensions.",
+    coverage_ratio: 0.8,
+    coverage_explanation: "Four of five dimensions scored.",
+    meets_minimum_coverage: true,
+    unscored_dimensions: ["historical_failure"],
+    dimensions: [
+      {
+        dimension: "change_complexity",
+        score: 45,
+        scored: true,
+        status: "partial",
+        explanation: "Change complexity score 45/100.",
+        reasons: ["1 module root(s) touched"],
+      },
+      {
+        dimension: "ci_validation",
+        score: 0,
+        scored: true,
+        status: "available",
+        explanation: "CI validation score 0/100.",
+        reasons: [],
+      },
+    ],
+    limitations: [],
+  },
+  tests: [
+    {
+      recommendation_id: "testrec:64f1788bb34fb8b1",
+      name: "test_checkout_reserves_inventory",
+      priority: "Critical",
+      reason:
+        "Recommend test_checkout_reserves_inventory because it has direct calls_function evidence for checkout. Score 100 is the maximum approved evidence category. calls_function / direct: 100 points; 1 distinct evidence site(s) do not add further points Duplicate evidence and additional dependency paths are not summed. P0 Critical: direct high-confidence relationship to a changed production symbol Confidence is the minimum confidence of the governing evidence. Static relationship evidence does not prove behavioural coverage, test execution, or that this recommendation detects a defect.",
+      related_files: ["shopcore/checkout.py"],
+      executed: true,
+      execution_label: "Executed (passed)",
+      observed_result: "passed",
+      traceability_status: "covered",
+    },
+    {
+      recommendation_id: "testrec:a32bb05f9371dd07",
+      name: "tests/test_checkout.py",
+      priority: "High",
+      reason:
+        "Recommend tests/test_checkout.py because it has direct imports_symbol evidence for checkout, shopcore.checkout. Score 65 is the maximum approved evidence category. imports_symbol / direct: 65 points; 1 distinct evidence site(s) do not add further points imports_module / direct: 60 points; 1 distinct evidence site(s) do not add further points Duplicate evidence and additional dependency paths are not summed. P1 High: direct module or symbol relationship Confidence is the minimum confidence of the governing evidence.",
+      related_files: ["shopcore/checkout.py"],
+      executed: null,
+      execution_label: "No execution evidence",
+      observed_result: null,
+      traceability_status: "no_execution_evidence",
+    },
+  ],
+  validation: {
+    available: true,
+    explanation:
+      "Validation evidence for github:repository:shopcore-checkout@2222222222222222222222222222222222222222: provider=available, checks=1.",
+    checks: [
+      {
+        name: "checkout-tests",
+        requirement: "required",
+        execution_status: "executed",
+        observed_result: "passed",
+        identity_status: "matched",
+        workflow_name: "CI",
+        run_id: "20481100201",
+        started_at: "2026-03-02T09:04:00Z",
+        completed_at: "2026-03-02T09:07:17Z",
+      },
+    ],
+    missing_evidence: [
+      "Recommendation testrec:64f1788bb34fb8b1: no_execution_evidence",
+      "A passing CI check does not prove that any recommended test ran",
+    ],
+    limitations: ["A passing CI check does not prove that any recommended test ran"],
+  },
+  readiness: {
+    available: true,
+    status: "conditionally_ready",
+    summary: "conditionally_ready: blockers=0, missing_evidence=0, conditions=2",
+    explanation:
+      "Readiness for github:repository:shopcore-checkout#88 @222222222222: conditionally_ready: blockers=0.",
+    blockers: [],
+    conditions: [
+      { title: "Test recommendations is partial", detail: "Recommended tests were not executed." },
+      {
+        title: "Recommended test (P0 testcase:198293e4e1fb0397) has no execution evidence",
+        detail: "A recommendation is not considered executed without explicit evidence",
+      },
+    ],
+    missing_evidence: [],
+    rationale: ["No blockers and required evidence is present; 2 condition(s) remain"],
+  },
+  report_sections: [
+    {
+      section_id: "task",
+      title: "Task understanding",
+      present: true,
+      evidence_accepted: true,
+      summary: "Task understanding was assembled from available Team 2 fields.",
+      facts: [{ name: "task_id", value: TASK_ID, items: [] }],
+    },
+    {
+      section_id: "readiness",
+      title: "Readiness",
+      present: true,
+      evidence_accepted: true,
+      summary: "Stored report section.",
+      facts: [{ name: "items", value: null, items: ["rd-cond:5a7bf0bb8c6b8e20:recommendations_partial"] }],
+    },
+  ],
+  model_explanations: {
+    available: true,
+    provider: "nvidia",
+    model: "nvidia/nemotron-3-ultra-550b-a55b",
+    model_calls: 3,
+    notice: "Model explanations do not change scope, impact, risk, readiness or the Module 12 report.",
+    modules: [
+      {
+        module: "task_understanding",
+        title: "Task understanding (Module 4)",
+        status: "applied",
+        model_calls: 1,
+        items: [
+          {
+            kind: "objective",
+            statement: "Reserve inventory during checkout",
+            reference: `${TASK_ID}#title`,
+          },
+        ],
+        limitations: [],
+      },
+      {
+        module: "code_change",
+        title: "Code change analysis (Module 5)",
+        status: "applied",
+        model_calls: 1,
+        items: [
+          {
+            kind: "changed_functionality",
+            statement: "shopcore/checkout.py adds reserve(order_id)",
+            reference: "shopcore/checkout.py",
+          },
+        ],
+        limitations: [],
+      },
+      {
+        module: "scope",
+        title: "Scope validation (Module 6)",
+        status: "timeout",
+        model_calls: 1,
+        items: [],
+        limitations: ["The scope explanation request timed out."],
+      },
+      {
+        module: "test_recommendations",
+        title: "Test recommendations (Module 9)",
+        status: "applied",
+        model_calls: 1,
+        items: [
+          {
+            kind: "test_relevance",
+            statement: "test_checkout_reserves_inventory calls checkout.",
+            reference: "testrec:64f1788bb34fb8b1",
+          },
+        ],
+        limitations: [],
+      },
+    ],
+    error: null,
+  },
+});
+
+const pr89 = pullRequest({
+  pull_request_number: 89,
+  title: "Checkout change without an explicit task reference",
+  readiness_status: "insufficient_evidence",
+});
+
+const pr90 = pullRequest({
+  pull_request_number: 90,
+  title: "Checkout change with a failed required check",
+  readiness_status: "not_ready",
+  organization_id: "org-shopcore",
+  organization_name: "Shopcore",
+  team_id: "team-checkout",
+  team_name: "Checkout Experience",
+  project_id: "proj-commerce",
+  project_name: "Shopcore commerce",
+  employee_id: "emp-mina",
+  employee_name: "Mina Assignee",
+  risk_level: "medium",
+  validation: {
+    available: true,
+    explanation: "checkout-tests failed.",
+    checks: [
+      {
+        name: "checkout-tests",
+        requirement: "required",
+        execution_status: "executed",
+        observed_result: "failed",
+        identity_status: "matched",
+      },
+    ],
+    missing_evidence: [],
+    limitations: [],
+  },
+  readiness: {
+    available: true,
+    status: "not_ready",
+    summary: "A required check failed.",
+    explanation: "checkout-tests failed.",
+    blockers: [{ title: "Required check failed", detail: "checkout-tests failed." }],
+    conditions: [],
+    missing_evidence: [],
+    rationale: [],
+  },
+});
+
+const pr91 = pullRequest({
+  pull_request_number: 91,
+  title: "Add payment gateway retries and normalise customer phone numbers",
+  readiness_status: "not_ready",
+  organization_id: "org-shopcore",
+  organization_name: "Shopcore",
+  team_id: "team-checkout",
+  team_name: "Checkout Experience",
+  project_id: "proj-commerce",
+  project_name: "Shopcore commerce",
+  employee_id: "emp-arjun",
+  employee_name: "Arjun Engineer",
+  task_id: "team2:task:marketplace-seller-inventory-reservation",
+  task_title: "Reserve inventory for marketplace sellers",
+  risk_level: "medium",
+  scope: {
+    within_scope: "out_of_scope",
+    summary: "No analyzed file overlaps the linked task requirements.",
+    out_of_scope_paths: ["shopcore/customers/profile.py", "shopcore/payments/gateway.py"],
+    in_scope_paths: [],
+    partially_related_paths: [],
+    uncertain_paths: [],
+    requirements_covered: [],
+    requirements_not_covered: [],
+    missing_evidence: [],
+    other_tasks: [],
+    declared_task_dependencies: [],
+  },
+  readiness: {
+    available: true,
+    status: "not_ready",
+    summary: "The change is outside the linked task.",
+    explanation: "Scope validation found the change out of scope.",
+    blockers: [{ title: "Change is out of scope for the linked task", detail: "No changed file matches the task." }],
+    conditions: [],
+    missing_evidence: [],
+    rationale: [],
+  },
+});
+
+export const dashboard: PocDashboardResponse = {
+  generated_at: "2026-03-02T10:00:00Z",
+  data_source: "Shopcore mock source records (Team 1, Team 2, GitHub, CI, history) via AcceptancePipelineService",
+  hierarchy_notes: ["The team shown is the Team 1 team of the task assignee."],
+  pull_requests: [pr88, pr89, pr90, pr91],
+};
+
+function LocationProbe() {
+  const location = useLocation();
+  return <output data-testid="location">{`${location.pathname}${location.search}`}</output>;
+}
+
+export function renderAt(entry: string) {
+  return render(
+    <MemoryRouter initialEntries={[entry]}>
+      <Routes>
+        <Route path="/change-intelligence" element={<ChangeIntelligencePage />} />
+        <Route
+          path="/change-intelligence/pull-requests/:prNumber"
+          element={<PullRequestReportPage />}
+        />
+      </Routes>
+      <LocationProbe />
+    </MemoryRouter>,
+  );
+}

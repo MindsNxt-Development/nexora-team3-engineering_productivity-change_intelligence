@@ -8,5 +8,6 @@ cryptography>=43,<46
 PyYAML>=6.0,<7
 SQLAlchemy>=2.0,<3
 alembic>=1.14,<2
+psycopg[binary]>=3.2,<4
 pytest>=8.3,<9
 pytest-asyncio>=0.24,<1

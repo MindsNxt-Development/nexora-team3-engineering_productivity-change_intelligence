@@ -1,0 +1,495 @@
+"""Build the Change Intelligence POC screen from the acceptance pipeline.
+
+The screen lists the checkout fixture pull requests and copies Modules 1–12
+output. It does not score risk, decide readiness, or invent task links.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+from app.change_intelligence.providers.e2e_checkout_fixture import (
+    CheckoutSourceRecords,
+    build_checkout_source_records,
+    pull_request_id_for,
+)
+from app.change_intelligence.schemas.poc_dashboard import (
+    PocCheckView,
+    PocDashboardResponse,
+    PocDependencyEdge,
+    PocFileChange,
+    PocImpactView,
+    PocModelExplanations,
+    PocModelItem,
+    PocModelModule,
+    PocPullRequest,
+    PocReadinessItem,
+    PocReadinessView,
+    PocReportFact,
+    PocReportSection,
+    PocRiskDimension,
+    PocRiskView,
+    PocScopeView,
+    PocStageNote,
+    PocTaskView,
+    PocTestView,
+    PocUnresolvedDependency,
+    PocValidationView,
+)
+from app.change_intelligence.services.acceptance_pipeline import (
+    AcceptancePipelineRequest,
+    AcceptancePipelineResult,
+    create_acceptance_pipeline,
+)
+from app.llm.factory import build_llm_service
+
+_MODULE_TITLES = {
+    "task_understanding": "Task understanding (Module 4)",
+    "code_change": "Code change analysis (Module 5)",
+    "scope": "Scope validation (Module 6)",
+    "test_recommendations": "Test recommendations (Module 9)",
+}
+
+_HIERARCHY_NOTES = [
+    "Organisation, team, and employee come from Team 1 records; project and task come from Team 2 records.",
+    "The team shown is the Team 1 team of the task assignee. A pull request without an explicit task mapping has no organisation, team, project, or employee.",
+    "Each pull request is analysed at its own head revision against the recorded merge base.",
+    "Scope, impact, risk, tests, validation, and readiness are copied from Modules 1–12. They are not calculated in the API view.",
+]
+
+_cache: PocDashboardResponse | None = None
+
+
+async def get_poc_dashboard(*, refresh: bool = False) -> PocDashboardResponse:
+    global _cache
+    if _cache is not None and not refresh:
+        return _cache
+    _cache = await build_poc_dashboard()
+    return _cache
+
+
+async def build_poc_dashboard(
+    records: CheckoutSourceRecords | None = None,
+) -> PocDashboardResponse:
+    """Run Modules 1–12 for every pull request in the current source records."""
+    source = records if records is not None else build_checkout_source_records()
+    pipeline = create_acceptance_pipeline(llm=build_llm_service(), records=source)
+    repository_id = source.repository.repository_id
+    rows: list[PocPullRequest] = []
+    for number in sorted(source.pull_requests):
+        result = await pipeline.run(
+            AcceptancePipelineRequest(
+                repository_id=repository_id,
+                pull_request_number=number,
+                pull_request_id=pull_request_id_for(number),
+                base_revision=source.base_revision,
+                head_revision=source.pull_requests[number].head_revision,
+            )
+        )
+        rows.append(_present(result))
+    generated = [row.analyzed_at for row in rows if row.analyzed_at is not None]
+    return PocDashboardResponse(
+        generated_at=max(generated) if generated else datetime.now(UTC),
+        data_source="Shopcore mock source records (Team 1, Team 2, GitHub, CI, history) via AcceptancePipelineService",
+        hierarchy_notes=list(_HIERARCHY_NOTES),
+        pull_requests=rows,
+    )
+
+
+def _assignee_team(context):
+    """The assignee's Team 1 team, only when the membership and team record both exist."""
+    if context is None or context.task_assignee is None:
+        return None
+    teams = {team.team_id: team for team in context.teams}
+    for team_id in context.task_assignee.team_ids:
+        if team_id in teams:
+            return teams[team_id]
+    return None
+
+
+def _present(result: AcceptancePipelineResult) -> PocPullRequest:
+    context = result.context
+    pull_request = context.pull_request if context is not None else None
+    analysis = _primary_analysis(result)
+    files = _files(result, analysis)
+    task = _task(result, analysis)
+    scope = _scope(result, analysis)
+    impact = _impact(result)
+    risk = _risk(result)
+    validation = _validation(result)
+    readiness = _readiness(result)
+    organization = context.organization if context is not None else None
+    project = context.project if context is not None else None
+    assignee = context.task_assignee if context is not None else None
+    team = _assignee_team(context)
+    limitations = list(result.snapshot.limitations) if result.snapshot is not None else []
+    if result.report_error:
+        limitations.append(result.report_error)
+    return PocPullRequest(
+        id=f"{result.repository_id}:{result.pull_request_number}",
+        pull_request_number=result.pull_request_number,
+        title=pull_request.title if pull_request is not None else f"Pull request {result.pull_request_number}",
+        repository_name=(
+            context.repository.full_name if context is not None else result.repository_id
+        ),
+        source_branch=pull_request.head_branch if pull_request is not None else None,
+        target_branch=pull_request.base_branch if pull_request is not None else None,
+        base_revision=result.base_revision,
+        head_revision=result.head_revision,
+        author=pull_request.creator.login if pull_request is not None and pull_request.creator else None,
+        created_at=pull_request.created_at if pull_request is not None else None,
+        state=pull_request.state if pull_request is not None else None,
+        organization_id=organization.organization_id if organization is not None else None,
+        organization_name=organization.name if organization is not None else None,
+        team_id=team.team_id if team is not None else None,
+        team_name=team.name if team is not None else None,
+        project_id=project.project_id if project is not None else None,
+        project_name=project.name if project is not None else None,
+        employee_id=assignee.employee_id if assignee is not None else None,
+        employee_name=assignee.display_name if assignee is not None else None,
+        task_id=task.task_id,
+        task_title=task.title,
+        files_changed=len(files),
+        lines_added=sum(item.additions for item in files),
+        lines_deleted=sum(item.deletions for item in files),
+        readiness_status=readiness.status,
+        risk_level=risk.level,
+        risk_score=risk.score,
+        analyzed_at=result.snapshot.generated_at if result.snapshot is not None else None,
+        files=files,
+        task=task,
+        scope=scope,
+        change_summary=_change_summary(analysis),
+        impact=impact,
+        risk=risk,
+        tests=_tests(result),
+        validation=validation,
+        readiness=readiness,
+        report_sections=_sections(result),
+        stages=_stages(result),
+        limitations=limitations,
+        model_explanations=_model_explanations(result),
+    )
+
+
+def _model_explanations(result: AcceptancePipelineResult) -> PocModelExplanations:
+    explanations = result.model_explanations
+    if explanations is None:
+        return PocModelExplanations(error=result.model_explanation_error)
+    return PocModelExplanations(
+        available=any(item.status == "applied" for item in explanations.modules),
+        provider=explanations.provider,
+        model=explanations.model,
+        model_calls=explanations.model_calls,
+        notice=explanations.notice,
+        modules=[
+            PocModelModule(
+                module=item.module,
+                title=_MODULE_TITLES[item.module],
+                status=item.status,
+                model_calls=item.model_calls,
+                items=[
+                    PocModelItem(kind=entry.kind, statement=entry.statement, reference=entry.reference)
+                    for entry in item.items
+                ],
+                limitations=list(item.limitations),
+            )
+            for item in explanations.modules
+        ],
+        error=result.model_explanation_error,
+    )
+
+
+def _primary_analysis(result: AcceptancePipelineResult):
+    code_change = result.code_change
+    if code_change is None or not code_change.analyses:
+        return None
+    task_id = result.task_id
+    if task_id is not None:
+        for item in code_change.analyses:
+            if item.task_id == task_id:
+                return item
+    return code_change.analyses[0]
+
+
+def _files(result: AcceptancePipelineResult, analysis) -> list[PocFileChange]:
+    if analysis is not None and analysis.file_analyses:
+        return [
+            PocFileChange(
+                path=item.path,
+                change_type=item.change_type.value,
+                additions=item.additions,
+                deletions=item.deletions,
+                summary=item.explanation,
+            )
+            for item in analysis.file_analyses
+        ]
+    if result.context is None:
+        return []
+    return [
+        PocFileChange(
+            path=item.path,
+            change_type=item.status,
+            additions=item.additions,
+            deletions=item.deletions,
+            summary=None,
+        )
+        for item in result.context.changed_files
+    ]
+
+
+def _task(result: AcceptancePipelineResult, analysis) -> PocTaskView:
+    context = result.context
+    association = context.task_association if context is not None else None
+    understanding = analysis.task_understanding if analysis is not None else None
+    source_task = context.task if context is not None else None
+    explicit = bool(association is not None and association.method.value != "none" and association.task_id)
+    return PocTaskView(
+        task_id=(
+            understanding.task_id
+            if understanding is not None
+            else source_task.task_id if source_task is not None else None
+        ),
+        title=understanding.title if understanding is not None else (source_task.title if source_task else None),
+        description=(
+            understanding.description
+            if understanding is not None
+            else source_task.description if source_task is not None else None
+        ),
+        category=source_task.status if source_task is not None else None,
+        mapping_status=association.status.value if association is not None else None,
+        mapping_method=association.method.value if association is not None else None,
+        mapping_explanation=association.explanation if association is not None else None,
+        explicit_mapping=explicit,
+    )
+
+
+def _scope(result: AcceptancePipelineResult, analysis) -> PocScopeView:
+    context = result.context
+    related = []
+    declared = []
+    if context is not None:
+        related = [f"{item.task_id}: {item.title}" for item in context.related_tasks]
+        if context.task is not None:
+            declared = list(context.task.dependency_task_ids)
+    if analysis is None:
+        return PocScopeView(other_tasks=related, declared_task_dependencies=declared)
+    overall = analysis.overall
+    return PocScopeView(
+        within_scope=overall.overall_scope_classification.value,
+        summary=overall.summary,
+        out_of_scope_paths=list(overall.out_of_scope_paths),
+        in_scope_paths=list(overall.in_scope_paths),
+        partially_related_paths=list(overall.partially_related_paths),
+        uncertain_paths=list(overall.uncertain_paths),
+        requirements_covered=[item.statement for item in overall.requirements_covered],
+        requirements_not_covered=[
+            item.statement for item in overall.requirements_not_demonstrably_covered
+        ],
+        missing_evidence=list(overall.missing_evidence),
+        other_tasks=related,
+        declared_task_dependencies=declared,
+    )
+
+
+def _change_summary(analysis) -> str | None:
+    if analysis is None:
+        return None
+    return analysis.change_summary.summary
+
+
+def _impact(result: AcceptancePipelineResult) -> PocImpactView:
+    impact = result.impact
+    if impact is None:
+        return PocImpactView(explanation="Impact analysis was not produced for this pull request.")
+    return PocImpactView(
+        available=True,
+        explanation=impact.explanation,
+        edges=[
+            PocDependencyEdge(
+                changed_path=item.changed_path,
+                relationship=item.relationship_kind.value,
+                impacted_path=item.impacted_path,
+                explanation=item.explanation,
+            )
+            for item in impact.findings
+        ],
+        unresolved=[
+            PocUnresolvedDependency(
+                label=item.label,
+                source_file_path=item.source_file_path,
+                resolution_status=item.resolution_status,
+                explanation=item.explanation,
+            )
+            for item in impact.unresolved_dependencies
+        ],
+        limitations=list(impact.limitations),
+    )
+
+
+def _risk(result: AcceptancePipelineResult) -> PocRiskView:
+    risk = result.risk
+    if risk is None:
+        return PocRiskView(explanation="Risk assessment was not produced for this pull request.")
+    return PocRiskView(
+        available=True,
+        level=risk.overall_level.value,
+        score=risk.overall_score,
+        explanation=risk.explanation,
+        coverage_ratio=risk.coverage.coverage_ratio,
+        coverage_explanation=risk.coverage.explanation,
+        meets_minimum_coverage=risk.coverage.meets_minimum,
+        unscored_dimensions=[item.value for item in risk.coverage.unscored_dimensions],
+        dimensions=[
+            PocRiskDimension(
+                dimension=item.dimension.value,
+                score=item.score,
+                scored=item.scored,
+                status=item.status.value,
+                explanation=item.explanation,
+                reasons=[factor.summary for factor in item.factors],
+            )
+            for item in risk.dimensions
+        ],
+        limitations=list(risk.limitations),
+    )
+
+
+def _tests(result: AcceptancePipelineResult) -> list[PocTestView]:
+    tests = result.tests
+    recommendations = []
+    if tests is not None and tests.recommendations is not None:
+        recommendations = list(tests.recommendations.recommendations)
+    traces = {}
+    if result.validation is not None:
+        traces = {item.recommendation_id: item for item in result.validation.recommendation_traces}
+    views: list[PocTestView] = []
+    for item in recommendations:
+        trace = traces.get(item.recommendation_id)
+        observed = None
+        if trace is None or trace.status.value == "no_execution_evidence":
+            executed = None
+            label = "No execution evidence"
+        elif trace.executed:
+            executed = True
+            results = sorted(
+                {
+                    target.observed_result.value
+                    for target in trace.targets
+                    if target.execution_status.value == "executed"
+                }
+            )
+            observed = results[0] if len(results) == 1 else None
+            label = f"Executed ({', '.join(results)})" if results else "Executed"
+        elif trace.status.value == "linked_not_executed":
+            executed = False
+            label = "Not executed"
+        else:
+            executed = None
+            label = "Execution not established"
+        name = item.test_name or item.test_qualname or item.test_file_path
+        views.append(
+            PocTestView(
+                recommendation_id=item.recommendation_id,
+                name=name,
+                priority=item.priority_label.value,
+                reason=item.explanation,
+                related_files=list(item.changed_paths),
+                executed=executed,
+                execution_label=label,
+                observed_result=observed,
+                traceability_status=trace.status.value if trace is not None else None,
+            )
+        )
+    return views
+
+
+def _validation(result: AcceptancePipelineResult) -> PocValidationView:
+    validation = result.validation
+    if validation is None:
+        return PocValidationView(
+            explanation="Validation evidence was not produced for this pull request."
+        )
+    missing = [item.message for item in validation.issues]
+    missing.extend(validation.limitations)
+    return PocValidationView(
+        available=True,
+        explanation=validation.explanation,
+        checks=[
+            PocCheckView(
+                name=item.name,
+                requirement=item.requirement.value,
+                execution_status=item.execution_status.value,
+                observed_result=item.observed_result.value,
+                identity_status=item.identity_status.value,
+                workflow_name=item.workflow_name,
+                source_url=item.source_url,
+                run_id=item.run_id or item.execution_id,
+                started_at=item.started_at,
+                completed_at=item.completed_at,
+            )
+            for item in validation.checks
+        ],
+        missing_evidence=missing,
+        limitations=list(validation.limitations),
+    )
+
+
+def _readiness(result: AcceptancePipelineResult) -> PocReadinessView:
+    readiness = result.readiness
+    if readiness is None:
+        return PocReadinessView(
+            explanation="ReadinessDecisionService did not produce a decision for this pull request."
+        )
+    return PocReadinessView(
+        available=True,
+        status=readiness.status.value,
+        summary=readiness.summary,
+        explanation=readiness.explanation,
+        blockers=[
+            PocReadinessItem(title=item.description, detail=item.blocking_reason)
+            for item in readiness.blockers
+        ],
+        conditions=[
+            PocReadinessItem(title=item.description, detail=item.reason)
+            for item in readiness.conditions
+        ],
+        missing_evidence=[
+            PocReadinessItem(title=item.description, detail=item.reason)
+            for item in readiness.missing_evidence
+        ],
+        rationale=list(readiness.rationale),
+    )
+
+
+def _sections(result: AcceptancePipelineResult) -> list[PocReportSection]:
+    if result.snapshot is None:
+        return []
+    return [
+        PocReportSection(
+            section_id=item.section_id,
+            title=item.title,
+            present=item.present,
+            evidence_accepted=item.evidence_accepted,
+            summary=item.summary,
+            facts=[
+                PocReportFact(name=fact.name, value=fact.value, items=list(fact.items))
+                for fact in item.facts
+            ],
+        )
+        for item in result.snapshot.report_sections
+    ]
+
+
+def _stages(result: AcceptancePipelineResult) -> list[PocStageNote]:
+    if result.snapshot is None:
+        return []
+    return [
+        PocStageNote(
+            name=item.name,
+            execution_status=item.execution_status.value,
+            identity_status=item.identity_status,
+            reason=item.reason,
+        )
+        for item in result.snapshot.stage_executions
+    ]
