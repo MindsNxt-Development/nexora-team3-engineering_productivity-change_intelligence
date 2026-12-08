@@ -217,6 +217,27 @@ export interface PocTaskView {
   explicit_mapping: boolean;
 }
 
+export interface PocSemanticRequirementView {
+  statement: string;
+  classification: string;
+  certainty: string;
+  explanation: string;
+  supported_behaviours: string[];
+  unsupported_behaviours: string[];
+  files: string[];
+  symbols: string[];
+  direct_evidence: string[];
+  indirect_evidence: string[];
+  missing_evidence: string[];
+}
+
+export interface PocSemanticScopeView {
+  available: boolean;
+  overall: string | null;
+  summary: string | null;
+  requirements: PocSemanticRequirementView[];
+}
+
 export interface PocScopeView {
   within_scope: string | null;
   summary: string | null;
@@ -231,6 +252,7 @@ export interface PocScopeView {
   declared_task_dependencies: string[];
   task_requirements: string[];
   files: PocFileScope[];
+  semantic?: PocSemanticScopeView | null;
 }
 
 export interface PocChangedSymbol {

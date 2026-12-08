@@ -385,6 +385,57 @@ export function scopeClassificationLabel(classification: string): string {
   }
 }
 
+export function semanticFulfilmentLabel(classification: string): string {
+  switch (classification) {
+    case "implements":
+      return "Implements";
+    case "partially_implements":
+      return "Partially implements";
+    case "related_supporting":
+      return "Related supporting";
+    case "unrelated":
+      return "Unrelated";
+    case "contradicts":
+      return "Contradicts";
+    case "insufficient_evidence":
+      return "Insufficient evidence";
+    case "ambiguous":
+      return "Ambiguous";
+    default: {
+      const label = classification.replaceAll("_", " ");
+      return label.charAt(0).toUpperCase() + label.slice(1);
+    }
+  }
+}
+
+export function semanticOverallLabel(overall: string | null | undefined): string {
+  if (!overall) {
+    return "Not evaluated";
+  }
+  switch (overall) {
+    case "fully_addressed":
+      return "Fully addressed";
+    case "partially_addressed":
+      return "Partially addressed";
+    case "supporting_only":
+      return "Supporting changes only";
+    case "unsupported":
+      return "Unsupported by the change";
+    case "contradicted":
+      return "Contradicted";
+    case "insufficient_evidence":
+      return "Insufficient evidence";
+    case "ambiguous":
+      return "Ambiguous";
+    case "not_evaluated":
+      return "Not evaluated";
+    default: {
+      const label = overall.replaceAll("_", " ");
+      return label.charAt(0).toUpperCase() + label.slice(1);
+    }
+  }
+}
+
 export function changedSymbolText(symbol: { name: string; kind: string; change: string }): string {
   const kind = symbol.kind.replaceAll("_", " ");
   return `${symbol.name} (${kind}, ${symbolChangeLabel(symbol.change)})`;

@@ -102,6 +102,68 @@ describe("PullRequestReportPage", () => {
     expect(scope).toHaveTextContent("shopcore/orders.py");
   });
 
+  it("shows semantic requirement fulfilment without raw backend ids", async () => {
+    await openReport(88);
+    const semantic = screen.getByTestId("semantic-scope");
+    expect(semantic).toHaveTextContent("Requirement fulfilment");
+    expect(semantic).toHaveTextContent("Implements");
+    expect(semantic).toHaveTextContent("Unrelated");
+    expect(semantic).toHaveTextContent("Direct evidence");
+    expect(semantic).toHaveTextContent("Checkout calls inventory reservation");
+    expect(semantic.textContent ?? "").not.toMatch(INTERNAL_ID);
+    const rows = screen.getAllByTestId("semantic-requirement");
+    expect(rows.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("distinguishes direct evidence, indirect evidence, and missing evidence", async () => {
+    const enriched = structuredClone(dashboard);
+    const target = enriched.pull_requests.find((item) => item.pull_request_number === 88);
+    expect(target).toBeTruthy();
+    target!.scope.semantic = {
+      available: true,
+      overall: "partially_addressed",
+      summary: "Mixed evidence quality across requirements.",
+      requirements: [
+        {
+          statement: "Checkout reserves inventory for each line.",
+          classification: "partially_implements",
+          certainty: "medium",
+          explanation: "Reservation call is present; expiry behaviour is not.",
+          supported_behaviours: ["checkout calls inventory reservation"],
+          unsupported_behaviours: ["expire unconfirmed reservations on a timer"],
+          files: ["shopcore/checkout.py"],
+          symbols: ["checkout"],
+          direct_evidence: ["Behaviour in shopcore/checkout.py: reserve(order_id, lines)"],
+          indirect_evidence: ["Indirect dependency involving shopcore/orders.py: imports checkout"],
+          missing_evidence: ["No diff evidence for reservation expiry timer."],
+        },
+        {
+          statement: "Reject checkout when the caller is unauthenticated.",
+          classification: "insufficient_evidence",
+          certainty: "low",
+          explanation: "Diffs were unavailable for the auth guard path.",
+          supported_behaviours: [],
+          unsupported_behaviours: ["authenticate or authorise access"],
+          files: [],
+          symbols: [],
+          direct_evidence: [],
+          indirect_evidence: [],
+          missing_evidence: ["Diff unavailable for shopcore/auth.py"],
+        },
+      ],
+    };
+    vi.mocked(getChangeIntelligenceDashboard).mockResolvedValue(enriched);
+    await openReport(88);
+    const semantic = screen.getByTestId("semantic-scope");
+    expect(semantic).toHaveTextContent("Partially implements");
+    expect(semantic).toHaveTextContent("Insufficient evidence");
+    expect(semantic).toHaveTextContent("Direct evidence");
+    expect(semantic).toHaveTextContent("Indirect dependency evidence");
+    expect(semantic).toHaveTextContent("Missing evidence for this requirement");
+    expect(semantic).toHaveTextContent("No diff evidence for reservation expiry timer.");
+    expect(semantic.textContent ?? "").not.toMatch(INTERNAL_ID);
+  });
+
   it("shows an impact summary and each real dependency once, without unresolved or limitation blocks", async () => {
     await openReport(88);
     const impact = screen.getByTestId("report-section-impact");

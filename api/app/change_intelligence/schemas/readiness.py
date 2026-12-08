@@ -151,6 +151,9 @@ class ReadinessPolicy(CanonicalContext):
     require_required_check_configuration: bool = True
     # Scope (Modules 4–6): an overall out-of-scope classification blocks.
     out_of_scope_blocks: bool = True
+    # Phase 8.3: surface semantic contradiction / partial fulfilment as conditions
+    # only. Missing semantic evidence never becomes a blocker or failure by itself.
+    semantic_scope_conditions: bool = True
 
 
 def default_readiness_policy() -> ReadinessPolicy:

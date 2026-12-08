@@ -36,6 +36,8 @@ from app.change_intelligence.schemas.poc_dashboard import (
     PocRiskDimension,
     PocRiskView,
     PocScopeView,
+    PocSemanticRequirementView,
+    PocSemanticScopeView,
     PocStageNote,
     PocTaskView,
     PocTestView,
@@ -287,8 +289,13 @@ def _scope(result: AcceptancePipelineResult, analysis) -> PocScopeView:
         related = [f"{item.task_id}: {item.title}" for item in context.related_tasks]
         if context.task is not None:
             declared = list(context.task.dependency_task_ids)
+    semantic = _semantic_scope(result)
     if analysis is None:
-        return PocScopeView(other_tasks=related, declared_task_dependencies=declared)
+        return PocScopeView(
+            other_tasks=related,
+            declared_task_dependencies=declared,
+            semantic=semantic,
+        )
     overall = analysis.overall
     functional = {
         item.requirement_id: item.statement
@@ -310,7 +317,81 @@ def _scope(result: AcceptancePipelineResult, analysis) -> PocScopeView:
         missing_evidence=list(overall.missing_evidence),
         other_tasks=related,
         declared_task_dependencies=declared,
+        semantic=semantic,
     )
+
+
+def _semantic_scope(result: AcceptancePipelineResult) -> PocSemanticScopeView | None:
+    """Map Module 6 semantic assessments into presentation-friendly report rows."""
+    impact = result.impact
+    if impact is None or impact.scope is None or impact.scope.semantic_scope is None:
+        return None
+    semantic = impact.scope.semantic_scope
+    symbol_names = {
+        item.stable_key: item.qualname or item.name
+        for item in impact.change_summary.symbol_changes
+    }
+    rows: list[PocSemanticRequirementView] = []
+    for item in semantic.requirements:
+        direct: list[str] = []
+        indirect: list[str] = []
+        for citation in item.evidence:
+            text = _semantic_citation_text(citation, symbol_names)
+            if not text:
+                continue
+            origin = _value(citation.origin)
+            if origin == "indirect":
+                indirect.append(text)
+            else:
+                direct.append(text)
+        rows.append(
+            PocSemanticRequirementView(
+                statement=item.statement,
+                classification=item.classification.value,
+                certainty=item.certainty.value,
+                explanation=item.explanation,
+                supported_behaviours=list(item.supported_intents),
+                unsupported_behaviours=list(item.unsupported_intents),
+                files=list(item.related_paths),
+                symbols=[
+                    symbol_names.get(key, key.split(":")[-1] if ":" in key else key)
+                    for key in item.related_symbols
+                ],
+                direct_evidence=list(dict.fromkeys(direct)),
+                indirect_evidence=list(dict.fromkeys(indirect)),
+                missing_evidence=list(item.missing_evidence),
+            )
+        )
+    return PocSemanticScopeView(
+        available=bool(rows) or semantic.evaluated_requirement_count >= 0,
+        overall=semantic.overall_classification.value,
+        summary=semantic.summary.explanation,
+        requirements=rows,
+    )
+
+
+def _semantic_citation_text(citation, symbol_names: dict[str, str]) -> str | None:
+    kind = _value(citation.kind)
+    excerpt = (citation.excerpt or "").strip()
+    path = citation.path
+    if kind == "behavioural_evidence":
+        where = path or "changed code"
+        return f"Behaviour in {where}: {excerpt}" if excerpt else f"Behaviour observed in {where}."
+    if kind == "contradiction":
+        where = path or "changed code"
+        return f"Conflicting behaviour in {where}: {excerpt}" if excerpt else f"Conflict in {where}."
+    if kind == "dependency_relation":
+        where = path or "dependency graph"
+        label = "Indirect dependency" if _value(citation.origin) == "indirect" else "Direct dependency"
+        return f"{label} involving {where}: {excerpt}" if excerpt else f"{label} involving {where}."
+    if kind == "symbol_change":
+        name = symbol_names.get(citation.symbol_stable_key or "", citation.symbol_stable_key or "symbol")
+        return excerpt or f"Changed symbol {name}."
+    if kind == "lexical_overlap":
+        return None  # Presentation omits raw token-overlap as fulfilment evidence.
+    if excerpt:
+        return excerpt
+    return None
 
 
 def _value(item) -> str:

@@ -996,6 +996,118 @@ def _evaluate_scope_analysis(
         out.warn(dim, "scope_missing_evidence", item, f"Scope analysis missing evidence: {item}", result_id=aid)
 
 
+def _evaluate_semantic_scope(
+    request: ReadinessDecisionRequest,
+    policy: ReadinessPolicy,
+    out: _Collector,
+    effective_task: str | None,
+    impact: UnifiedImpactAnalysisResult | None,
+) -> None:
+    """Phase 8.3 — additive semantic signals as explainable conditions only.
+
+    - Contradicted requirements → human-review condition (never an automatic blocker).
+    - Partial fulfilment with unsupported behaviours → condition when not already
+      covered by lexical partial/uncertain scope conditions.
+    - Insufficient / missing semantic evidence → warning at most; never a failure.
+    - Unrelated semantic results do not duplicate out-of-scope blockers.
+    """
+    if not policy.semantic_scope_conditions:
+        return
+    if impact is None or impact.scope is None or impact.scope.semantic_scope is None:
+        return
+    semantic = impact.scope.semantic_scope
+    if semantic.evaluated_requirement_count == 0:
+        return
+
+    dim = Dim.SCOPE
+    task_id = effective_task or request.task_id or "task"
+    result_id = impact.analysis_id
+    existing_categories = {item.category for item in out.conditions.values()}
+    existing_categories.update(item.category for item in out.blockers.values())
+
+    contradicted = [
+        item
+        for item in semantic.requirements
+        if item.classification.value == "contradicts"
+    ]
+    if contradicted and "semantic_requirement_contradicted" not in existing_categories:
+        statements = [item.statement for item in contradicted[:3]]
+        out.condition(
+            dim,
+            "semantic_requirement_contradicted",
+            task_id,
+            description=(
+                f"{len(contradicted)} task requirement(s) contradict observed code behaviour"
+            ),
+            reason="; ".join(statements),
+            action="Reconcile the contradicting requirement with the changed code before merge",
+            human_review=True,
+            result_id=result_id,
+            evidence=[item.requirement_id for item in contradicted],
+        )
+
+    partial = [
+        item
+        for item in semantic.requirements
+        if item.classification.value == "partially_implements" and item.unsupported_intents
+    ]
+    lexical_partial_already = existing_categories.intersection(
+        {
+            "scope_partially_in_scope",
+            "scope_uncertain",
+            "scope_paths_need_review",
+        }
+    )
+    if (
+        partial
+        and not lexical_partial_already
+        and "semantic_requirement_partial" not in existing_categories
+    ):
+        unsupported = sorted(
+            {
+                intent
+                for item in partial
+                for intent in item.unsupported_intents
+            }
+        )[:5]
+        out.condition(
+            dim,
+            "semantic_requirement_partial",
+            task_id,
+            description=(
+                f"{len(partial)} requirement(s) are only partially implemented by the change"
+            ),
+            reason=(
+                "Unsupported behaviours remain: " + "; ".join(unsupported)
+                if unsupported
+                else "Some acceptance behaviours remain unproven in the diffs"
+            ),
+            action="Confirm remaining acceptance criteria or complete the missing behaviour",
+            human_review=True,
+            result_id=result_id,
+            evidence=[item.requirement_id for item in partial],
+        )
+
+    # Missing/insufficient semantic evidence is informational only — never a failure.
+    insufficient = [
+        item
+        for item in semantic.requirements
+        if item.classification.value == "insufficient_evidence"
+    ]
+    if insufficient:
+        out.warn(
+            dim,
+            "semantic_insufficient_evidence",
+            task_id,
+            (
+                f"Semantic scope could not judge {len(insufficient)} requirement(s) "
+                "because evidence was incomplete; this is not treated as a readiness failure"
+            ),
+            result_id=result_id,
+            evidence=[item.requirement_id for item in insufficient],
+        )
+
+
 def _evaluate_impact(
     request: ReadinessDecisionRequest,
     out: _Collector,
@@ -1851,6 +1963,7 @@ def decide_readiness(
     effective_task, context_usable = _evaluate_mapping(request, policy, out, provenance)
     _evaluate_scope(request, policy, out, provenance, effective_task, context_usable)
     impact = _evaluate_impact(request, out, provenance)
+    _evaluate_semantic_scope(request, policy, out, effective_task, impact)
     _evaluate_risk(request, policy, out, provenance, impact, confidence, coverage)
     tests = _evaluate_tests(request, out, provenance, confidence)
     _evaluate_validation(request, policy, out, provenance, tests, coverage)

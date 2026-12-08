@@ -108,6 +108,27 @@ export function scopeTone(status: string | null): Tone {
   return status ? "warn" : "neutral";
 }
 
+export function semanticFulfilmentTone(classification: string | null | undefined): Tone {
+  switch (classification) {
+    case "implements":
+    case "fully_addressed":
+      return "good";
+    case "contradicts":
+    case "contradicted":
+    case "unrelated":
+    case "unsupported":
+      return "bad";
+    case "partially_implements":
+    case "partially_addressed":
+    case "related_supporting":
+    case "supporting_only":
+    case "ambiguous":
+      return "warn";
+    default:
+      return "neutral";
+  }
+}
+
 export function executionTone(label: string): Tone {
   const lower = label.toLowerCase();
   if (lower.includes("fail")) {

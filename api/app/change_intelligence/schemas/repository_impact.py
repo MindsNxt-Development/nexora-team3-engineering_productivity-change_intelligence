@@ -141,8 +141,9 @@ class TaskScopeComparisonResult(CanonicalContext):
     # Phase 8.1 additive — Module 4/5/7 evidence for future semantic scope work.
     # Does not alter availability, classifications, or decision consumers.
     evidence_spine: ScopeEvidenceSpine | None = None
-    # Phase 8.2 additive — deterministic semantic fulfilment assessments.
-    # Independent of Module 5/6 lexical classifications; not wired to risk/readiness yet.
+    # Phase 8.2/8.3 additive — deterministic semantic fulfilment assessments.
+    # Independent of Module 5/6 lexical classifications; risk scoring unchanged.
+    # Phase 8.3 may surface evidence-backed conditions/warnings in readiness only.
     semantic_scope: SemanticScopeAnalysis | None = None
     explanation: str = Field(min_length=1)
     limitations: list[str] = Field(default_factory=list)

@@ -1,7 +1,9 @@
-"""Phase 8.2 — additive semantic scope classifications for Module 6.
+"""Phase 8.2/8.3 — additive semantic scope classifications for Module 6.
 
-Independent of Module 5/6 lexical classifications. Does not feed risk,
-readiness, test prioritisation, or Module 12 decision inputs in this phase.
+Independent of Module 5/6 lexical classifications. Does not feed risk scoring,
+test prioritisation, or Module 12 decision inputs. Phase 8.3 may surface
+evidence-backed readiness conditions/warnings only (never auto-blockers from
+missing evidence).
 """
 
 from __future__ import annotations

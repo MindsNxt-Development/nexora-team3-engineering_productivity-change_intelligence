@@ -66,6 +66,31 @@ class PocFileScope(BaseModel):
     uncertainty_reasons: list[str] = Field(default_factory=list)
 
 
+class PocSemanticRequirementView(BaseModel):
+    """Human-readable Phase 8.2/8.3 requirement fulfilment row for the PR report."""
+
+    statement: str
+    classification: str
+    certainty: str
+    explanation: str
+    supported_behaviours: list[str] = Field(default_factory=list)
+    unsupported_behaviours: list[str] = Field(default_factory=list)
+    files: list[str] = Field(default_factory=list)
+    symbols: list[str] = Field(default_factory=list)
+    direct_evidence: list[str] = Field(default_factory=list)
+    indirect_evidence: list[str] = Field(default_factory=list)
+    missing_evidence: list[str] = Field(default_factory=list)
+
+
+class PocSemanticScopeView(BaseModel):
+    """Additive semantic fulfilment summary. Independent of lexical Module 5/6 labels."""
+
+    available: bool = False
+    overall: str | None = None
+    summary: str | None = None
+    requirements: list[PocSemanticRequirementView] = Field(default_factory=list)
+
+
 class PocScopeView(BaseModel):
     within_scope: str | None = None
     summary: str | None = None
@@ -80,6 +105,8 @@ class PocScopeView(BaseModel):
     missing_evidence: list[str] = Field(default_factory=list)
     other_tasks: list[str] = Field(default_factory=list)
     declared_task_dependencies: list[str] = Field(default_factory=list)
+    # Phase 8.3 additive — requirement-level semantic fulfilment for the report UI.
+    semantic: PocSemanticScopeView | None = None
 
 
 class PocDependencyEdge(BaseModel):

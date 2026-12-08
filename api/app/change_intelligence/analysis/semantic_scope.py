@@ -124,9 +124,11 @@ _NEGATION_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"skip(?:ping)?\s+reservation", re.I),
     re.compile(r"raise\s+NotImplementedError", re.I),
     re.compile(r"always\s+(allow|accept|succeed)", re.I),
-    re.compile(r"ignore\s+(stock|inventory|insufficient)", re.I),
+    re.compile(r"ignore\s+(stock|inventory|insufficient|validation)", re.I),
     re.compile(r"never\s+reject", re.I),
     re.compile(r"#\s*always allow", re.I),
+    re.compile(r"validation disabled", re.I),
+    re.compile(r"do not (validate|normali[sz]e|retry|authenticate)", re.I),
 )
 
 _INTENTS: tuple[_Intent, ...] = (
@@ -228,6 +230,104 @@ _INTENTS: tuple[_Intent, ...] = (
             re.compile(r"\bmarketplace\b", re.I),
             re.compile(r"seller_id", re.I),
         ),
+    ),
+    # Broader intents derived from common acceptance-criteria language (Phase 8.3).
+    _Intent(
+        key="validate_input",
+        label="validate or normalise input",
+        requirement_patterns=(
+            re.compile(r"\bvalidat", re.I),
+            re.compile(r"\bnormali[sz]e\b", re.I),
+            re.compile(r"\bsaniti[sz]e\b", re.I),
+            re.compile(r"\bphone\b", re.I),
+            re.compile(r"\bemail\b.{0,40}\b(format|valid)", re.I),
+        ),
+        evidence_patterns=(
+            re.compile(r"\bdef\s+normali[sz]e_\w+\b"),
+            re.compile(r"\bnormali[sz]e_\w+\s*\("),
+            re.compile(r"re\.compile\s*\("),
+            re.compile(r"raise\s+\w*(Invalid|Validation)\w*"),
+            re.compile(r"\bPHONE_PATTERN\b|\bEMAIL_PATTERN\b"),
+        ),
+        contradiction_patterns=_NEGATION_PATTERNS,
+    ),
+    _Intent(
+        key="retry_transient",
+        label="retry transient failures with backoff",
+        requirement_patterns=(
+            re.compile(r"\bretr(?:y|ies)\b", re.I),
+            re.compile(r"\bbackoff\b", re.I),
+            re.compile(r"\bmax[_ ]?attempts?\b", re.I),
+            re.compile(r"\btransient\b", re.I),
+        ),
+        evidence_patterns=(
+            re.compile(r"\bMAX_ATTEMPTS\b|\bmax_attempts\b"),
+            re.compile(r"for\s+attempt\s+in\s+range"),
+            re.compile(r"time\.sleep\s*\("),
+            re.compile(r"\bBACKOFF\b|\bbackoff\b"),
+            re.compile(r"except\s+\w*Timeout"),
+        ),
+    ),
+    _Intent(
+        key="timeout_handling",
+        label="handle timeouts explicitly",
+        requirement_patterns=(
+            re.compile(r"\btimeout\b", re.I),
+            re.compile(r"\bdeadline\b", re.I),
+        ),
+        evidence_patterns=(
+            re.compile(r"timeout\s*="),
+            re.compile(r"raise\s+\w*Timeout\w*"),
+            re.compile(r"class\s+\w*Timeout\w*"),
+            re.compile(r"except\s+\w*Timeout"),
+        ),
+    ),
+    _Intent(
+        key="persist_write",
+        label="persist or update stored state",
+        requirement_patterns=(
+            re.compile(r"\bpersist\b", re.I),
+            re.compile(r"\bsave\b", re.I),
+            re.compile(r"\bwrite\b.{0,30}\b(record|row|database|store)", re.I),
+            re.compile(r"\bupdate\b.{0,30}\b(record|row|database|store)", re.I),
+        ),
+        evidence_patterns=(
+            re.compile(r"\bdef\s+(save|persist|update|write)_\w+\b"),
+            re.compile(r"\.(save|update|insert|commit)\s*\("),
+            re.compile(r"\bUPDATE\b|\bINSERT\b|\bCOMMIT\b"),
+        ),
+    ),
+    _Intent(
+        key="publish_event",
+        label="publish or emit a domain event",
+        requirement_patterns=(
+            re.compile(r"\bpublish\b", re.I),
+            re.compile(r"\bemit\b", re.I),
+            re.compile(r"\bevent\b", re.I),
+            re.compile(r"\bnotify\b", re.I),
+        ),
+        evidence_patterns=(
+            re.compile(r"\bpublish\s*\("),
+            re.compile(r"\bemit\s*\("),
+            re.compile(r"\bnotify\s*\("),
+            re.compile(r"Event\("),
+        ),
+    ),
+    _Intent(
+        key="auth_guard",
+        label="authenticate or authorise access",
+        requirement_patterns=(
+            re.compile(r"\bauthenticat", re.I),
+            re.compile(r"\bauthori[sz]", re.I),
+            re.compile(r"\bpermission\b", re.I),
+            re.compile(r"\blog\s*?in\b", re.I),
+        ),
+        evidence_patterns=(
+            re.compile(r"\bdef\s+(authenticate|authorize|authorise|login|require_auth)\b"),
+            re.compile(r"\bauthenticate\s*\(|\bauthorize\s*\(|\bauthorise\s*\("),
+            re.compile(r"raise\s+\w*(Auth|Permission|Unauthorized|Forbidden)\w*"),
+        ),
+        contradiction_patterns=_NEGATION_PATTERNS,
     ),
 )
 
@@ -1055,6 +1155,28 @@ def _symbol_supports(
         if intent.key == "expire_reservation" and "expir" in name:
             return True
         if intent.key == "seller_inventory" and "seller" in name:
+            return True
+        if intent.key == "validate_input" and any(
+            token in name for token in ("normali", "valid", "phone", "email", "saniti")
+        ):
+            return True
+        if intent.key == "retry_transient" and any(
+            token in name for token in ("retry", "attempt", "backoff")
+        ):
+            return True
+        if intent.key == "timeout_handling" and "timeout" in name:
+            return True
+        if intent.key == "persist_write" and any(
+            token in name for token in ("save", "persist", "write", "update")
+        ):
+            return True
+        if intent.key == "publish_event" and any(
+            token in name for token in ("publish", "emit", "notify", "event")
+        ):
+            return True
+        if intent.key == "auth_guard" and any(
+            token in name for token in ("auth", "login", "permission")
+        ):
             return True
     return bool(lexical_hits and name in lexical_hits)
 

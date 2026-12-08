@@ -26,6 +26,8 @@ import {
   riskFactors,
   riskLabel,
   scopeClassificationLabel,
+  semanticFulfilmentLabel,
+  semanticOverallLabel,
   symbolChangeSummary,
   summarizeRecommendation,
   type FileChangeNote,
@@ -41,11 +43,12 @@ import {
   executionTone,
   priorityTone,
   scopeTone,
+  semanticFulfilmentTone,
   sentence,
   text,
 } from "@/features/change-intelligence/reportUi";
 import { useChangeIntelligenceDashboard } from "@/features/change-intelligence/useChangeIntelligenceDashboard";
-import type { PocFileScope, PocPullRequest } from "@/types/changeIntelligence";
+import type { PocFileScope, PocPullRequest, PocSemanticRequirementView } from "@/types/changeIntelligence";
 
 const SECTIONS = [
   { id: "overview", label: "Overview" },
@@ -456,6 +459,7 @@ function ScopeSection({ pullRequest, readable }: SectionProps) {
         </>
       ) : null}
       <FileScopeReasons scope={scope} />
+      <SemanticScopePanel scope={scope} readable={readable} />
       {scope.missing_evidence.length > 0 ? (
         <Callout tone="warn" title="Missing scope evidence">
           <Bullet items={distinctItems(scope.missing_evidence.map(readable))} />
@@ -467,6 +471,85 @@ function ScopeSection({ pullRequest, readable }: SectionProps) {
         </p>
       ) : null}
     </ReportSection>
+  );
+}
+
+function SemanticScopePanel({
+  scope,
+  readable,
+}: {
+  scope: PocPullRequest["scope"];
+  readable: Readable;
+}) {
+  const semantic = scope.semantic;
+  if (!semantic || !semantic.available || semantic.requirements.length === 0) {
+    return null;
+  }
+  return (
+    <div className="cid-semantic-scope" data-testid="semantic-scope">
+      <div className="cid-semantic-scope-head">
+        <h3>Requirement fulfilment</h3>
+        <Chip tone={semanticFulfilmentTone(semantic.overall)}>
+          {semanticOverallLabel(semantic.overall)}
+        </Chip>
+      </div>
+      {semantic.summary ? <p className="cid-note">{text(readable(semantic.summary))}</p> : null}
+      <ul className="cid-semantic-list">
+        {semantic.requirements.map((item) => (
+          <SemanticRequirementRow key={`${item.classification}:${item.statement}`} item={item} />
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function SemanticRequirementRow({ item }: { item: PocSemanticRequirementView }) {
+  return (
+    <li data-testid="semantic-requirement">
+      <div className="cid-semantic-row-head">
+        <Chip tone={semanticFulfilmentTone(item.classification)}>
+          {semanticFulfilmentLabel(item.classification)}
+        </Chip>
+        <span className="cid-note">{sentence(item.certainty)} certainty</span>
+      </div>
+      <p className="cid-semantic-statement">{item.statement}</p>
+      <p>{item.explanation}</p>
+      {item.supported_behaviours.length > 0 ? (
+        <p className="cid-note">Supported: {item.supported_behaviours.join("; ")}.</p>
+      ) : null}
+      {item.unsupported_behaviours.length > 0 ? (
+        <p className="cid-note">Still unproven: {item.unsupported_behaviours.join("; ")}.</p>
+      ) : null}
+      {item.files.length > 0 ? (
+        <div className="cid-chips">
+          {item.files.map((path) => (
+            <Chip key={path} tone="neutral">
+              {path}
+            </Chip>
+          ))}
+        </div>
+      ) : null}
+      {item.symbols.length > 0 ? (
+        <p className="cid-note">Symbols: {item.symbols.join(", ")}.</p>
+      ) : null}
+      {item.direct_evidence.length > 0 ? (
+        <>
+          <h4>Direct evidence</h4>
+          <Bullet items={item.direct_evidence} />
+        </>
+      ) : null}
+      {item.indirect_evidence.length > 0 ? (
+        <>
+          <h4>Indirect dependency evidence</h4>
+          <Bullet items={item.indirect_evidence} />
+        </>
+      ) : null}
+      {item.missing_evidence.length > 0 ? (
+        <Callout tone="warn" title="Missing evidence for this requirement">
+          <Bullet items={item.missing_evidence} />
+        </Callout>
+      ) : null}
+    </li>
   );
 }
 
