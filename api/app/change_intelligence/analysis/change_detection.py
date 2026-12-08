@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import textwrap
 from hashlib import sha1
 
 from app.change_intelligence.schemas.dependency_extraction import (
@@ -55,6 +56,43 @@ def _symbol_signature(symbol: CodeSymbol) -> str:
     bases = ",".join(symbol.base_expressions or [])
     span = f"{symbol.start_line or 0}-{symbol.end_line or 0}"
     return f"{symbol.kind.value}|{decorators}|{bases}|{span}"
+
+
+def _symbol_shape(symbol: CodeSymbol) -> str:
+    decorators = ",".join(symbol.decorators or [])
+    bases = ",".join(symbol.base_expressions or [])
+    return f"{symbol.kind.value}|{decorators}|{bases}"
+
+
+def _symbol_source(symbol: CodeSymbol, content: str | None) -> str | None:
+    """The symbol's own source lines, dedented, or None when they cannot be located."""
+    if content is None or symbol.start_line is None or symbol.end_line is None:
+        return None
+    lines = content.splitlines()
+    if symbol.start_line < 1 or symbol.end_line < symbol.start_line or symbol.end_line > len(lines):
+        return None
+    return textwrap.dedent("\n".join(lines[symbol.start_line - 1 : symbol.end_line]))
+
+
+def _symbol_modified(
+    base: CodeSymbol,
+    head: CodeSymbol,
+    *,
+    base_content: str | None,
+    head_content: str | None,
+    file_modified: bool,
+) -> bool:
+    """Compare symbol source when both revisions supply it.
+
+    A line shift caused by edits elsewhere in the file does not modify a
+    symbol. Without source for both sides, any symbol in a modified file, or
+    with a different span, is treated as modified.
+    """
+    base_source = _symbol_source(base, base_content)
+    head_source = _symbol_source(head, head_content)
+    if base_source is not None and head_source is not None:
+        return _symbol_shape(base) != _symbol_shape(head) or base_source != head_source
+    return _symbol_signature(base) != _symbol_signature(head) or file_modified
 
 
 def detect_base_head_changes(
@@ -155,7 +193,13 @@ def detect_base_head_changes(
                 )
             )
         elif b_sym is not None and h_sym is not None:
-            if _symbol_signature(b_sym) != _symbol_signature(h_sym) or path in modified_files:
+            if _symbol_modified(
+                b_sym,
+                h_sym,
+                base_content=base_content.get(b_sym.file_path),
+                head_content=head_content.get(h_sym.file_path),
+                file_modified=path in modified_files,
+            ):
                 symbol_changes.append(
                     _symbol_change(
                         kind=SymbolRevisionChangeKind.MODIFIED,

@@ -95,6 +95,25 @@ export function formatDateTime(value: string | null | undefined): string {
   });
 }
 
+/** Analysis timestamps include seconds so same-minute refreshes stay distinguishable. */
+export function formatAnalysisDateTime(value: string | null | undefined): string {
+  if (!value) {
+    return "—";
+  }
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return value;
+  }
+  return date.toLocaleString(undefined, {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}
+
 export function describeSourceEntity(item: MappingReviewItem): string {
   const subject = item.subject;
   const parts: string[] = [];

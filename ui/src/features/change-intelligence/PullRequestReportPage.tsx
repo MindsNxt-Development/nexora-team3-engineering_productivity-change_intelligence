@@ -7,19 +7,26 @@ import {
   findPullRequest,
   type ReportLocationState,
 } from "@/features/change-intelligence/changeIntelligenceDashboard";
-import { formatDateTime } from "@/features/change-intelligence/mappingReviewUtils";
+import {
+  formatAnalysisDateTime,
+  formatDateTime,
+} from "@/features/change-intelligence/mappingReviewUtils";
 import {
   changeSummaryParts,
-  changeVerb,
+  commitMessageContext,
   dependencyEdges,
   distinctItems,
   edgeLabel,
   fileChangeNotes,
+  fileCount,
+  impactStatusLabel,
   impactSummary,
   readableFor,
   formatScore,
   riskFactors,
   riskLabel,
+  scopeClassificationLabel,
+  symbolChangeSummary,
   summarizeRecommendation,
   type FileChangeNote,
   type Readable,
@@ -38,7 +45,7 @@ import {
   text,
 } from "@/features/change-intelligence/reportUi";
 import { useChangeIntelligenceDashboard } from "@/features/change-intelligence/useChangeIntelligenceDashboard";
-import type { PocPullRequest } from "@/types/changeIntelligence";
+import type { PocFileScope, PocPullRequest } from "@/types/changeIntelligence";
 
 const SECTIONS = [
   { id: "overview", label: "Overview" },
@@ -254,7 +261,8 @@ function Overview({ pullRequest }: SectionProps) {
           ["Project", pullRequest.project_name],
           ["Employee", pullRequest.employee_name],
           ["Head commit", pullRequest.head_revision ? pullRequest.head_revision.slice(0, 12) : null],
-          ["Analysed", formatDateTime(pullRequest.analyzed_at)],
+          ["Last analyzed", formatAnalysisDateTime(pullRequest.last_run_at)],
+          ["Report snapshot generated", formatAnalysisDateTime(pullRequest.report_generated_at)],
         ]}
       />
     </ReportSection>
@@ -295,12 +303,15 @@ function TaskSection({ pullRequest, readable }: SectionProps) {
 
 function CodeSection({ pullRequest, readable }: SectionProps) {
   const notes = fileChangeNotes(pullRequest);
+  const symbolsByPath = new Map(
+    pullRequest.scope.files.map((file) => [file.path, file.changed_symbols] as const),
+  );
   const summary = changeSummaryParts(pullRequest.change_summary);
   return (
     <ReportSection
       id="code"
       title="Code Changes"
-      status={<Chip>{pullRequest.files.length} files</Chip>}
+      status={<Chip>{fileCount(pullRequest.files.length)}</Chip>}
     >
       {summary ? (
         <div className="cid-chips" data-testid="change-summary">
@@ -342,7 +353,10 @@ function CodeSection({ pullRequest, readable }: SectionProps) {
                     <span className="cid-del">−{file.deletions}</span>
                   </td>
                   <td>
-                    <FileNote note={notes.get(file.path)} changeType={file.change_type} />
+                    <FileNote
+                      note={notes.get(file.path)}
+                      symbols={symbolsByPath.get(file.path) ?? []}
+                    />
                   </td>
                 </tr>
               ))}
@@ -367,22 +381,32 @@ function CodeList({ items }: { items: string[] }) {
   );
 }
 
-function FileNote({ note, changeType }: { note: FileChangeNote | undefined; changeType: string }) {
-  if (!note || (note.components.length === 0 && note.usedBy.length === 0)) {
+function FileNote({
+  note,
+  symbols,
+}: {
+  note: FileChangeNote | undefined;
+  symbols: PocFileScope["changed_symbols"];
+}) {
+  const summary = symbolChangeSummary(symbols);
+  const fallbackNames = !summary && note && note.components.length > 0 ? note.components : [];
+  const usedBy = note?.usedBy ?? [];
+  if (!summary && fallbackNames.length === 0 && usedBy.length === 0) {
     return <span className="cid-note">No symbol-level detail</span>;
   }
   return (
     <span className="cid-file-note">
-      {note.components.length > 0 ? (
+      {summary ? summary : null}
+      {!summary && fallbackNames.length > 0 ? (
         <>
-          {changeVerb(changeType)} <CodeList items={note.components} />
+          Changed <CodeList items={fallbackNames} />
         </>
       ) : null}
-      {note.components.length > 0 && note.usedBy.length > 0 ? " · " : null}
-      {note.usedBy.length > 0 ? (
+      {(summary || fallbackNames.length > 0) && usedBy.length > 0 ? " · " : null}
+      {usedBy.length > 0 ? (
         <>
-          {note.components.length > 0 ? "used by " : "Used by "}
-          <CodeList items={note.usedBy} />
+          {summary || fallbackNames.length > 0 ? "used by " : "Used by "}
+          <CodeList items={usedBy} />
         </>
       ) : null}
     </span>
@@ -431,6 +455,7 @@ function ScopeSection({ pullRequest, readable }: SectionProps) {
           </div>
         </>
       ) : null}
+      <FileScopeReasons scope={scope} />
       {scope.missing_evidence.length > 0 ? (
         <Callout tone="warn" title="Missing scope evidence">
           <Bullet items={distinctItems(scope.missing_evidence.map(readable))} />
@@ -445,6 +470,74 @@ function ScopeSection({ pullRequest, readable }: SectionProps) {
   );
 }
 
+function FileScopeReasons({ scope }: { scope: PocPullRequest["scope"] }) {
+  const files = scope.files.filter((file) => file.classification !== "in_scope");
+  if (files.length === 0) {
+    return null;
+  }
+  return (
+    <div className="cid-file-scope" data-testid="file-scope-reasons">
+      {scope.task_requirements.length > 0 ? (
+        <>
+          <h3>What the task asks for</h3>
+          <Bullet items={scope.task_requirements} />
+        </>
+      ) : null}
+      <h3>Why {files.length === 1 ? "this file was" : "these files were"} not classified in scope</h3>
+      <ul className="cid-file-scope-list">
+        {files.map((file) => (
+          <FileScopeReason key={file.path} file={file} hasRequirements={scope.task_requirements.length > 0} />
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function FileScopeReason({ file, hasRequirements }: { file: PocFileScope; hasRequirements: boolean }) {
+  const reasons: ReactNode[] = [];
+  const symbols = symbolChangeSummary(file.changed_symbols, { includeKind: true });
+  if (symbols) {
+    reasons.push(<>{symbols}.</>);
+  }
+  const commitContext = commitMessageContext(file.commit_messages);
+  if (commitContext) {
+    reasons.push(<>{commitContext}</>);
+  }
+  if (file.matched_requirements.length > 0) {
+    for (const match of file.matched_requirements) {
+      reasons.push(
+        <>
+          Shares the words {match.shared_terms.map((term) => `“${term}”`).join(", ")} with “{match.statement}”.
+          Shared words alone do not show the requirement is implemented.
+        </>,
+      );
+    }
+  } else if (hasRequirements) {
+    reasons.push(<>No task requirement shares words with this file’s path or diff.</>);
+  }
+  for (const reason of file.uncertainty_reasons) {
+    reasons.push(<>{sentence(reason)}.</>);
+  }
+  return (
+    <li data-testid="file-scope-reason">
+      <div className="cid-file-scope-head">
+        <code>{file.path}</code>
+        <Chip tone={file.classification === "out_of_scope" ? "bad" : file.classification === "uncertain" ? "neutral" : "warn"}>
+          {scopeClassificationLabel(file.classification)}
+        </Chip>
+        <span className="cid-note">{sentence(file.certainty)} certainty</span>
+      </div>
+      {reasons.length > 0 ? (
+        <ul>
+          {reasons.map((reason, index) => (
+            <li key={index}>{reason}</li>
+          ))}
+        </ul>
+      ) : null}
+    </li>
+  );
+}
+
 function ImpactSection({ pullRequest, readable }: SectionProps) {
   const impact = pullRequest.impact;
   const edges = dependencyEdges(impact.edges);
@@ -454,12 +547,31 @@ function ImpactSection({ pullRequest, readable }: SectionProps) {
       id="impact"
       title="Impact Analysis"
       status={
-        <Chip tone={impact.available ? (impact.limitations.length > 0 ? "warn" : "good") : "warn"}>
-          {impact.available ? (impact.limitations.length > 0 ? "Partial" : "Available") : "Unavailable"}
+        <Chip tone={impact.status === "complete" ? "good" : "warn"}>
+          <span data-testid="impact-status">{impactStatusLabel(impact.status)}</span>
         </Chip>
       }
     >
       {summary ? <p data-testid="impact-summary">{summary}</p> : null}
+      {impact.status === "partial" || impact.status === "insufficient_evidence" ? (
+        <Callout
+          tone="warn"
+          title={impact.status === "partial" ? "Why impact coverage is incomplete" : "Why impact cannot be assessed"}
+        >
+          <div data-testid="impact-coverage-gaps">
+            {impact.status_explanation ? <p>{readable(impact.status_explanation)}</p> : null}
+            {impact.coverage_gaps.length > 0 ? (
+              <ul className="cid-bullets">
+                {impact.coverage_gaps.map((gap) => (
+                  <li key={`${gap.kind}-${gap.items.join(",")}`}>
+                    <strong>{gap.label}:</strong> {gap.explanation}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </div>
+        </Callout>
+      ) : null}
       {!impact.available ? (
         <p className="cid-note">{text(readable(impact.explanation))}</p>
       ) : edges.length > 0 ? (

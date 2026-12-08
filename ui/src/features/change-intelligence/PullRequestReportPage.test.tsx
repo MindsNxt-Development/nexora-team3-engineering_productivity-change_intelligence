@@ -80,9 +80,10 @@ describe("PullRequestReportPage", () => {
     const code = screen.getByTestId("report-section-code");
     const [checkout, orders] = within(code).getAllByTestId("changed-file");
     expect(checkout).toHaveTextContent("shopcore/checkout.py");
-    expect(checkout).toHaveTextContent("Changes checkout · used by tests/test_checkout.py");
+    expect(checkout).toHaveTextContent("Modified checkout · used by tests/test_checkout.py");
     expect(checkout).not.toHaveTextContent("shopcore.checkout");
-    expect(orders).toHaveTextContent("Adds Order");
+    expect(orders).toHaveTextContent("Added Order");
+    expect(orders).not.toHaveTextContent("Changes Order");
     expect(orders).toHaveTextContent("+4");
     expect(within(code).getByTestId("change-summary")).toHaveTextContent(
       "Complete diff1 commit3 contributors",
@@ -188,8 +189,10 @@ describe("PullRequestReportPage", () => {
     expect(summary).not.toHaveTextContent("No blockers, and the required evidence is present.");
     const conditions = screen.getByTestId("readiness-conditions");
     expect(conditions).toHaveTextContent("Conditions to resolve");
-    expect(conditions).toHaveTextContent("Test recommendations is partial");
-    expect(conditions).toHaveTextContent("Recommended test (P0) has no execution evidence");
+    expect(conditions).toHaveTextContent("Test recommendation ranking is partial");
+    expect(conditions).toHaveTextContent(
+      "Recommended P0 test test_checkout_reserves_inventory has no execution evidence",
+    );
     expect(readiness.querySelector("details")).toBeNull();
   });
 
@@ -227,8 +230,218 @@ describe("PullRequestReportPage", () => {
   it.each([88, 89, 90, 91])("does not show the stored analysis record for pull request #%i", async (number) => {
     const report = await openReport(number);
     expect(screen.queryByTestId("full-report")).not.toBeInTheDocument();
-    expect(report.textContent).not.toMatch(/Stored analysis record|Module 12|content hash|snapshot|Evidence accepted/i);
+    const visible = (report.textContent ?? "").replace("Report snapshot generated", "");
+    expect(visible).not.toMatch(/Stored analysis record|Module 12|content hash|snapshot|Evidence accepted/i);
     expect(report.querySelector("details")).toBeNull();
+  });
+
+  it("separates the last analysis run from the report snapshot time", async () => {
+    await openReport(88);
+    const overview = screen.getByTestId("report-section-overview");
+    const facts = Array.from(overview.querySelectorAll(".cid-facts > div")).map((row) => [
+      row.querySelector("dt")?.textContent,
+      row.querySelector("dd")?.textContent,
+    ]);
+    const lastAnalyzed = facts.find(([label]) => label === "Last analyzed")?.[1];
+    const generated = facts.find(([label]) => label === "Report snapshot generated")?.[1];
+    expect(lastAnalyzed).toBeTruthy();
+    expect(generated).toBeTruthy();
+    expect(lastAnalyzed).not.toBe(generated);
+    expect(overview).not.toHaveTextContent("Analysed");
+  });
+
+  it("takes the impact status from the explicit status field", async () => {
+    await openReport(88);
+    expect(screen.getByTestId("impact-status")).toHaveTextContent("Complete");
+    expect(screen.queryByTestId("impact-coverage-gaps")).not.toBeInTheDocument();
+  });
+
+  it("keeps a complete impact complete when only generic limitations are present", async () => {
+    const [pr88, ...rest] = dashboard.pull_requests;
+    vi.mocked(getChangeIntelligenceDashboard).mockResolvedValue({
+      ...dashboard,
+      pull_requests: [
+        {
+          ...pr88,
+          impact: {
+            ...pr88.impact,
+            limitations: ["Static analysis cannot prove runtime behaviour."],
+          },
+        },
+        ...rest,
+      ],
+    });
+    await openReport(88);
+    expect(screen.getByTestId("impact-status")).toHaveTextContent("Complete");
+    expect(screen.getByTestId("report-section-impact")).not.toHaveTextContent("Partial");
+  });
+
+  it("explains a partial impact with the unresolved internal import", async () => {
+    await openReport(90);
+    expect(screen.getByTestId("impact-status")).toHaveTextContent("Partial");
+    const gaps = screen.getByTestId("impact-coverage-gaps");
+    expect(gaps).toHaveTextContent("Unresolved internal import");
+    expect(gaps).toHaveTextContent(
+      "shopcore/inventory.py imports shopcore.reservation_events, which could not be found",
+    );
+    expect(gaps).not.toHaveTextContent(/missing|truncated|\{|\[/i);
+  });
+
+  it("shows an insufficient-evidence impact status without calling it partial", async () => {
+    const [pr88, ...rest] = dashboard.pull_requests;
+    vi.mocked(getChangeIntelligenceDashboard).mockResolvedValue({
+      ...dashboard,
+      pull_requests: [
+        {
+          ...pr88,
+          impact: {
+            ...pr88.impact,
+            status: "insufficient_evidence",
+            status_explanation: "Dependency traversal was not run, so the impact of this change was not assessed.",
+          },
+        },
+        ...rest,
+      ],
+    });
+    await openReport(88);
+    expect(screen.getByTestId("impact-status")).toHaveTextContent("Insufficient evidence");
+    expect(screen.getByTestId("impact-coverage-gaps")).toHaveTextContent("Dependency traversal was not run");
+  });
+
+  it("explains why each out-of-scope file does not match the task", async () => {
+    await openReport(91);
+    const reasons = screen.getByTestId("file-scope-reasons");
+    expect(reasons).toHaveTextContent("What the task asks for");
+    expect(reasons).toHaveTextContent("Checkout reserves seller inventory quantities.");
+    const [profile, gateway] = within(reasons).getAllByTestId("file-scope-reason");
+    expect(profile).toHaveTextContent("shopcore/customers/profile.py");
+    expect(profile).toHaveTextContent("Out of scope");
+    expect(profile).toHaveTextContent("Medium certainty");
+    expect(profile).toHaveTextContent(
+      "Added InvalidPhoneNumber (class), normalize_phone (function); Modified update_phone (function).",
+    );
+    expect(profile).toHaveTextContent("No task requirement shares words with this file’s path or diff.");
+    expect(profile).not.toHaveTextContent("Commit context");
+    expect(gateway).toHaveTextContent("Modified charge_card (function).");
+    expect(gateway).toHaveTextContent(
+      "Commit context (shared by every file in the commit, not only this one): “Retry gateway timeouts; normalize phone numbers”.",
+    );
+  });
+
+  it("keeps Last analyzed distinct from Report snapshot generated with second precision", async () => {
+    const [pr88, ...rest] = dashboard.pull_requests;
+    vi.mocked(getChangeIntelligenceDashboard).mockResolvedValue({
+      ...dashboard,
+      pull_requests: [
+        {
+          ...pr88,
+          last_run_at: "2026-03-02T10:00:17Z",
+          report_generated_at: "2026-03-02T10:00:05Z",
+        },
+        ...rest,
+      ],
+    });
+    await openReport(88);
+    const overview = screen.getByTestId("report-section-overview");
+    const facts = Array.from(overview.querySelectorAll(".cid-facts > div")).map((row) => [
+      row.querySelector("dt")?.textContent,
+      row.querySelector("dd")?.textContent,
+    ]);
+    const lastAnalyzed = facts.find(([label]) => label === "Last analyzed")?.[1] ?? "";
+    const generated = facts.find(([label]) => label === "Report snapshot generated")?.[1] ?? "";
+    expect(lastAnalyzed).toMatch(/:\d{2}\b/);
+    expect(generated).toMatch(/:\d{2}\b/);
+    expect(lastAnalyzed).not.toBe(generated);
+  });
+
+  it("labels mixed symbol changes from symbol kinds, not the file change type", async () => {
+    const [pr88, ...rest] = dashboard.pull_requests;
+    vi.mocked(getChangeIntelligenceDashboard).mockResolvedValue({
+      ...dashboard,
+      pull_requests: [
+        {
+          ...pr88,
+          files: [
+            {
+              path: "shopcore/inventory.py",
+              change_type: "modified",
+              additions: 15,
+              deletions: 0,
+              summary: null,
+            },
+          ],
+          scope: {
+            ...pr88.scope,
+            files: [
+              {
+                path: "shopcore/inventory.py",
+                classification: "in_scope",
+                certainty: "high",
+                explanation: "Matched requirements.",
+                matched_requirements: [],
+                unmatched_requirements: [],
+                changed_symbols: [
+                  { name: "ReservationError", kind: "class", change: "added" },
+                  { name: "reserve", kind: "function", change: "added" },
+                  { name: "available", kind: "function", change: "modified" },
+                ],
+                commit_messages: [],
+                uncertainty_reasons: [],
+              },
+            ],
+          },
+          impact: { ...pr88.impact, edges: [] },
+        },
+        ...rest,
+      ],
+    });
+    await openReport(88);
+    const [inventory] = within(screen.getByTestId("report-section-code")).getAllByTestId("changed-file");
+    expect(inventory).toHaveTextContent("Added ReservationError, reserve; Modified available");
+    expect(inventory).not.toHaveTextContent("Changes ReservationError");
+  });
+
+  it("does not list per-file reasons when every file is in scope", async () => {
+    await openReport(88);
+    expect(screen.queryByTestId("file-scope-reasons")).not.toBeInTheDocument();
+  });
+
+  it("labels shared requirement words as not proof of implementation", async () => {
+    const [pr88, ...rest] = dashboard.pull_requests;
+    const [file] = pr88.scope.files;
+    vi.mocked(getChangeIntelligenceDashboard).mockResolvedValue({
+      ...dashboard,
+      pull_requests: [
+        { ...pr88, scope: { ...pr88.scope, files: [{ ...file, classification: "partially_in_scope" }] } },
+        ...rest,
+      ],
+    });
+    await openReport(88);
+    const [reason] = screen.getAllByTestId("file-scope-reason");
+    expect(reason).toHaveTextContent("Partly in scope");
+    expect(reason).toHaveTextContent(
+      "Shares the words “checkout”, “inventory” with “Implement inventory reservation during checkout”.",
+    );
+    expect(reason).toHaveTextContent("Shared words alone do not show the requirement is implemented.");
+  });
+
+  it("uses singular wording for a single changed file", async () => {
+    await openReport(90);
+    expect(within(screen.getByTestId("report-section-code")).getByText("1 file")).toBeInTheDocument();
+    expect(screen.getByTestId("impact-summary")).toHaveTextContent(
+      "1 file changed; no other file was found to depend on it.",
+    );
+  });
+
+  it("styles readiness and risk badges differently", async () => {
+    await openReport(88);
+    const overview = screen.getByTestId("report-section-overview");
+    const readiness = overview.querySelector(".cid-readiness-conditionally_ready");
+    const risk = overview.querySelector(".cid-risk-low");
+    expect(readiness).toHaveClass("cid-badge", "cid-badge-readiness");
+    expect(readiness).not.toHaveClass("cid-badge-risk");
+    expect(risk).toHaveClass("cid-badge", "cid-badge-risk");
+    expect(risk).not.toHaveClass("cid-badge-readiness");
   });
 
   it("keeps missing evidence visible for a pull request without a task", async () => {

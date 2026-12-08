@@ -39,7 +39,11 @@ from app.change_intelligence.schemas.context import (
     CompletenessStatus,
     ResolutionStatus,
 )
-from app.change_intelligence.schemas.impact import ImpactAnalysisStatus, ImpactEffectKind
+from app.change_intelligence.schemas.impact import (
+    ImpactAnalysisStatus,
+    ImpactCoverageGapKind,
+    ImpactEffectKind,
+)
 from app.change_intelligence.schemas.mapping_projection import EffectiveAvailability
 from app.change_intelligence.schemas.mapping_review import MappingRelationshipType
 from app.change_intelligence.schemas.readiness import (
@@ -125,6 +129,110 @@ STANDARD_LIMITATIONS = (
 def _digest(prefix: str, *parts: object) -> str:
     raw = "|".join("" if part is None else str(part) for part in parts)
     return f"{prefix}:{sha1(raw.encode()).hexdigest()[:16]}"
+
+
+_RELATIONSHIP_LABELS = {
+    MappingRelationshipType.PULL_REQUEST_TASK: "pull request's task",
+    MappingRelationshipType.PULL_REQUEST_PROJECT: "pull request's project",
+    MappingRelationshipType.PULL_REQUEST_REPOSITORY: "pull request's repository",
+    MappingRelationshipType.COMMIT_TASK: "commit's task",
+    MappingRelationshipType.EMPLOYEE_TASK_ASSIGNMENT: "task assignee",
+}
+
+_AVAILABILITY_LABELS = {
+    EffectiveAvailability.AVAILABLE: "confirmed",
+    EffectiveAvailability.UNAVAILABLE_PENDING_REVIEW: "awaiting review",
+    EffectiveAvailability.UNAVAILABLE_CONFLICT: "in conflict",
+    EffectiveAvailability.UNAVAILABLE_UNRESOLVED: "unresolved",
+    EffectiveAvailability.UNAVAILABLE_REJECTED: "rejected by a reviewer",
+    EffectiveAvailability.UNAVAILABLE_STALE_REVIEW: "based on an outdated review",
+}
+
+_TEST_STAGE_TITLES = {
+    "discovery": "Test discovery",
+    "relationships": "Test relationship analysis",
+    "impact_mapping": "Test impact mapping",
+    "recommendations": "Test recommendation ranking",
+}
+
+
+def _words(value: str) -> str:
+    return value.replace("_", " ")
+
+
+def _mapping_description(item) -> str:
+    label = _RELATIONSHIP_LABELS.get(item.relationship_type, _words(item.relationship_type.value))
+    availability = _AVAILABILITY_LABELS.get(
+        item.effective_availability, _words(item.effective_availability.value)
+    )
+    return f"The {label} mapping is {availability}"
+
+
+def _recommended_test(rec) -> str:
+    name = rec.test_qualname or rec.test_name or rec.test_file_path
+    return f"Recommended {rec.priority.value} test {name}"
+
+
+def _impact_gap_condition(coverage) -> tuple[str, str, str, list[str]]:
+    """Describe incomplete impact coverage from the gaps Module 7 recorded."""
+    kinds = {gap.kind: gap for gap in coverage.gaps}
+    imports = kinds.get(ImpactCoverageGapKind.UNRESOLVED_INTERNAL_IMPORTS)
+    file_kinds = [
+        kind
+        for kind in (
+            ImpactCoverageGapKind.MISSING_FILES,
+            ImpactCoverageGapKind.TRUNCATED_FILES,
+            ImpactCoverageGapKind.UNSUPPORTED_FILES,
+            ImpactCoverageGapKind.BINARY_FILES,
+            ImpactCoverageGapKind.FILES_NOT_PARSED,
+        )
+        if kind in kinds
+    ]
+    missing_or_truncated = [*coverage.missing_files, *coverage.truncated_files]
+    parts: list[str] = []
+    evidence: list[str] = []
+    if imports is not None:
+        modules = ", ".join(imports.items)
+        noun = "module" if len(imports.items) == 1 else "modules"
+        parts.append(f"internal {noun} {modules} could not be resolved")
+        evidence.extend(imports.items)
+    if file_kinds or missing_or_truncated:
+        files = sorted(
+            {*missing_or_truncated, *(item for kind in file_kinds for item in kinds[kind].items)}
+        )
+        noun = "file was" if len(files) == 1 else "files were"
+        parts.append(f"{len(files)} {noun} not fully analysed")
+        evidence.extend(files)
+    for kind, text in (
+        (ImpactCoverageGapKind.UNAVAILABLE_COMPARISONS, "some files could not be compared"),
+        (ImpactCoverageGapKind.TRAVERSAL_INCOMPLETE, "dependency traversal stopped early"),
+        (ImpactCoverageGapKind.EXTRACTION_PARTIAL, "dependency extraction was partial"),
+    ):
+        if kind in kinds:
+            parts.append(text)
+            evidence.extend(kinds[kind].items)
+    if not parts:
+        return (
+            "Impact coverage is incomplete",
+            "The impact analysis reported incomplete coverage without naming a cause",
+            "Review the impact limitations manually",
+            evidence,
+        )
+    description = "Impact coverage is incomplete: " + "; ".join(parts)
+    if imports is not None and not (file_kinds or missing_or_truncated):
+        importers = ", ".join(imports.source_paths) or "a changed file"
+        reason = (
+            f"{importers} imports {', '.join(imports.items)}, which could not be found in "
+            "the analysed repository revision, so code that depends on it cannot be traced"
+        )
+        action = "Add the missing module to the change or confirm where it comes from"
+    elif imports is None and (file_kinds or missing_or_truncated):
+        reason = "Some files were not available to the dependency analysis"
+        action = "Review missing or truncated files manually"
+    else:
+        reason = "Dependencies in the listed modules and files were not analysed"
+        action = "Review the impact coverage gaps manually"
+    return description, reason, action, evidence
 
 
 # ---------------------------------------------------------------------------
@@ -518,10 +626,7 @@ def _evaluate_mapping(
                 dim,
                 "association_not_effective",
                 item.mapping_id,
-                description=(
-                    f"{item.relationship_type.value} mapping is "
-                    f"{item.effective_availability.value}"
-                ),
+                description=_mapping_description(item),
                 reason="Repository/project association is not confirmed",
                 action="Complete the mapping review for this association",
                 human_review=True,
@@ -532,7 +637,7 @@ def _evaluate_mapping(
                 dim,
                 "association_not_effective",
                 item.mapping_id,
-                f"{item.relationship_type.value} mapping is {item.effective_availability.value}",
+                _mapping_description(item),
                 evidence=[item.mapping_id],
             )
 
@@ -573,14 +678,17 @@ def _unavailable_task_mapping(
         EffectiveAvailability.UNAVAILABLE_PENDING_REVIEW: Kind.AMBIGUOUS,
         EffectiveAvailability.UNAVAILABLE_STALE_REVIEW: Kind.CONFLICTING,
     }.get(availability, Kind.MISSING)
-    state = detail or (availability.value if availability else "absent")
+    state = _words(
+        detail
+        or (_AVAILABILITY_LABELS.get(availability, availability.value) if availability else "absent")
+    )
     if policy.require_task_mapping:
         out.lack(
             dim,
             kind,
             "task_mapping_unavailable",
             subject,
-            description=f"No usable PR→task mapping ({state})",
+            description=f"No usable pull request to task mapping ({state})",
             reason=(
                 "Ambiguous, rejected, stale, or unresolved mappings are not confirmed "
                 "associations; task scope cannot be evaluated"
@@ -593,7 +701,7 @@ def _unavailable_task_mapping(
             dim,
             "task_mapping_unavailable",
             subject,
-            description=f"No usable PR→task mapping ({state})",
+            description=f"No usable pull request to task mapping ({state})",
             reason="Policy does not require a task mapping",
             action="Complete the mapping review",
             human_review=True,
@@ -816,7 +924,10 @@ def _evaluate_scope_analysis(
             out.block(
                 dim, "scope_out_of_scope", task_id,
                 severity=BlockerSeverity.HIGH,
-                description=f"Changes are classified out of scope for task {task_id}",
+                description=(
+                    "Changes are classified out of scope for task "
+                    f"{(analysis.task_understanding and analysis.task_understanding.title) or task_id}"
+                ),
                 reason=(
                     "Existing scope analysis (complete diff, non-low certainty) classifies "
                     "the change as unrelated to the mapped task"
@@ -946,8 +1057,10 @@ def _evaluate_impact(
         out.dims[dim].partial = True
         out.condition(
             dim, "impact_partial", rid,
-            description="Impact analysis is partial — not a complete impact analysis",
-            reason="Some dependencies or files were not analysed",
+            description="Impact analysis is partial",
+            reason=(
+                "Some dependencies were not analysed, so the impact shown may be incomplete"
+            ),
             action="Review the impact limitations before proceeding",
             human_review=True,
             result_id=rid,
@@ -974,14 +1087,15 @@ def _evaluate_impact(
     coverage = impact.coverage
     if coverage.incomplete_coverage or coverage.missing_files or coverage.truncated_files:
         out.dims[dim].partial = True
+        description, reason, action, gap_evidence = _impact_gap_condition(coverage)
         out.condition(
             dim, "impact_inventory_incomplete", rid,
-            description="Impact inventory is incomplete (missing/truncated files)",
-            reason="Some files were not available to the dependency analysis",
-            action="Review missing or truncated files manually",
+            description=description,
+            reason=reason,
+            action=action,
             human_review=True,
             result_id=rid,
-            evidence=[*coverage.missing_files, *coverage.truncated_files],
+            evidence=gap_evidence,
         )
     if impact.change_summary.unavailable_files:
         out.dims[dim].partial = True
@@ -1217,30 +1331,31 @@ def _evaluate_tests(
         )
 
     def stage(label: str, value, failed: set, partial: set, empty: set, empty_kind: str) -> None:
+        title = _TEST_STAGE_TITLES.get(label, f"Test {_words(label)}")
         if value is None:
             out.lack(
                 dim, Kind.MISSING, f"{label}_missing", rid,
-                description=f"Test {label} result is missing",
+                description=f"{title} result is missing",
                 reason="Required Module 9 stage output was not produced",
-                action=f"Run test {label}",
+                action=f"Run {title.lower()}",
                 result_id=rid,
             )
             return
         if value.status in failed:
             out.lack(
                 dim, Kind.UPSTREAM_FAILED, f"{label}_failed", rid,
-                description=f"Test {label} status {value.status.value}",
+                description=f"{title} status is {_words(value.status.value)}",
                 reason=value.explanation,
-                action=f"Re-run test {label}",
+                action=f"Re-run {title.lower()}",
                 result_id=rid,
             )
         elif value.status in partial:
             out.dims[dim].partial = True
             out.condition(
                 dim, f"{label}_partial", rid,
-                description=f"Test {label} is partial",
+                description=f"{title} is partial",
                 reason=value.explanation,
-                action=f"Review test {label} limitations",
+                action=f"Review {title.lower()} limitations",
                 human_review=True,
                 result_id=rid,
             )
@@ -1248,7 +1363,7 @@ def _evaluate_tests(
             if empty_kind == "condition":
                 out.condition(
                     dim, f"{label}_empty", rid,
-                    description=f"Test {label} is empty",
+                    description=f"{title} produced no results",
                     reason=(
                         "An empty result does not mean no tests are required"
                     ),
@@ -1257,7 +1372,7 @@ def _evaluate_tests(
                     result_id=rid,
                 )
             else:
-                out.warn(dim, f"{label}_empty", rid, f"Test {label} is empty", result_id=rid)
+                out.warn(dim, f"{label}_empty", rid, f"{title} produced no results", result_id=rid)
 
     stage(
         "discovery",
@@ -1309,7 +1424,7 @@ def _evaluate_tests(
         if reliability.status == RecommendationReliabilityStatus.INSUFFICIENT_EVIDENCE:
             out.lack(
                 dim, Kind.INCOMPLETE, "reliability_insufficient", reliability.result_id,
-                description="Test recommendation reliability is insufficient_evidence",
+                description="Test recommendation reliability has insufficient evidence",
                 reason=reliability.explanation,
                 action="Resolve discovery / relationship gaps",
                 result_id=reliability.result_id,
@@ -1608,7 +1723,8 @@ def _evaluate_traceability(
     for rec_id in sorted(recs):
         rec = recs[rec_id]
         relevant = rec.priority in relevant_priorities
-        tag = f"{rec.priority.value} {rec.test_case_id or rec.test_file_path}"
+        subject = _recommended_test(rec)
+        lower_subject = subject[0].lower() + subject[1:]
         trace = traces.get(rec_id)
         if trace is None:
             out.lack(
@@ -1635,7 +1751,7 @@ def _evaluate_traceability(
                     out.block(
                         dim, "recommended_test_failed", rec_id,
                         severity=BlockerSeverity.HIGH,
-                        description=f"Recommended test ({tag}) executed and failed",
+                        description=f"{subject} ran and failed",
                         reason="Explicitly linked execution evidence reports a failure",
                         action="Fix the failing recommended test",
                         result_id=rid,
@@ -1644,7 +1760,7 @@ def _evaluate_traceability(
                 else:
                     out.condition(
                         dim, "recommended_test_failed", rec_id,
-                        description=f"Lower-priority recommended test ({tag}) failed",
+                        description=f"Lower-priority {lower_subject} failed",
                         reason="Linked execution evidence reports a failure",
                         action="Review the failing test",
                         human_review=True,
@@ -1656,7 +1772,10 @@ def _evaluate_traceability(
             else:
                 out.condition(
                     dim, "recommended_test_not_passed", rec_id,
-                    description=f"Recommended test ({tag}) result is {sorted(r.value for r in results)}",
+                    description=(
+                        f"{subject} result is "
+                        f"{', '.join(_words(r.value) for r in sorted(results, key=lambda r: r.value))}"
+                    ),
                     reason="Executed is not the same as passed",
                     action="Re-run the recommended test to completion",
                     result_id=rid,
@@ -1675,14 +1794,14 @@ def _evaluate_traceability(
             if relevant:
                 out.condition(
                     dim, f"recommendation_{status.value}", rec_id,
-                    description=f"Recommended test ({tag}) {text}",
+                    description=f"{subject} {text}",
                     reason="A recommendation is not considered executed without explicit evidence",
                     action="Run the recommended test and supply execution evidence",
                     result_id=rid,
                     evidence=evidence,
                 )
             else:
-                out.warn(dim, f"recommendation_{status.value}", rec_id, f"Recommended test ({tag}) {text}", result_id=rid, evidence=evidence)
+                out.warn(dim, f"recommendation_{status.value}", rec_id, f"{subject} {text}", result_id=rid, evidence=evidence)
             continue
         kind = {
             RecommendationTraceabilityStatus.LINKED_EXECUTION_UNKNOWN: Kind.EXECUTION_UNKNOWN,
@@ -1692,14 +1811,14 @@ def _evaluate_traceability(
         if relevant:
             out.lack(
                 dim, kind, f"recommendation_{status.value}", rec_id,
-                description=f"Recommended test ({tag}) traceability is {status.value}",
+                description=f"{subject} traceability is {_words(status.value)}",
                 reason=trace.explanation,
                 action="Resolve the recommendation's execution evidence",
                 result_id=rid,
                 evidence=evidence,
             )
         else:
-            out.warn(dim, f"recommendation_{status.value}", rec_id, f"Recommended test ({tag}) traceability is {status.value}", result_id=rid, evidence=evidence)
+            out.warn(dim, f"recommendation_{status.value}", rec_id, f"{subject} traceability is {_words(status.value)}", result_id=rid, evidence=evidence)
     out.find(dim, f"Recommendation traceability: {dict(sorted(counts.items()))}")
 
 

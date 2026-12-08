@@ -67,6 +67,54 @@ describe("ChangeIntelligencePage", () => {
     expect(screen.getByTestId("pr-row-90")).toHaveTextContent("not ready");
   });
 
+  it("shows the branch and short head commit in each row, or Not supplied when missing", async () => {
+    const [pr88, pr89, ...rest] = dashboard.pull_requests;
+    vi.mocked(getChangeIntelligenceDashboard).mockResolvedValue({
+      ...dashboard,
+      pull_requests: [pr88, { ...pr89, source_branch: null, head_revision: null }, ...rest],
+    });
+    renderPage();
+    const row = await screen.findByTestId("pr-row-88");
+    const [branch] = Array.from(row.querySelectorAll("[data-testid='pr-row-branch']"));
+    expect(branch).toHaveTextContent("feature/checkout-inventory");
+    expect(branch).toHaveTextContent("222222222222");
+    expect(branch).not.toHaveTextContent("2222222222222222222222222222222222222222");
+    const branchCode = branch.querySelector("code");
+    expect(branchCode).toHaveAttribute("title", "feature/checkout-inventory");
+    const missing = screen.getByTestId("pr-row-89").querySelector("[data-testid='pr-row-branch']");
+    expect(missing).toHaveTextContent("Not supplied");
+    expect(missing).toHaveTextContent("Head commit not supplied");
+    expect(screen.getByRole("columnheader", { name: "Branch" })).toBeInTheDocument();
+  });
+
+  it("keeps second-precision in the Last analyzed header", async () => {
+    vi.mocked(getChangeIntelligenceDashboard).mockResolvedValue({
+      ...dashboard,
+      last_run_at: "2026-03-02T10:00:17Z",
+      generated_at: "2026-03-02T10:00:05Z",
+    });
+    renderPage();
+    await screen.findByTestId("pr-row-88");
+    const stamp = screen.getByTestId("analysis-timestamp");
+    expect(stamp).toHaveTextContent(/^Last analyzed /);
+    expect(stamp.textContent).toMatch(/:\d{2}\b.*:\d{2}\b/);
+  });
+
+  it("uses singular and plural file counts in the rows", async () => {
+    renderPage();
+    expect(await screen.findByTestId("pr-row-90")).toHaveTextContent("1 file +");
+    expect(screen.getByTestId("pr-row-88")).toHaveTextContent("3 files +");
+    expect(screen.getByTestId("pr-row-90")).not.toHaveTextContent("1 files");
+  });
+
+  it("labels the header timestamp as the last analysis run", async () => {
+    renderPage();
+    await screen.findByTestId("pr-row-88");
+    const stamp = screen.getByTestId("analysis-timestamp");
+    expect(stamp).toHaveTextContent(/^Last analyzed /);
+    expect(stamp).not.toHaveTextContent("Not supplied");
+  });
+
   it("filters by organisation, project, and employee, then restores the broader set", async () => {
     const user = userEvent.setup();
     renderPage();

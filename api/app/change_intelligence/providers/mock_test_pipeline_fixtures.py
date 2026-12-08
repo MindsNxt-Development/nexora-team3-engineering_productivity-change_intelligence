@@ -40,12 +40,13 @@ def login(user):
 
 
 def logout(user):
+    del user
     return None
 
 
 class AuthService:
     def authenticate(self, user):
-        return login(user)
+        return login(user) is True
 '''
 
 _BILLING = '''\

@@ -304,6 +304,29 @@ class ImpactFinding(CanonicalContext):
     limitations: list[str] = Field(default_factory=list)
 
 
+class ImpactCoverageGapKind(StrEnum):
+    """Why impact coverage is incomplete. Each kind is set only from observed evidence."""
+
+    MISSING_FILES = "missing_files"
+    TRUNCATED_FILES = "truncated_files"
+    UNSUPPORTED_FILES = "unsupported_files"
+    BINARY_FILES = "binary_files"
+    FILES_NOT_PARSED = "files_not_parsed"
+    UNAVAILABLE_COMPARISONS = "unavailable_comparisons"
+    UNRESOLVED_INTERNAL_IMPORTS = "unresolved_internal_imports"
+    TRAVERSAL_INCOMPLETE = "traversal_incomplete"
+    EXTRACTION_PARTIAL = "extraction_partial"
+
+
+class ImpactCoverageGap(CanonicalContext):
+    kind: ImpactCoverageGapKind
+    items: list[str] = Field(default_factory=list)
+    source_paths: list[str] = Field(
+        default_factory=list,
+        description="Files where the gap was observed, e.g. the importer of an unresolved module",
+    )
+
+
 class ImpactCoverage(CanonicalContext):
     languages_supported: list[str] = Field(default_factory=list)
     languages_analyzed: list[str] = Field(default_factory=list)
@@ -315,6 +338,7 @@ class ImpactCoverage(CanonicalContext):
     binary_paths: list[str] = Field(default_factory=list)
     incomplete_coverage: bool = False
     limitations: list[str] = Field(default_factory=list)
+    gaps: list[ImpactCoverageGap] = Field(default_factory=list)
 
 
 class RepositoryImpactAnalysisResult(CanonicalContext):

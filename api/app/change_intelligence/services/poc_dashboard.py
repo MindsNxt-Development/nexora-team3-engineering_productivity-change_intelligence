@@ -6,6 +6,7 @@ output. It does not score risk, decide readiness, or invent task links.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime
 
 from app.change_intelligence.providers.e2e_checkout_fixture import (
@@ -13,11 +14,15 @@ from app.change_intelligence.providers.e2e_checkout_fixture import (
     build_checkout_source_records,
     pull_request_id_for,
 )
+from app.change_intelligence.schemas.impact import ImpactAnalysisStatus, ImpactCoverageGapKind
 from app.change_intelligence.schemas.poc_dashboard import (
+    PocChangedSymbol,
     PocCheckView,
     PocDashboardResponse,
     PocDependencyEdge,
     PocFileChange,
+    PocFileScope,
+    PocImpactGap,
     PocImpactView,
     PocModelExplanations,
     PocModelItem,
@@ -27,6 +32,7 @@ from app.change_intelligence.schemas.poc_dashboard import (
     PocReadinessView,
     PocReportFact,
     PocReportSection,
+    PocRequirementMatch,
     PocRiskDimension,
     PocRiskView,
     PocScopeView,
@@ -36,6 +42,7 @@ from app.change_intelligence.schemas.poc_dashboard import (
     PocUnresolvedDependency,
     PocValidationView,
 )
+from app.change_intelligence.schemas.repository_impact import TraversalCompleteness
 from app.change_intelligence.services.acceptance_pipeline import (
     AcceptancePipelineRequest,
     AcceptancePipelineResult,
@@ -70,10 +77,15 @@ async def get_poc_dashboard(*, refresh: bool = False) -> PocDashboardResponse:
 
 async def build_poc_dashboard(
     records: CheckoutSourceRecords | None = None,
+    *,
+    store: object | None = None,
+    clock: Callable[[], datetime] | None = None,
 ) -> PocDashboardResponse:
     """Run Modules 1–12 for every pull request in the current source records."""
     source = records if records is not None else build_checkout_source_records()
-    pipeline = create_acceptance_pipeline(llm=build_llm_service(), records=source)
+    pipeline = create_acceptance_pipeline(
+        llm=build_llm_service(), records=source, store=store, clock=clock
+    )
     repository_id = source.repository.repository_id
     rows: list[PocPullRequest] = []
     for number in sorted(source.pull_requests):
@@ -87,9 +99,11 @@ async def build_poc_dashboard(
             )
         )
         rows.append(_present(result))
-    generated = [row.analyzed_at for row in rows if row.analyzed_at is not None]
+    generated = [row.report_generated_at for row in rows if row.report_generated_at is not None]
+    runs = [row.last_run_at for row in rows if row.last_run_at is not None]
     return PocDashboardResponse(
-        generated_at=max(generated) if generated else datetime.now(UTC),
+        last_run_at=max(runs) if runs else datetime.now(UTC),
+        generated_at=max(generated) if generated else None,
         data_source="Shopcore mock source records (Team 1, Team 2, GitHub, CI, history) via AcceptancePipelineService",
         hierarchy_notes=list(_HIERARCHY_NOTES),
         pull_requests=rows,
@@ -155,7 +169,8 @@ def _present(result: AcceptancePipelineResult) -> PocPullRequest:
         readiness_status=readiness.status,
         risk_level=risk.level,
         risk_score=risk.score,
-        analyzed_at=result.snapshot.generated_at if result.snapshot is not None else None,
+        last_run_at=result.run_completed_at,
+        report_generated_at=result.snapshot.generated_at if result.snapshot is not None else None,
         files=files,
         task=task,
         scope=scope,
@@ -275,9 +290,15 @@ def _scope(result: AcceptancePipelineResult, analysis) -> PocScopeView:
     if analysis is None:
         return PocScopeView(other_tasks=related, declared_task_dependencies=declared)
     overall = analysis.overall
+    functional = {
+        item.requirement_id: item.statement
+        for item in [*overall.requirements_covered, *overall.requirements_not_demonstrably_covered]
+    }
     return PocScopeView(
         within_scope=overall.overall_scope_classification.value,
         summary=overall.summary,
+        task_requirements=list(functional.values()),
+        files=[_file_scope(item, functional, result) for item in analysis.file_analyses],
         out_of_scope_paths=list(overall.out_of_scope_paths),
         in_scope_paths=list(overall.in_scope_paths),
         partially_related_paths=list(overall.partially_related_paths),
@@ -292,18 +313,141 @@ def _scope(result: AcceptancePipelineResult, analysis) -> PocScopeView:
     )
 
 
+def _value(item) -> str:
+    return str(getattr(item, "value", item))
+
+
+def _changed_symbols(result: AcceptancePipelineResult, path: str) -> list[PocChangedSymbol]:
+    impact = result.impact
+    if impact is None:
+        return []
+    return [
+        PocChangedSymbol(
+            name=item.qualname or item.name,
+            kind=item.kind,
+            change=item.change_kind.value,
+        )
+        for item in impact.change_summary.symbol_changes
+        if item.file_path == path
+    ]
+
+
+def _file_scope(item, functional: dict[str, str], result: AcceptancePipelineResult) -> PocFileScope:
+    """Copy Module 5's file classification and the evidence behind it. No new judgement."""
+    terms = {
+        evidence.reference: [term.strip() for term in (evidence.detail or "").split(",") if term.strip()]
+        for evidence in item.evidence
+        if _value(evidence.kind) == "requirement_match"
+    }
+    related = [rid for rid in item.related_requirement_ids if rid in functional]
+    return PocFileScope(
+        path=item.path,
+        classification=item.classification.value,
+        certainty=item.certainty.value,
+        explanation=item.explanation,
+        matched_requirements=[
+            PocRequirementMatch(statement=functional[rid], shared_terms=terms.get(rid, []))
+            for rid in related
+        ],
+        unmatched_requirements=[
+            statement for rid, statement in functional.items() if rid not in related
+        ],
+        changed_symbols=_changed_symbols(result, item.path),
+        commit_messages=list(
+            dict.fromkeys(
+                evidence.detail
+                for evidence in item.evidence
+                if _value(evidence.kind) == "commit_message" and evidence.detail
+            )
+        ),
+        uncertainty_reasons=list(item.uncertainty_reasons),
+    )
+
+
 def _change_summary(analysis) -> str | None:
     if analysis is None:
         return None
     return analysis.change_summary.summary
 
 
+_GAP_LABELS = {
+    ImpactCoverageGapKind.MISSING_FILES: "Missing files",
+    ImpactCoverageGapKind.TRUNCATED_FILES: "Truncated files",
+    ImpactCoverageGapKind.UNSUPPORTED_FILES: "Unsupported files",
+    ImpactCoverageGapKind.BINARY_FILES: "Binary files",
+    ImpactCoverageGapKind.FILES_NOT_PARSED: "Files not parsed",
+    ImpactCoverageGapKind.UNAVAILABLE_COMPARISONS: "Files that could not be compared",
+    ImpactCoverageGapKind.UNRESOLVED_INTERNAL_IMPORTS: "Unresolved internal import",
+    ImpactCoverageGapKind.TRAVERSAL_INCOMPLETE: "Dependency traversal stopped early",
+    ImpactCoverageGapKind.EXTRACTION_PARTIAL: "Dependency extraction was partial",
+}
+
+
+def _gap_explanation(gap) -> str:
+    items = ", ".join(gap.items)
+    if gap.kind == ImpactCoverageGapKind.UNRESOLVED_INTERNAL_IMPORTS:
+        importers = ", ".join(gap.source_paths) or "A changed file"
+        noun = "it" if len(gap.items) == 1 else "them"
+        return (
+            f"{importers} imports {items}, which could not be found in the analysed repository "
+            f"revision. Code that depends on {noun} cannot be traced, so the impact shown may be "
+            "incomplete."
+        )
+    if gap.kind == ImpactCoverageGapKind.TRAVERSAL_INCOMPLETE:
+        return "Dependency traversal stopped at a configured limit, so indirect impact may be missing."
+    if gap.kind == ImpactCoverageGapKind.EXTRACTION_PARTIAL:
+        return "Some dependencies could not be extracted, so the impact shown may be incomplete."
+    return f"{items} could not be analysed, so their dependencies are not included."
+
+
+def _impact_status(impact) -> tuple[str, str]:
+    """Explicit coverage status from Module 7 status, coverage, and traversal."""
+    if impact.status in {ImpactAnalysisStatus.FAILED, ImpactAnalysisStatus.NOT_IMPLEMENTED}:
+        return (
+            "insufficient_evidence",
+            "Impact analysis did not run to completion, so there is not enough evidence to "
+            "describe the impact of this change.",
+        )
+    if impact.traversal.completeness == TraversalCompleteness.NOT_RUN:
+        return (
+            "insufficient_evidence",
+            "Dependency traversal was not run, so the impact of this change was not assessed.",
+        )
+    if (
+        impact.status == ImpactAnalysisStatus.PARTIAL
+        or impact.coverage.incomplete_coverage
+        or impact.traversal.truncated
+        or impact.traversal.completeness != TraversalCompleteness.COMPLETE
+    ):
+        return (
+            "partial",
+            "Some dependencies could not be analysed, so the impact shown may be incomplete.",
+        )
+    return (
+        "complete",
+        "Every changed file was analysed and dependency traversal finished without coverage gaps.",
+    )
+
+
 def _impact(result: AcceptancePipelineResult) -> PocImpactView:
     impact = result.impact
     if impact is None:
         return PocImpactView(explanation="Impact analysis was not produced for this pull request.")
+    status, status_explanation = _impact_status(impact)
     return PocImpactView(
         available=True,
+        status=status,
+        status_explanation=status_explanation,
+        coverage_gaps=[
+            PocImpactGap(
+                kind=gap.kind.value,
+                label=_GAP_LABELS.get(gap.kind, gap.kind.value.replace("_", " ")),
+                items=list(gap.items),
+                source_paths=list(gap.source_paths),
+                explanation=_gap_explanation(gap),
+            )
+            for gap in impact.coverage.gaps
+        ],
         explanation=impact.explanation,
         edges=[
             PocDependencyEdge(

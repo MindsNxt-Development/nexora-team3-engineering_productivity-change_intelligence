@@ -33,7 +33,8 @@ export function pullRequest(
     lines_deleted: 0,
     risk_level: null,
     risk_score: null,
-    analyzed_at: "2026-03-02T10:00:00Z",
+    last_run_at: "2026-03-02T10:00:00Z",
+    report_generated_at: "2026-03-02T09:30:00Z",
     files: [],
     task: {
       task_id: null,
@@ -57,10 +58,15 @@ export function pullRequest(
       missing_evidence: ["Task mapping was not supplied."],
       other_tasks: [],
       declared_task_dependencies: [],
+      task_requirements: [],
+      files: [],
     },
     change_summary: null,
     impact: {
       available: false,
+      status: "unavailable",
+      status_explanation: null,
+      coverage_gaps: [],
       explanation: "Impact analysis is unavailable.",
       edges: [],
       unresolved: [],
@@ -179,9 +185,45 @@ const pr88 = pullRequest({
     missing_evidence: [],
     other_tasks: [],
     declared_task_dependencies: [],
+    task_requirements: ["Implement inventory reservation during checkout"],
+    files: [
+      {
+        path: "shopcore/checkout.py",
+        classification: "in_scope",
+        certainty: "high",
+        explanation: "Diff and path evidence overlap multiple tokens from explicit task requirements.",
+        matched_requirements: [
+          { statement: "Implement inventory reservation during checkout", shared_terms: ["checkout", "inventory"] },
+        ],
+        unmatched_requirements: [],
+        changed_symbols: [{ name: "checkout", kind: "function", change: "modified" }],
+        commit_messages: ["Reserve stock per order line during checkout"],
+        uncertainty_reasons: [],
+      },
+      {
+        path: "shopcore/orders.py",
+        classification: "in_scope",
+        certainty: "high",
+        explanation: "Diff and path evidence overlap multiple tokens from explicit task requirements.",
+        matched_requirements: [],
+        unmatched_requirements: [],
+        changed_symbols: [
+          { name: "Order", kind: "class", change: "added" },
+          { name: "Order.__init__", kind: "method", change: "added" },
+          { name: "OrderLine", kind: "class", change: "added" },
+          { name: "OrderLine.__init__", kind: "method", change: "added" },
+        ],
+        commit_messages: [],
+        uncertainty_reasons: [],
+      },
+    ],
   },
   impact: {
     available: true,
+    status: "complete",
+    status_explanation:
+      "Every changed file was analysed and dependency traversal finished without coverage gaps.",
+    coverage_gaps: [],
     explanation: "Compared base 111111111111… to head 222222222222…: 1 added, 1 modified file(s).",
     edges: [
       {
@@ -280,7 +322,7 @@ const pr88 = pullRequest({
       name: "tests/test_checkout.py",
       priority: "High",
       reason:
-        "Recommend tests/test_checkout.py because it has direct imports_symbol evidence for checkout, shopcore.checkout. Score 65 is the maximum approved evidence category. imports_symbol / direct: 65 points; 1 distinct evidence site(s) do not add further points imports_module / direct: 60 points; 1 distinct evidence site(s) do not add further points Duplicate evidence and additional dependency paths are not summed. P1 High: direct module or symbol relationship Confidence is the minimum confidence of the governing evidence.",
+        "Recommend tests/test_checkout.py because it has direct imports_symbol evidence for checkout; direct imports_module evidence for shopcore.checkout. Score 65 is the maximum approved evidence category. imports_symbol / direct: 65 points; 1 distinct evidence site(s) do not add further points imports_module / direct: 60 points; 1 distinct evidence site(s) do not add further points Duplicate evidence and additional dependency paths are not summed. P1 High: direct module or symbol relationship Confidence is the minimum confidence of the governing evidence.",
       related_files: ["shopcore/checkout.py"],
       executed: null,
       execution_label: "No execution evidence",
@@ -319,9 +361,9 @@ const pr88 = pullRequest({
       "Readiness for github:repository:shopcore-checkout#88 @222222222222: conditionally_ready: blockers=0.",
     blockers: [],
     conditions: [
-      { title: "Test recommendations is partial", detail: "Recommended tests were not executed." },
+      { title: "Test recommendation ranking is partial", detail: "Recommended tests were not executed." },
       {
-        title: "Recommended test (P0 testcase:198293e4e1fb0397) has no execution evidence",
+        title: "Recommended P0 test test_checkout_reserves_inventory has no execution evidence",
         detail: "A recommendation is not considered executed without explicit evidence",
       },
     ],
@@ -427,6 +469,31 @@ const pr90 = pullRequest({
   employee_id: "emp-mina",
   employee_name: "Mina Assignee",
   risk_level: "medium",
+  source_branch: "feature/checkout-reservation-events",
+  head_revision: "7777777777777777777777777777777777777777",
+  files_changed: 1,
+  files: [
+    { path: "shopcore/inventory.py", change_type: "modified", additions: 5, deletions: 1, summary: null },
+  ],
+  impact: {
+    available: true,
+    status: "partial",
+    status_explanation: "Some dependencies could not be analysed, so the impact shown may be incomplete.",
+    coverage_gaps: [
+      {
+        kind: "unresolved_internal_imports",
+        label: "Unresolved internal import",
+        items: ["shopcore.reservation_events"],
+        source_paths: ["shopcore/inventory.py"],
+        explanation:
+          "shopcore/inventory.py imports shopcore.reservation_events, which could not be found in the analysed repository revision. Code that depends on it cannot be traced, so the impact shown may be incomplete.",
+      },
+    ],
+    explanation: "Compared base to head.",
+    edges: [],
+    unresolved: [],
+    limitations: ["Unresolved internal imports: shopcore.reservation_events"],
+  },
   validation: {
     available: true,
     explanation: "checkout-tests failed.",
@@ -481,6 +548,44 @@ const pr91 = pullRequest({
     missing_evidence: [],
     other_tasks: [],
     declared_task_dependencies: [],
+    task_requirements: [
+      "Implement inventory reservation during checkout for marketplace sellers",
+      "Checkout reserves seller inventory quantities.",
+    ],
+    files: [
+      {
+        path: "shopcore/customers/profile.py",
+        classification: "out_of_scope",
+        certainty: "medium",
+        explanation: "No explicit requirement tokens overlap this file.",
+        matched_requirements: [],
+        unmatched_requirements: [
+          "Implement inventory reservation during checkout for marketplace sellers",
+          "Checkout reserves seller inventory quantities.",
+        ],
+        changed_symbols: [
+          { name: "InvalidPhoneNumber", kind: "class", change: "added" },
+          { name: "normalize_phone", kind: "function", change: "added" },
+          { name: "update_phone", kind: "function", change: "modified" },
+        ],
+        commit_messages: [],
+        uncertainty_reasons: [],
+      },
+      {
+        path: "shopcore/payments/gateway.py",
+        classification: "out_of_scope",
+        certainty: "medium",
+        explanation: "No explicit requirement tokens overlap this file.",
+        matched_requirements: [],
+        unmatched_requirements: [
+          "Implement inventory reservation during checkout for marketplace sellers",
+          "Checkout reserves seller inventory quantities.",
+        ],
+        changed_symbols: [{ name: "charge_card", kind: "function", change: "modified" }],
+        commit_messages: ["Retry gateway timeouts; normalize phone numbers"],
+        uncertainty_reasons: [],
+      },
+    ],
   },
   readiness: {
     available: true,
@@ -495,7 +600,8 @@ const pr91 = pullRequest({
 });
 
 export const dashboard: PocDashboardResponse = {
-  generated_at: "2026-03-02T10:00:00Z",
+  last_run_at: "2026-03-02T10:00:00Z",
+  generated_at: "2026-03-02T09:30:00Z",
   data_source: "Shopcore mock source records (Team 1, Team 2, GitHub, CI, history) via AcceptancePipelineService",
   hierarchy_notes: ["The team shown is the Team 1 team of the task assignee."],
   pull_requests: [pr88, pr89, pr90, pr91],

@@ -6,7 +6,8 @@ It does not reimplement analysis, add an HTTP route, or execute repository code.
 
 from __future__ import annotations
 
-from datetime import datetime
+from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Literal
 
 from pydantic import Field
@@ -131,6 +132,10 @@ class AcceptancePipelineResult(CanonicalContext):
     readiness: ReadinessDecisionResult | None = None
     snapshot: AnalysisReportSnapshot | None = None
     report_error: str | None = None
+    # When this run executed. The snapshot keeps its first generated_at when the
+    # recorded content is unchanged, so it is not the time of the latest run.
+    run_started_at: datetime | None = None
+    run_completed_at: datetime | None = None
     # Built after the snapshot from deterministic results; never an input to them.
     model_explanations: PipelineModelExplanations | None = None
     model_explanation_error: str | None = None
@@ -150,7 +155,9 @@ class AcceptancePipelineService:
         readiness_service: ReadinessDecisionService,
         report_service: AnalysisReportService,
         model_explanations: ModelExplanationService | None = None,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
+        self._clock = clock or (lambda: datetime.now(UTC))
         self._context = context_service
         self._change_analysis = change_analysis_service
         self._impact = impact_service
@@ -162,6 +169,7 @@ class AcceptancePipelineService:
         self._explanations = model_explanations
 
     async def run(self, request: AcceptancePipelineRequest) -> AcceptancePipelineResult:
+        run_started_at = self._clock()
         executions: dict[str, StageExecutionRecord] = {}
         context = await self._stage(
             executions,
@@ -334,6 +342,8 @@ class AcceptancePipelineService:
             readiness=readiness if isinstance(readiness, ReadinessDecisionResult) else None,
             snapshot=snapshot,
             report_error=report_error,
+            run_started_at=run_started_at,
+            run_completed_at=self._clock(),
             model_explanations=explanations,
             model_explanation_error=explanation_error,
         )
@@ -379,6 +389,7 @@ def create_acceptance_pipeline(
     llm: LLMService | None = None,
     records: CheckoutSourceRecords | None = None,
     mapping_review_store: MappingReviewStoreProtocol | None = None,
+    clock: Callable[[], datetime] | None = None,
 ) -> AcceptancePipelineService:
     """Wire the existing services for the POC source records.
 
@@ -435,6 +446,7 @@ def create_acceptance_pipeline(
         readiness,
         create_analysis_report_service(store if store is not None else get_analysis_report_store()),
         None if llm is None else ModelExplanationService(llm),
+        clock=clock,
     )
 
 

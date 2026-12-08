@@ -3,16 +3,22 @@ import { describe, expect, it } from "vitest";
 import { dashboard } from "@/features/change-intelligence/changeIntelligence.fixtures";
 import {
   changeSummaryParts,
+  commitMessageContext,
   dependencyEdges,
   edgeLabel,
   fileChangeNotes,
+  fileCount,
+  impactStatusLabel,
   impactSummary,
   formatScore,
   riskFactors,
   riskLabel,
   summarizeRecommendation,
+  symbolChangeLabel,
+  symbolChangeSummary,
   readableFor,
 } from "@/features/change-intelligence/reportText";
+import { formatAnalysisDateTime } from "@/features/change-intelligence/mappingReviewUtils";
 
 const pr88 = dashboard.pull_requests[0];
 const readable = readableFor(pr88);
@@ -63,6 +69,64 @@ describe("readableFor", () => {
       "Recommended test (P1 tests/test_checkout.py) has no execution evidence",
     );
     expect(readable(null)).toBe("");
+  });
+
+  it("rewrites awkward plurals and internal source labels", () => {
+    expect(
+      readable(
+        "Mapped 3 test-scope relationship(s): 3 direct and 0 transitive; retained 0 unmapped observation(s)",
+      ),
+    ).toBe(
+      "Mapped 3 test-scope relationships: 3 direct and 0 transitive; retained 0 unmapped observations",
+    );
+    expect(readable("Produced 1 recommendation(s) from incomplete inputs")).toBe(
+      "Produced 1 recommendation from incomplete inputs",
+    );
+    expect(readable("No usable PR→task mapping is available.")).toBe(
+      "No usable pull request to task mapping is available.",
+    );
+    expect(readable("No explicit Team 2 pull-request association was supplied.")).toBe(
+      "No explicit task association was supplied.",
+    );
+  });
+});
+
+describe("analysis timestamps and symbol wording", () => {
+  it("includes seconds so same-minute refreshes differ", () => {
+    expect(formatAnalysisDateTime("2026-03-02T10:00:05Z")).not.toBe(
+      formatAnalysisDateTime("2026-03-02T10:00:17Z"),
+    );
+    expect(formatAnalysisDateTime("2026-03-02T10:00:17Z")).toMatch(/:\d{2}/);
+    expect(formatAnalysisDateTime(null)).toBe("—");
+  });
+
+  it("labels each symbol from its own change kind", () => {
+    expect(symbolChangeLabel("added")).toBe("Added");
+    expect(symbolChangeLabel("modified")).toBe("Modified");
+    expect(symbolChangeLabel("deleted")).toBe("Removed");
+    expect(
+      symbolChangeSummary([
+        { name: "ReservationError", change: "added" },
+        { name: "reserve", change: "added" },
+        { name: "available", change: "modified" },
+      ]),
+    ).toBe("Added ReservationError, reserve; Modified available");
+    expect(
+      symbolChangeSummary(
+        [
+          { name: "normalize_phone", kind: "function", change: "added" },
+          { name: "update_phone", kind: "function", change: "modified" },
+        ],
+        { includeKind: true },
+      ),
+    ).toBe("Added normalize_phone (function); Modified update_phone (function)");
+  });
+
+  it("frames commit messages as commit-level context", () => {
+    expect(commitMessageContext(["Retry gateway timeouts; normalize phone numbers"])).toBe(
+      "Commit context (shared by every file in the commit, not only this one): “Retry gateway timeouts; normalize phone numbers”.",
+    );
+    expect(commitMessageContext([])).toBeNull();
   });
 });
 
@@ -131,6 +195,38 @@ describe("recommendation, impact and risk summaries", () => {
     }
   });
 
+  it("describes object creation and method calls with the right verb", () => {
+    expect(
+      summarizeRecommendation(
+        "Recommend test_retry because it has direct instantiates_class evidence for GatewayTimeout. Score 90 is the maximum approved evidence category.",
+      ).explanation,
+    ).toBe("Directly creates an instance of GatewayTimeout, which is changed in this pull request.");
+    expect(
+      summarizeRecommendation(
+        "Recommend test_login because it has direct calls_method evidence for AuthService.authenticate. Score 100 is the maximum approved evidence category.",
+      ).explanation,
+    ).toBe("Directly calls method AuthService.authenticate, which is changed in this pull request.");
+  });
+
+  it("keeps each relationship's verb when a test has several relationships", () => {
+    const summary = summarizeRecommendation(
+      "Recommend test_retry because it has direct calls_function evidence for charge_card; direct instantiates_class evidence for GatewayTimeout. Score 100 is the maximum approved evidence category.",
+    );
+    expect(summary.points).toBe(100);
+    expect(summary.explanation).toBe(
+      "Directly calls charge_card; directly creates an instance of GatewayTimeout. Each of these is changed in this pull request.",
+    );
+    expect(summary.explanation).not.toMatch(/calls GatewayTimeout/);
+  });
+
+  it("merges symbol and module imports into one import sentence", () => {
+    expect(
+      summarizeRecommendation(
+        "Recommend tests/test_checkout.py because it has direct imports_symbol evidence for checkout; direct imports_module evidence for shopcore.checkout. Score 65 is the maximum approved evidence category.",
+      ).explanation,
+    ).toBe("Directly imports checkout, shopcore.checkout from code changed in this pull request.");
+  });
+
   it("labels indirect impact edges as indirect", () => {
     const indirect = {
       changed_path: "shopcore/inventory.py",
@@ -147,6 +243,16 @@ describe("recommendation, impact and risk summaries", () => {
       "2 files changed; 1 other file depends on them.",
     );
     expect(impactSummary(dashboard.pull_requests[1])).toBeNull();
+    expect(impactSummary(dashboard.pull_requests[2])).toBe(
+      "1 file changed; no other file was found to depend on it.",
+    );
+    expect(fileCount(1)).toBe("1 file");
+    expect(fileCount(0)).toBe("0 files");
+    expect(fileCount(3)).toBe("3 files");
+    expect(impactStatusLabel("complete")).toBe("Complete");
+    expect(impactStatusLabel("partial")).toBe("Partial");
+    expect(impactStatusLabel("insufficient_evidence")).toBe("Insufficient evidence");
+    expect(impactStatusLabel("unavailable")).toBe("Unavailable");
     expect(riskFactors(pr88)).toEqual([
       { name: "change complexity", score: 45 },
       { name: "CI validation", score: 0 },

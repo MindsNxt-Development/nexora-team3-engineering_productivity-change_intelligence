@@ -31,6 +31,8 @@ from app.change_intelligence.schemas.dependency_graph import (
 from app.change_intelligence.schemas.impact import (
     ImpactAnalysisStatus,
     ImpactCoverage,
+    ImpactCoverageGap,
+    ImpactCoverageGapKind,
     RepositoryImpactAnalysisResult,
 )
 from app.change_intelligence.schemas.repository_impact import (
@@ -52,15 +54,16 @@ def _analysis_id(*parts: str) -> str:
     return f"impact-analysis:{digest}"
 
 
-def _unresolved_internal_imports(graph: DependencyGraph | None) -> list[str]:
+def _unresolved_internal_imports(graph: DependencyGraph | None) -> dict[str, list[str]]:
     """Import edges with no target that are not classified stdlib/external.
 
+    Returns each unresolved module label with the files that import it.
     Unresolved call/reference edges (parameters, builtins, attribute calls) are
     reported as notes; they do not mean a repository module was not analyzed.
     """
     if graph is None:
-        return []
-    labels: list[str] = []
+        return {}
+    importers: dict[str, set[str]] = {}
     for edge in graph.edges:
         if edge.edge_type != GraphEdgeType.MODULE_IMPORT or edge.target_node_id is not None:
             continue
@@ -72,8 +75,10 @@ def _unresolved_internal_imports(graph: DependencyGraph | None) -> list[str]:
         label = edge.unresolved_label or edge.edge_id
         if label.startswith(("stdlib:", "external:")):
             continue
-        labels.append(label)
-    return labels
+        importers.setdefault(label, set()).update(
+            item.source_file_path for item in edge.evidence
+        )
+    return {label: sorted(paths) for label, paths in importers.items()}
 
 
 class RepositoryImpactService:
@@ -422,7 +427,7 @@ class RepositoryImpactService:
         *,
         unresolved_notes: list | None = None,
         traversal_incomplete: bool,
-        unresolved_internal_imports: list[str] | None = None,
+        unresolved_internal_imports: dict[str, list[str]] | None = None,
         extraction_partial: bool = False,
     ) -> ImpactCoverage:
         missing = sorted(set(base_cov.missing_files) | set(head_cov.missing_files))
@@ -437,26 +442,44 @@ class RepositoryImpactService:
             | set(base_cov.python_files_skipped)
             | set(head_cov.python_files_skipped)
         )
-        internal_imports = sorted(set(unresolved_internal_imports or []))
+        importers = unresolved_internal_imports or {}
+        internal_imports = sorted(importers)
         gaps: list[str] = []
+        structured: list[ImpactCoverageGap] = []
+
+        def gap(kind: ImpactCoverageGapKind, label: str, items: list[str], sources=()) -> None:
+            gaps.append(f"{label}: {', '.join(items)}" if items else label)
+            structured.append(
+                ImpactCoverageGap(kind=kind, items=list(items), source_paths=sorted(set(sources)))
+            )
+
         if missing:
-            gaps.append(f"missing files: {', '.join(missing)}")
+            gap(ImpactCoverageGapKind.MISSING_FILES, "missing files", missing)
         if truncated:
-            gaps.append(f"truncated files: {', '.join(truncated)}")
+            gap(ImpactCoverageGapKind.TRUNCATED_FILES, "truncated files", truncated)
         if unsupported:
-            gaps.append(f"unsupported files: {', '.join(unsupported)}")
+            gap(ImpactCoverageGapKind.UNSUPPORTED_FILES, "unsupported files", unsupported)
         if binary:
-            gaps.append(f"binary files: {', '.join(binary)}")
+            gap(ImpactCoverageGapKind.BINARY_FILES, "binary files", binary)
         if not_analyzed:
-            gaps.append(f"files not parsed: {', '.join(not_analyzed)}")
+            gap(ImpactCoverageGapKind.FILES_NOT_PARSED, "files not parsed", not_analyzed)
         if unavailable_files:
-            gaps.append(f"unavailable comparisons: {', '.join(unavailable_files)}")
+            gap(
+                ImpactCoverageGapKind.UNAVAILABLE_COMPARISONS,
+                "unavailable comparisons",
+                list(unavailable_files),
+            )
         if internal_imports:
-            gaps.append(f"unresolved internal imports: {', '.join(internal_imports)}")
+            gap(
+                ImpactCoverageGapKind.UNRESOLVED_INTERNAL_IMPORTS,
+                "unresolved internal imports",
+                internal_imports,
+                [path for label in internal_imports for path in importers[label]],
+            )
         if traversal_incomplete:
-            gaps.append("impact traversal incomplete or truncated")
+            gap(ImpactCoverageGapKind.TRAVERSAL_INCOMPLETE, "impact traversal incomplete or truncated", [])
         if extraction_partial:
-            gaps.append("dependency extraction partial")
+            gap(ImpactCoverageGapKind.EXTRACTION_PARTIAL, "dependency extraction partial", [])
         limitations = list(
             dict.fromkeys(
                 [
@@ -505,6 +528,7 @@ class RepositoryImpactService:
                 if unavailable_files
                 else []
             ),
+            gaps=structured,
         )
 
     def _failed(

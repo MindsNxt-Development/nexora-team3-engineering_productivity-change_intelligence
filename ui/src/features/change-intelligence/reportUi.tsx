@@ -6,7 +6,7 @@ export function StatusBadge({ kind, value }: { kind: "readiness" | "risk"; value
   if (!value) {
     return <span className="cid-badge cid-muted">Unavailable</span>;
   }
-  return <span className={`cid-badge cid-${kind}-${value}`}>{labelize(value)}</span>;
+  return <span className={`cid-badge cid-badge-${kind} cid-${kind}-${value}`}>{labelize(value)}</span>;
 }
 
 export function Chip({ tone = "neutral", children }: { tone?: Tone; children: ReactNode }) {

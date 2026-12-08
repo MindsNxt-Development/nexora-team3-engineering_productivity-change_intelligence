@@ -6,8 +6,11 @@ These models copy fields from Modules 1–12. They do not score risk or readines
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field
+
+ImpactStatus = Literal["complete", "partial", "insufficient_evidence", "unavailable"]
 
 
 class PocNamedRef(BaseModel):
@@ -34,9 +37,40 @@ class PocTaskView(BaseModel):
     explicit_mapping: bool = False
 
 
+class PocChangedSymbol(BaseModel):
+    name: str
+    kind: str
+    change: str
+
+
+class PocRequirementMatch(BaseModel):
+    statement: str
+    shared_terms: list[str] = Field(default_factory=list)
+
+
+class PocFileScope(BaseModel):
+    """Module 5 classification of one changed file, with the evidence it used.
+
+    ``matched_requirements`` are term overlaps between the file's path or diff and a
+    requirement. They are not proof that the file implements the requirement.
+    """
+
+    path: str
+    classification: str
+    certainty: str
+    explanation: str
+    matched_requirements: list[PocRequirementMatch] = Field(default_factory=list)
+    unmatched_requirements: list[str] = Field(default_factory=list)
+    changed_symbols: list[PocChangedSymbol] = Field(default_factory=list)
+    commit_messages: list[str] = Field(default_factory=list)
+    uncertainty_reasons: list[str] = Field(default_factory=list)
+
+
 class PocScopeView(BaseModel):
     within_scope: str | None = None
     summary: str | None = None
+    task_requirements: list[str] = Field(default_factory=list)
+    files: list[PocFileScope] = Field(default_factory=list)
     out_of_scope_paths: list[str] = Field(default_factory=list)
     in_scope_paths: list[str] = Field(default_factory=list)
     partially_related_paths: list[str] = Field(default_factory=list)
@@ -62,8 +96,25 @@ class PocUnresolvedDependency(BaseModel):
     explanation: str
 
 
+class PocImpactGap(BaseModel):
+    kind: str
+    label: str
+    items: list[str] = Field(default_factory=list)
+    source_paths: list[str] = Field(default_factory=list)
+    explanation: str
+
+
 class PocImpactView(BaseModel):
+    """``status`` comes from Module 7 status, coverage, and traversal.
+
+    ``limitations`` are general method notes and do not by themselves mean
+    coverage is partial.
+    """
+
     available: bool = False
+    status: ImpactStatus = "unavailable"
+    status_explanation: str | None = None
+    coverage_gaps: list[PocImpactGap] = Field(default_factory=list)
     explanation: str | None = None
     edges: list[PocDependencyEdge] = Field(default_factory=list)
     unresolved: list[PocUnresolvedDependency] = Field(default_factory=list)
@@ -218,7 +269,16 @@ class PocPullRequest(BaseModel):
     readiness_status: str | None = None
     risk_level: str | None = None
     risk_score: float | None = None
-    analyzed_at: datetime | None = None
+    last_run_at: datetime | None = Field(
+        default=None, description="When Modules 1–12 last ran for this pull request"
+    )
+    report_generated_at: datetime | None = Field(
+        default=None,
+        description=(
+            "When the Module 12 report snapshot was first generated. Unchanged content "
+            "reuses the existing snapshot, so this can be earlier than last_run_at."
+        ),
+    )
     files: list[PocFileChange] = Field(default_factory=list)
     task: PocTaskView = Field(default_factory=PocTaskView)
     scope: PocScopeView = Field(default_factory=PocScopeView)
@@ -235,7 +295,12 @@ class PocPullRequest(BaseModel):
 
 
 class PocDashboardResponse(BaseModel):
-    generated_at: datetime | None = None
+    last_run_at: datetime | None = Field(
+        default=None, description="Latest analysis run across the listed pull requests"
+    )
+    generated_at: datetime | None = Field(
+        default=None, description="Latest report snapshot generation time"
+    )
     data_source: str
     hierarchy_notes: list[str] = Field(default_factory=list)
     pull_requests: list[PocPullRequest] = Field(default_factory=list)

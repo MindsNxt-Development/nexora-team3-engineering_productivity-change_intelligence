@@ -238,6 +238,24 @@ def _target_name(mapping: TestImpactMapping) -> str:
     return mapping.target_symbol_name or mapping.target_module_id or mapping.target_file_path
 
 
+def _relationship_summary(mappings: list[TestImpactMapping], governing: TestImpactMapping) -> str:
+    """Name each target under its own relationship, governing relationship first.
+
+    Example: "direct calls_function evidence for charge_card; direct
+    instantiates_class evidence for GatewayTimeout".
+    """
+    targets: dict[tuple[str, str], set[str]] = {}
+    for mapping in mappings:
+        key = (mapping.impact_type.value, mapping.relationship_type.value)
+        targets.setdefault(key, set()).add(_target_name(mapping))
+    first = (governing.impact_type.value, governing.relationship_type.value)
+    order = sorted(targets, key=lambda key: (key != first, key))
+    return "; ".join(
+        f"{impact} {relationship} evidence for {', '.join(sorted(targets[(impact, relationship)]))}"
+        for impact, relationship in order
+    )
+
+
 def _failed(
     *,
     repository_id: str,
@@ -444,9 +462,8 @@ def prioritize_tests(
         )
         explanation = (
             f"Recommend {governing.test_qualname or governing.test_name or governing.test_file_path} "
-            f"because it has {governing.impact_type.value} "
-            f"{governing.relationship_type.value} evidence for "
-            f"{', '.join(changed_symbols)}. {score_explanation} {priority_reason} "
+            f"because it has {_relationship_summary(group.mappings, governing)}. "
+            f"{score_explanation} {priority_reason} "
             f"{confidence_note} {_STATIC_LIMITATION}."
         )
         recommendations.append(

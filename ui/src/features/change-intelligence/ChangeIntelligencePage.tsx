@@ -19,8 +19,8 @@ import {
   type ListState,
   type ReportLocationState,
 } from "@/features/change-intelligence/changeIntelligenceDashboard";
-import { formatDateTime } from "@/features/change-intelligence/mappingReviewUtils";
-import { formatScore } from "@/features/change-intelligence/reportText";
+import { formatAnalysisDateTime } from "@/features/change-intelligence/mappingReviewUtils";
+import { fileCount, formatScore } from "@/features/change-intelligence/reportText";
 import { StatusBadge } from "@/features/change-intelligence/reportUi";
 import { useChangeIntelligenceDashboard } from "@/features/change-intelligence/useChangeIntelligenceDashboard";
 import type { PocPullRequest } from "@/types/changeIntelligence";
@@ -87,7 +87,7 @@ export function ChangeIntelligencePage() {
             POC – Mock Data
           </span>
           <p className="muted" data-testid="analysis-timestamp">
-            Last analysis {formatDateTime(dashboard?.generated_at)}
+            Last analyzed {formatAnalysisDateTime(dashboard?.last_run_at)}
           </p>
           <RefreshIndicator active={refreshing} />
           <button
@@ -203,6 +203,7 @@ export function ChangeIntelligencePage() {
                   <tr>
                     <th>PR</th>
                     <th>Title</th>
+                    <th>Branch</th>
                     <th>Organisation</th>
                     <th>Team</th>
                     <th>Project</th>
@@ -313,12 +314,26 @@ function PullRequestRow({ row, onOpen }: { row: PocPullRequest; onOpen: () => vo
           {row.repository_name} · {row.author ?? "Unknown author"}
         </small>
       </td>
+      <td className="cid-row-branch" data-testid="pr-row-branch">
+        {row.source_branch ? (
+          <code title={row.source_branch}>{row.source_branch}</code>
+        ) : (
+          <span>Not supplied</span>
+        )}
+        <small className="cid-row-sub">
+          {row.head_revision ? (
+            <code title={row.head_revision}>{row.head_revision.slice(0, 12)}</code>
+          ) : (
+            "Head commit not supplied"
+          )}
+        </small>
+      </td>
       <td>{row.organization_name ?? "Not supplied"}</td>
       <td>{row.team_name ?? "Not supplied"}</td>
       <td>{row.project_name ?? "Not supplied"}</td>
       <td>{row.employee_name ?? "Not supplied"}</td>
       <td className="cid-lines">
-        {row.files_changed} files{" "}
+        {fileCount(row.files_changed)}{" "}
         <span className="cid-add">+{row.lines_added}</span>{" "}
         <span className="cid-del">−{row.lines_deleted}</span>
       </td>

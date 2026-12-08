@@ -229,6 +229,32 @@ export interface PocScopeView {
   missing_evidence: string[];
   other_tasks: string[];
   declared_task_dependencies: string[];
+  task_requirements: string[];
+  files: PocFileScope[];
+}
+
+export interface PocChangedSymbol {
+  name: string;
+  kind: string;
+  change: string;
+}
+
+export interface PocRequirementMatch {
+  statement: string;
+  /** Terms shared by the file's path or diff and the requirement. Not proof of implementation. */
+  shared_terms: string[];
+}
+
+export interface PocFileScope {
+  path: string;
+  classification: string;
+  certainty: string;
+  explanation: string;
+  matched_requirements: PocRequirementMatch[];
+  unmatched_requirements: string[];
+  changed_symbols: PocChangedSymbol[];
+  commit_messages: string[];
+  uncertainty_reasons: string[];
 }
 
 export interface PocDependencyEdge {
@@ -245,8 +271,22 @@ export interface PocUnresolvedDependency {
   explanation: string;
 }
 
+export type PocImpactStatus = "complete" | "partial" | "insufficient_evidence" | "unavailable";
+
+export interface PocImpactGap {
+  kind: string;
+  label: string;
+  items: string[];
+  source_paths: string[];
+  explanation: string;
+}
+
 export interface PocImpactView {
   available: boolean;
+  /** Coverage status from the impact analysis. `limitations` alone never means partial. */
+  status: PocImpactStatus;
+  status_explanation: string | null;
+  coverage_gaps: PocImpactGap[];
   explanation: string | null;
   edges: PocDependencyEdge[];
   unresolved: PocUnresolvedDependency[];
@@ -399,7 +439,10 @@ export interface PocPullRequest {
   readiness_status: ReadinessStatusName | null;
   risk_level: string | null;
   risk_score: number | null;
-  analyzed_at: string | null;
+  /** Latest analysis run for this pull request. */
+  last_run_at: string | null;
+  /** First generation of the stored report snapshot; reused while content is unchanged. */
+  report_generated_at: string | null;
   files: PocFileChange[];
   task: PocTaskView;
   scope: PocScopeView;
@@ -416,6 +459,8 @@ export interface PocPullRequest {
 }
 
 export interface PocDashboardResponse {
+  last_run_at: string | null;
+  /** Latest report snapshot generation time. */
   generated_at: string | null;
   data_source: string;
   hierarchy_notes: string[];

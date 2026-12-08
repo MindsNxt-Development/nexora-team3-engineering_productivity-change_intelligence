@@ -5036,7 +5036,8 @@ a:focus-visible {
 
 .cid-row-title {
   display: block;
-  min-width: 14rem;
+  min-width: 10rem;
+  max-width: 18rem;
   font-weight: 600;
 }
 
@@ -5461,30 +5462,123 @@ a:focus-visible {
   white-space: nowrap;
 }
 
-.cid-readiness-ready,
+/* Readiness: solid pills matching the KPI cards. */
+.cid-readiness-ready {
+  background: #15803d;
+  color: #fff;
+}
+
+.cid-readiness-conditionally_ready {
+  background: #2563eb;
+  color: #fff;
+}
+
+.cid-readiness-not_ready {
+  background: #dc2626;
+  color: #fff;
+}
+
+.cid-readiness-insufficient_evidence {
+  background: #7c3aed;
+  color: #fff;
+}
+
+/* Risk: outlined tags with a level dot, on a palette distinct from readiness. */
+.cid-badge-risk {
+  gap: 0.35rem;
+  border: 1px solid currentColor;
+  border-radius: 0.35rem;
+  background: #fff;
+}
+
+.cid-badge-risk::before {
+  content: "";
+  width: 0.45rem;
+  height: 0.45rem;
+  border-radius: 50%;
+  background: currentColor;
+}
+
 .cid-risk-low {
-  background: #ecfdf3;
-  color: #15803d;
+  color: #0f766e;
 }
 
-.cid-readiness-conditionally_ready,
 .cid-risk-medium {
-  background: #eff6ff;
-  color: #1d4ed8;
+  color: #b45309;
 }
 
-.cid-readiness-not_ready,
-.cid-risk-critical,
 .cid-risk-high {
-  background: #fef2f2;
-  color: #dc2626;
+  color: #c2410c;
 }
 
-.cid-readiness-insufficient_evidence,
-.cid-risk-insufficient_evidence,
+.cid-risk-critical {
+  color: #be123c;
+}
+
+.cid-risk-insufficient_evidence {
+  color: #475569;
+}
+
 .cid-muted {
-  background: #f5f3ff;
-  color: #6d28d9;
+  background: #f1f5f9;
+  color: #475569;
+}
+
+.cid-row-branch {
+  max-width: 8.5rem;
+  min-width: 6.5rem;
+}
+
+.cid-row-branch code {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.75rem;
+}
+
+.cid-table th:nth-child(3),
+.cid-table td.cid-row-branch {
+  width: 8.5rem;
+}
+
+.cid-table th:nth-child(8),
+.cid-table th:nth-child(9),
+.cid-table th:nth-child(10) {
+  white-space: nowrap;
+}
+
+.cid-file-scope h3 {
+  margin: 1rem 0 0.4rem;
+  font-size: 0.875rem;
+}
+
+.cid-file-scope-list {
+  display: grid;
+  gap: 0.6rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.cid-file-scope-list > li {
+  border: 1px solid var(--nx-border);
+  border-radius: 0.5rem;
+  padding: 0.6rem 0.75rem;
+}
+
+.cid-file-scope-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.cid-file-scope-list > li > ul {
+  margin: 0.4rem 0 0;
+  padding-left: 1.1rem;
+  font-size: 0.875rem;
 }
 
 .cid-pager,
