@@ -106,13 +106,18 @@ describe("PullRequestReportPage", () => {
     await openReport(88);
     const semantic = screen.getByTestId("semantic-scope");
     expect(semantic).toHaveTextContent("Requirement fulfilment");
+    expect(semantic).toHaveTextContent("Fully addressed");
     expect(semantic).toHaveTextContent("Implements");
-    expect(semantic).toHaveTextContent("Unrelated");
+    expect(semantic).not.toHaveTextContent("Unrelated");
+    expect(semantic).not.toHaveTextContent("fifteen minutes");
     expect(semantic).toHaveTextContent("Direct evidence");
     expect(semantic).toHaveTextContent("Checkout calls inventory reservation");
     expect(semantic.textContent ?? "").not.toMatch(INTERNAL_ID);
     const rows = screen.getAllByTestId("semantic-requirement");
-    expect(rows.length).toBeGreaterThanOrEqual(2);
+    expect(rows.length).toBeGreaterThanOrEqual(4);
+    for (const row of rows) {
+      expect(row).toHaveTextContent("Implements");
+    }
   });
 
   it("distinguishes direct evidence, indirect evidence, and missing evidence", async () => {
@@ -181,11 +186,12 @@ describe("PullRequestReportPage", () => {
   it("keeps the risk level, a concise explanation and the factors, without evidence or limitations", async () => {
     await openReport(88);
     const risk = screen.getByTestId("report-section-risk");
-    expect(risk).toHaveTextContent("low");
+    expect(risk).toHaveTextContent("medium");
     expect(screen.getByTestId("risk-summary")).toHaveTextContent(
-      "Risk is low with an overall score of 21.15. Highest factors: change complexity (45), CI validation (0).",
+      "Risk is medium with an overall score of 26.64. Highest factors: change complexity (60), dependency exposure (35), historical reliability (28).",
     );
     expect(risk).toHaveTextContent("Change complexity");
+    expect(risk).toHaveTextContent("Dependency exposure");
     expect(risk).toHaveTextContent("CI validation");
     expect(risk).not.toHaveTextContent("Ci validation");
     expect(risk).not.toHaveTextContent("Scoring evidence");
@@ -499,7 +505,7 @@ describe("PullRequestReportPage", () => {
     await openReport(88);
     const overview = screen.getByTestId("report-section-overview");
     const readiness = overview.querySelector(".cid-readiness-conditionally_ready");
-    const risk = overview.querySelector(".cid-risk-low");
+    const risk = overview.querySelector(".cid-risk-medium");
     expect(readiness).toHaveClass("cid-badge", "cid-badge-readiness");
     expect(readiness).not.toHaveClass("cid-badge-risk");
     expect(risk).toHaveClass("cid-badge", "cid-badge-risk");

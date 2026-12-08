@@ -62,8 +62,8 @@ describe("ChangeIntelligencePage", () => {
     expect(screen.queryByTestId("analysis-panel")).not.toBeInTheDocument();
     expect(screen.queryByTestId("readiness-decision")).not.toBeInTheDocument();
     expect(screen.queryByTestId("model-explanations")).not.toBeInTheDocument();
-    expect(screen.getByTestId("pr-row-88")).toHaveTextContent("low");
-    expect(screen.getByTestId("pr-row-88")).toHaveTextContent("21.15");
+    expect(screen.getByTestId("pr-row-88")).toHaveTextContent("medium");
+    expect(screen.getByTestId("pr-row-88")).toHaveTextContent("26.64");
     expect(screen.getByTestId("pr-row-90")).toHaveTextContent("not ready");
   });
 

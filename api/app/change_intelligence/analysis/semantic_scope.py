@@ -202,6 +202,24 @@ _INTENTS: tuple[_Intent, ...] = (
         ),
         contradiction_patterns=_NEGATION_PATTERNS,
     ),
+    # Plurality / collection processing — bare reserve_line(sku, qty) is not enough.
+    _Intent(
+        key="per_order_line",
+        label="process every order line",
+        requirement_patterns=(
+            re.compile(r"\b(each|every)\b.{0,40}\b(order\s+)?lines?\b", re.I),
+            re.compile(r"\bper[- ]lines?\b", re.I),
+            re.compile(r"\bfor each\b.{0,20}\bline\b", re.I),
+        ),
+        evidence_patterns=(
+            re.compile(r"\bfor\s+line\s+in\s+lines\b"),
+            re.compile(
+                r"\bfor\s+\w+\s+in\s+(lines|items|order_lines|order\.lines)\b"
+            ),
+            # Bulk reservation API that receives the collection (not a single SKU helper).
+            re.compile(r"\breserve\s*\(\s*[^)]*\blines\b"),
+        ),
+    ),
     _Intent(
         key="expire_reservation",
         label="expire unconfirmed reservations on a timer",
@@ -1148,6 +1166,8 @@ def _symbol_supports(
     for intent in intents:
         if intent.key in {"reserve", "call_reservation"} and "reserve" in name:
             return True
+        # per_order_line is behavioural only — a symbol/name containing "lines"
+        # is never treated as fulfilment evidence.
         if intent.key == "reject_insufficient" and any(
             token in name for token in ("error", "exception", "invalid")
         ):

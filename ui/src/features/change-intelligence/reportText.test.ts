@@ -254,7 +254,9 @@ describe("recommendation, impact and risk summaries", () => {
     expect(impactStatusLabel("insufficient_evidence")).toBe("Insufficient evidence");
     expect(impactStatusLabel("unavailable")).toBe("Unavailable");
     expect(riskFactors(pr88)).toEqual([
-      { name: "change complexity", score: 45 },
+      { name: "change complexity", score: 60 },
+      { name: "dependency exposure", score: 35 },
+      { name: "historical reliability", score: 28 },
       { name: "CI validation", score: 0 },
     ]);
   });
