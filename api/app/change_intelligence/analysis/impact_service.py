@@ -275,6 +275,11 @@ class RepositoryImpactService:
                 phase4,
                 pull_request_number=pull_request_number,
                 requested=True,
+                change_summary=change_summary,
+                findings=findings,
+                traversal=traversal,
+                coverage=coverage,
+                unresolved_dependencies=unresolved,
             )
             if scope.phase4_analysis is not None:
                 phase4_id = scope.phase4_analysis.analysis_id
@@ -287,6 +292,11 @@ class RepositoryImpactService:
                 None,
                 pull_request_number=pull_request_number,
                 requested=False,
+                change_summary=change_summary,
+                findings=findings,
+                traversal=traversal,
+                coverage=coverage,
+                unresolved_dependencies=unresolved,
             )
 
         limitations = list(dict.fromkeys(limitations))
@@ -326,12 +336,22 @@ class RepositoryImpactService:
         *,
         pull_request_number: int | None,
         requested: bool,
+        change_summary=None,
+        findings=None,
+        traversal=None,
+        coverage=None,
+        unresolved_dependencies=None,
     ):
-        """Deterministic scope, then a grounded model explanation when configured."""
+        """Deterministic scope + evidence spine, then optional grounded explanation."""
         result = build_scope_result_from_phase4(
             response,
             pull_request_number=pull_request_number,
             requested=requested,
+            change_summary=change_summary,
+            findings=findings,
+            traversal=traversal,
+            coverage=coverage,
+            unresolved_dependencies=unresolved_dependencies,
         )
         return await explain_scope_comparison(result, self._scope_llm)
 

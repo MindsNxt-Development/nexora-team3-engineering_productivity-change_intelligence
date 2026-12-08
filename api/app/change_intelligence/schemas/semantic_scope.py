@@ -1,0 +1,95 @@
+"""Phase 8.2 — additive semantic scope classifications for Module 6.
+
+Independent of Module 5/6 lexical classifications. Does not feed risk,
+readiness, test prioritisation, or Module 12 decision inputs in this phase.
+"""
+
+from __future__ import annotations
+
+from enum import StrEnum
+from typing import Literal
+
+from pydantic import Field
+
+from app.change_intelligence.schemas.analysis import EvidenceCertainty
+from app.change_intelligence.schemas.context import CanonicalContext
+from app.change_intelligence.schemas.scope_evidence import ScopeEvidenceOrigin
+
+
+class SemanticFulfilmentClassification(StrEnum):
+    IMPLEMENTS = "implements"
+    PARTIALLY_IMPLEMENTS = "partially_implements"
+    RELATED_SUPPORTING = "related_supporting"
+    UNRELATED = "unrelated"
+    CONTRADICTS = "contradicts"
+    INSUFFICIENT_EVIDENCE = "insufficient_evidence"
+    AMBIGUOUS = "ambiguous"
+
+
+class OverallSemanticScopeClassification(StrEnum):
+    """Roll-up of requirement-level semantic assessments.
+
+    Conservative: a single contradicted requirement prevents a positive roll-up.
+    """
+
+    FULLY_ADDRESSED = "fully_addressed"
+    PARTIALLY_ADDRESSED = "partially_addressed"
+    SUPPORTING_ONLY = "supporting_only"
+    UNSUPPORTED = "unsupported"
+    CONTRADICTED = "contradicted"
+    INSUFFICIENT_EVIDENCE = "insufficient_evidence"
+    AMBIGUOUS = "ambiguous"
+    NOT_EVALUATED = "not_evaluated"
+
+
+class SemanticEvidenceCitation(CanonicalContext):
+    """Traceable excerpt or pointer used by a semantic assessment."""
+
+    kind: str = Field(min_length=1)
+    reference: str = Field(min_length=1)
+    origin: ScopeEvidenceOrigin
+    excerpt: str | None = None
+    path: str | None = None
+    symbol_stable_key: str | None = None
+    requirement_id: str | None = None
+    detail: str | None = None
+
+
+class RequirementSemanticAssessment(CanonicalContext):
+    requirement_id: str = Field(min_length=1)
+    statement: str = Field(min_length=1)
+    source_kind: str = Field(min_length=1)
+    classification: SemanticFulfilmentClassification
+    certainty: EvidenceCertainty
+    explanation: str = Field(min_length=1)
+    related_paths: list[str] = Field(default_factory=list)
+    related_symbols: list[str] = Field(default_factory=list)
+    supported_intents: list[str] = Field(default_factory=list)
+    unsupported_intents: list[str] = Field(default_factory=list)
+    dependency_finding_ids: list[str] = Field(default_factory=list)
+    evidence: list[SemanticEvidenceCitation] = Field(default_factory=list)
+    missing_evidence: list[str] = Field(default_factory=list)
+    limitations: list[str] = Field(default_factory=list)
+
+
+class SemanticScopeSummary(CanonicalContext):
+    implemented_requirement_ids: list[str] = Field(default_factory=list)
+    partially_implemented_requirement_ids: list[str] = Field(default_factory=list)
+    related_supporting_requirement_ids: list[str] = Field(default_factory=list)
+    unrelated_requirement_ids: list[str] = Field(default_factory=list)
+    contradicted_requirement_ids: list[str] = Field(default_factory=list)
+    insufficient_evidence_requirement_ids: list[str] = Field(default_factory=list)
+    ambiguous_requirement_ids: list[str] = Field(default_factory=list)
+    explanation: str = Field(min_length=1)
+
+
+class SemanticScopeAnalysis(CanonicalContext):
+    """Additive Module 6 semantic scope result (Phase 8.2)."""
+
+    schema_version: Literal["8.2"] = "8.2"
+    overall_classification: OverallSemanticScopeClassification
+    summary: SemanticScopeSummary
+    requirements: list[RequirementSemanticAssessment] = Field(default_factory=list)
+    evaluated_requirement_count: int = Field(ge=0, default=0)
+    limitations: list[str] = Field(default_factory=list)
+    explanation: str = Field(min_length=1)

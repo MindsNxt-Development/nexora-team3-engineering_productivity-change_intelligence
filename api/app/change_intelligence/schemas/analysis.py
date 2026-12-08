@@ -144,6 +144,8 @@ class FileChangeAnalysis(CanonicalContext):
     deletions: int = Field(ge=0)
     diff_available: bool
     diff_truncated: bool = False
+    # Phase 8.1 additive — bounded provider patch text for Module 6 evidence.
+    diff_excerpt: str | None = None
     classification: ChangeClassification
     explanation: str = Field(min_length=1)
     related_requirement_ids: list[str] = Field(default_factory=list)

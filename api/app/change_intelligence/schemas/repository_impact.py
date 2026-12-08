@@ -7,9 +7,13 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import StrEnum
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import Field
+
+if TYPE_CHECKING:
+    from app.change_intelligence.schemas.scope_evidence import ScopeEvidenceSpine
+    from app.change_intelligence.schemas.semantic_scope import SemanticScopeAnalysis
 
 from app.change_intelligence.schemas.analysis import (
     ChangeClassification,
@@ -134,6 +138,12 @@ class TaskScopeComparisonResult(CanonicalContext):
     mapping: MappingAssociationSummary | None = None
     unresolved_mappings: list[MappingAssociationSummary] = Field(default_factory=list)
     phase4_analysis: CodeChangeAnalysisResult | None = None
+    # Phase 8.1 additive — Module 4/5/7 evidence for future semantic scope work.
+    # Does not alter availability, classifications, or decision consumers.
+    evidence_spine: ScopeEvidenceSpine | None = None
+    # Phase 8.2 additive — deterministic semantic fulfilment assessments.
+    # Independent of Module 5/6 lexical classifications; not wired to risk/readiness yet.
+    semantic_scope: SemanticScopeAnalysis | None = None
     explanation: str = Field(min_length=1)
     limitations: list[str] = Field(default_factory=list)
 
@@ -178,3 +188,19 @@ class UnifiedImpactAnalysisResult(CanonicalContext):
     coverage: ImpactCoverage
     limitations: list[str] = Field(default_factory=list)
     explanation: str = Field(min_length=1)
+
+
+def _rebuild_scope_evidence_forward_refs() -> None:
+    """Resolve additive Module 6 types without import cycles at class body time."""
+    from app.change_intelligence.schemas.scope_evidence import ScopeEvidenceSpine
+    from app.change_intelligence.schemas.semantic_scope import SemanticScopeAnalysis
+
+    TaskScopeComparisonResult.model_rebuild(
+        _types_namespace={
+            "ScopeEvidenceSpine": ScopeEvidenceSpine,
+            "SemanticScopeAnalysis": SemanticScopeAnalysis,
+        }
+    )
+
+
+_rebuild_scope_evidence_forward_refs()

@@ -22,6 +22,7 @@ from app.change_intelligence.schemas.analysis import (
     StructuredRequirement,
     TaskUnderstandingResult,
 )
+from app.change_intelligence.analysis.scope_evidence import truncate_diff_excerpt
 from app.change_intelligence.schemas.context import (
     AnalysisContext,
     ChangedFileContext,
@@ -163,6 +164,7 @@ class CodeChangeAnalysisEngine:
         diff = changed_file.diff
         diff_available = diff is not None
         diff_truncated = bool(diff and ("\n... [truncated]" in diff or diff.endswith("…")))
+        diff_excerpt = truncate_diff_excerpt(diff)
         evidence: list[EvidenceReference] = [
             EvidenceReference(
                 kind="file_path",
@@ -215,6 +217,7 @@ class CodeChangeAnalysisEngine:
                 deletions=changed_file.deletions,
                 diff_available=diff_available,
                 diff_truncated=diff_truncated,
+                diff_excerpt=diff_excerpt,
                 classification=ChangeClassification.UNCERTAIN,
                 explanation=(
                     "No functional task requirements are available to compare against "
@@ -255,6 +258,7 @@ class CodeChangeAnalysisEngine:
                 deletions=changed_file.deletions,
                 diff_available=diff_available,
                 diff_truncated=diff_truncated,
+                diff_excerpt=diff_excerpt,
                 classification=ChangeClassification.IN_SCOPE,
                 explanation=(
                     "Diff and path evidence overlap multiple tokens from explicit task "
@@ -282,6 +286,7 @@ class CodeChangeAnalysisEngine:
                 deletions=changed_file.deletions,
                 diff_available=diff_available,
                 diff_truncated=diff_truncated,
+                diff_excerpt=diff_excerpt,
                 classification=ChangeClassification.PARTIALLY_IN_SCOPE,
                 explanation=(
                     "This appears to be supporting infrastructure with some overlap to "
@@ -302,6 +307,7 @@ class CodeChangeAnalysisEngine:
                 deletions=changed_file.deletions,
                 diff_available=False,
                 diff_truncated=False,
+                diff_excerpt=diff_excerpt,
                 classification=ChangeClassification.UNCERTAIN,
                 explanation=(
                     "Path tokens overlap task requirements, but no diff is available so "
@@ -321,6 +327,7 @@ class CodeChangeAnalysisEngine:
                 deletions=changed_file.deletions,
                 diff_available=diff_available,
                 diff_truncated=diff_truncated,
+                diff_excerpt=diff_excerpt,
                 classification=ChangeClassification.PARTIALLY_IN_SCOPE,
                 explanation=(
                     "Only weak token overlap with task requirements was found; the change "
@@ -340,6 +347,7 @@ class CodeChangeAnalysisEngine:
                 deletions=changed_file.deletions,
                 diff_available=diff_available,
                 diff_truncated=diff_truncated,
+                diff_excerpt=diff_excerpt,
                 classification=ChangeClassification.UNCERTAIN,
                 explanation=(
                     "Infrastructure-looking path with no evidenced relationship to the "
@@ -360,6 +368,7 @@ class CodeChangeAnalysisEngine:
                 deletions=changed_file.deletions,
                 diff_available=True,
                 diff_truncated=diff_truncated,
+                diff_excerpt=diff_excerpt,
                 classification=ChangeClassification.OUT_OF_SCOPE,
                 explanation=(
                     "Available path and diff evidence do not overlap explicit functional "
@@ -378,6 +387,7 @@ class CodeChangeAnalysisEngine:
             deletions=changed_file.deletions,
             diff_available=diff_available,
             diff_truncated=diff_truncated,
+            diff_excerpt=diff_excerpt,
             classification=ChangeClassification.UNCERTAIN,
             explanation=(
                 "Evidence is insufficient to relate this change to the task requirements."
