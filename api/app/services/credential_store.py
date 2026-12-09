@@ -31,6 +31,10 @@ CONNECTION_STATUS_INVALID = "invalid"
 CONNECTION_STATUS_ERROR = "error"
 
 
+OWNER_TYPE_ORGANISATION = "organisation"
+OWNER_TYPE_USER = "user"
+
+
 @dataclass(slots=True)
 class StoredGitHubConnection:
     organisation: str
@@ -41,6 +45,8 @@ class StoredGitHubConnection:
     last_validated_at: str | None = None
     membership_verified: bool = False
     status: str = CONNECTION_STATUS_CONNECTED
+    # Additive discriminator. Existing encrypted rows default to organisation.
+    owner_type: str = OWNER_TYPE_ORGANISATION
 
     def with_validation_timestamp(
         self, *, status: str | None = None
@@ -54,11 +60,19 @@ class StoredGitHubConnection:
             last_validated_at=datetime.now(timezone.utc).isoformat(),
             membership_verified=self.membership_verified,
             status=status or self.status or CONNECTION_STATUS_CONNECTED,
+            owner_type=self.owner_type or OWNER_TYPE_ORGANISATION,
         )
 
 
 def _new_connection_id() -> str:
     return str(uuid.uuid4())
+
+
+def _normalise_owner_type(value: Any) -> str:
+    text = str(value or OWNER_TYPE_ORGANISATION).strip().lower()
+    if text in {OWNER_TYPE_USER, "user", "personal", "personal_account"}:
+        return OWNER_TYPE_USER
+    return OWNER_TYPE_ORGANISATION
 
 
 def _connection_from_mapping(data: dict[str, Any]) -> StoredGitHubConnection:
@@ -83,6 +97,7 @@ def _connection_from_mapping(data: dict[str, Any]) -> StoredGitHubConnection:
         ),
         membership_verified=bool(data.get("membership_verified", False)),
         status=status,
+        owner_type=_normalise_owner_type(data.get("owner_type")),
     )
 
 
@@ -134,6 +149,7 @@ class CredentialStore:
                     last_validated_at=stamped.last_validated_at,
                     membership_verified=stamped.membership_verified,
                     status=stamped.status or CONNECTION_STATUS_CONNECTED,
+                    owner_type=stamped.owner_type or OWNER_TYPE_ORGANISATION,
                 )
             normalised.append(stamped)
 
@@ -279,6 +295,7 @@ class CredentialStore:
                 last_validated_at=stamped.last_validated_at,
                 membership_verified=stamped.membership_verified,
                 status=stamped.status,
+                owner_type=stamped.owner_type or OWNER_TYPE_ORGANISATION,
             )
         connections = self.load_all()
         for existing in connections:
@@ -295,6 +312,7 @@ class CredentialStore:
                     last_validated_at=stamped.last_validated_at,
                     membership_verified=stamped.membership_verified,
                     status=stamped.status,
+                    owner_type=stamped.owner_type or existing.owner_type or OWNER_TYPE_ORGANISATION,
                 )
                 return self.save(refreshed)
         connections.append(stamped)
@@ -359,6 +377,7 @@ class CredentialStore:
                     last_validated_at=incoming.last_validated_at,
                     membership_verified=incoming.membership_verified,
                     status=incoming.status,
+                    owner_type=incoming.owner_type or existing.owner_type or OWNER_TYPE_ORGANISATION,
                 )
                 return updated
 
@@ -376,6 +395,7 @@ class CredentialStore:
                     last_validated_at=incoming.last_validated_at,
                     membership_verified=incoming.membership_verified,
                     status=incoming.status,
+                    owner_type=incoming.owner_type or sole.owner_type or OWNER_TYPE_ORGANISATION,
                 )
             ]
 
@@ -390,6 +410,7 @@ class CredentialStore:
                 last_validated_at=incoming.last_validated_at,
                 membership_verified=incoming.membership_verified,
                 status=incoming.status,
+                owner_type=incoming.owner_type or OWNER_TYPE_ORGANISATION,
             )
         return [*connections, stamped]
 

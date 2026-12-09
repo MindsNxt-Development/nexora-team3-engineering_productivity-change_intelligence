@@ -726,8 +726,60 @@ export const dashboard: PocDashboardResponse = {
   last_run_at: "2026-03-02T10:00:00Z",
   generated_at: "2026-03-02T09:30:00Z",
   data_source: "Shopcore mock source records (Team 1, Team 2, GitHub, CI, history) via AcceptancePipelineService",
+  data_mode: "mock",
+  source_provenance: {
+    data_mode: "mock",
+    team1: "mock",
+    team2: "mock",
+    github: "mock",
+    github_live_ready: false,
+    provider_world: "poc",
+    hybrid_repository: null,
+    summary: "Mock mode. Team 1, Team 2, and GitHub all use deterministic local fixtures.",
+  },
+  selection: {
+    repository: "shopcore/checkout",
+    pull_request_number: null,
+    available_repositories: ["shopcore/checkout"],
+    available_pull_request_numbers: [88, 89, 90, 91],
+  },
+  evidence_limitations: [
+    "Team 1 (organisation / team / employee) uses deterministic mock fixtures.",
+    "GitHub pull requests, repository snapshots, and Checks use Shopcore mock fixtures.",
+  ],
   hierarchy_notes: ["The team shown is the Team 1 team of the task assignee."],
   pull_requests: [pr88, pr89, pr90, pr91],
+};
+
+export const hybridDashboard: PocDashboardResponse = {
+  ...dashboard,
+  data_mode: "hybrid",
+  data_source:
+    "Hybrid mode: mock Team 1 / Team 2 + live GitHub (PRs, snapshots, Checks; explicit PR→task mapping)",
+  source_provenance: {
+    data_mode: "hybrid",
+    team1: "mock",
+    team2: "mock",
+    github: "live",
+    github_live_ready: true,
+    provider_world: "poc",
+    hybrid_repository: "acme/checkout",
+    summary: "Hybrid mode. Team 1 and Team 2 remain mock; GitHub uses live adapters.",
+  },
+  selection: {
+    repository: "acme/checkout",
+    pull_request_number: null,
+    available_repositories: ["acme/checkout"],
+    available_pull_request_numbers: [7, 8],
+  },
+  evidence_limitations: [
+    "Team 1 (organisation / team / employee) remains mock-backed.",
+    "GitHub pull requests, repository snapshots (Contents/Trees), and Checks are live.",
+  ],
+  pull_requests: [
+    { ...pr88, pull_request_number: 7, id: "github:repository:acme/checkout:7", repository_name: "acme/checkout" },
+    { ...pr89, pull_request_number: 8, id: "github:repository:acme/checkout:8", repository_name: "acme/checkout" },
+  ],
 };
 
 function LocationProbe() {

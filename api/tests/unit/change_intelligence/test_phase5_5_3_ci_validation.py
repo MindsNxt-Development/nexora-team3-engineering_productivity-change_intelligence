@@ -260,7 +260,9 @@ def test_registry_and_di_wire_ci() -> None:
     assert RiskDimension.CI_VALIDATION in dims
     assert RiskDimension.HISTORICAL_RELIABILITY in dims
 
-    providers = get_change_intelligence_providers()
+    from app.change_intelligence.api.dependencies import build_change_intelligence_providers
+
+    providers = build_change_intelligence_providers()
     assert providers.continuous_integration is not None
     ci = get_continuous_integration_provider(providers)
     assert isinstance(ci, MockContinuousIntegrationProvider)

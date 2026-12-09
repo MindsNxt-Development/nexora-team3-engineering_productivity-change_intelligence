@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.change_intelligence.api.dependencies import (
     get_change_intelligence_service,
@@ -10,6 +10,7 @@ from app.change_intelligence.api.dependencies import (
     get_mapping_review_service,
     get_task_understanding_service,
 )
+from app.change_intelligence.providers.data_mode import parse_request_ci_data_mode
 from app.change_intelligence.core.errors import (
     ChangeIntelligenceNotFoundError,
     as_provider_unavailable,
@@ -53,17 +54,62 @@ router = APIRouter(prefix="/change-intelligence", tags=["change-intelligence"])
 
 @router.get("/health")
 async def health() -> dict[str, object]:
+    from app.change_intelligence.providers.data_mode import (
+        describe_data_mode,
+        resolve_ci_data_mode,
+    )
+    from app.change_intelligence.providers.hybrid_runtime import (
+        HybridConfigurationError,
+        require_hybrid_github_client,
+        require_hybrid_pr_task_mapping,
+        require_hybrid_repository,
+    )
     from app.core.config import get_settings
 
     settings = get_settings()
     backend = settings.resolved_ci_mapping_store_backend
+    data_mode = resolve_ci_data_mode(settings)
+    hybrid_repository = (settings.ci_hybrid_repository or "").strip() or None
+    hybrid_ready = False
+    hybrid_error: str | None = None
+    if data_mode == "hybrid":
+        client = None
+        try:
+            hybrid_repository = require_hybrid_repository(settings)
+            # Org-matched credential resolution (not merely "any connection connected").
+            client = require_hybrid_github_client(settings)
+            require_hybrid_pr_task_mapping(settings)
+            hybrid_ready = True
+        except HybridConfigurationError as exc:
+            hybrid_error = exc.message
+            hybrid_ready = False
+        finally:
+            if client is not None:
+                await client.aclose()
+        provenance = describe_data_mode(
+            "hybrid",
+            world="unit",
+            hybrid_repository=hybrid_repository,
+            github_live=hybrid_ready,
+        )
+    else:
+        provenance = describe_data_mode(
+            "mock",
+            world="unit",
+            hybrid_repository=None,
+            github_live=False,
+        )
     return {
-        "status": "ok",
+        "status": "ok" if data_mode == "mock" or hybrid_ready else "misconfigured",
         "module": "change-intelligence",
         "phase": "4.0",
         "persistence": "postgresql" if backend == "postgresql" else "in_memory_dev",
         "durable_persistence": "enabled" if backend == "postgresql" else "disabled",
         "mapping_store_backend": backend,
+        "data_mode": data_mode,
+        "source_provenance": provenance.as_dict(),
+        "hybrid_repository": hybrid_repository,
+        "hybrid_configuration_error": hybrid_error,
         "analysis": "deterministic_task_and_code_change",
         "mapping_review": "enabled",
         "mapping_projection": "enabled",
@@ -291,9 +337,35 @@ async def reopen_mapping_review(
 @router.get("/poc/dashboard", response_model=PocDashboardResponse)
 async def get_change_intelligence_poc_dashboard(
     refresh: bool = Query(default=False),
+    repository: str | None = Query(
+        default=None,
+        description="Optional repository full name filter (owner/name).",
+    ),
+    pull_request: int | None = Query(
+        default=None,
+        ge=1,
+        description="Optional pull request number filter.",
+    ),
+    data_mode: str | None = Query(
+        default=None,
+        description=(
+            "Optional per-request data mode override: 'mock' or 'hybrid'. "
+            "When omitted, CI_DATA_MODE from process settings is used. "
+            "Does not mutate process configuration."
+        ),
+    ),
 ) -> PocDashboardResponse:
-    """POC screen payload. Copies checkout-fixture output from Modules 1–12."""
-    return await get_poc_dashboard(refresh=refresh)
+    """POC screen payload. Runs Modules 1–12 for mock fixtures or live hybrid PRs."""
+    try:
+        resolved_mode = parse_request_ci_data_mode(data_mode)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return await get_poc_dashboard(
+        refresh=refresh,
+        repository=repository,
+        pull_request_number=pull_request,
+        data_mode=resolved_mode,
+    )
 
 
 async def _provider_call(awaitable):

@@ -2,7 +2,11 @@ import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { dashboard, renderAt } from "@/features/change-intelligence/changeIntelligence.fixtures";
+import {
+  dashboard,
+  hybridDashboard,
+  renderAt,
+} from "@/features/change-intelligence/changeIntelligence.fixtures";
 import { clearDashboardCache } from "@/features/change-intelligence/useChangeIntelligenceDashboard";
 import { getChangeIntelligenceDashboard } from "@/services/changeIntelligenceApi";
 
@@ -32,7 +36,8 @@ describe("ChangeIntelligencePage", () => {
     expect(screen.getByTestId("kpi-not_ready")).toHaveTextContent("2");
     expect(screen.getByTestId("kpi-insufficient_evidence")).toHaveTextContent("1");
     expect(screen.getByTestId("kpi-ready")).toHaveTextContent("0");
-    expect(screen.getByTestId("poc-badge")).toHaveTextContent("POC – Mock Data");
+    expect(screen.queryByTestId("poc-badge")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("data-mode-panel")).not.toBeInTheDocument();
     expect(screen.getByTestId("team-limitation")).toHaveTextContent(
       "1 pull request has no organisation, team, project, or employee because no task is linked to it.",
     );
@@ -87,7 +92,7 @@ describe("ChangeIntelligencePage", () => {
     expect(screen.getByRole("columnheader", { name: "Branch" })).toBeInTheDocument();
   });
 
-  it("keeps second-precision in the Last analyzed header", async () => {
+  it("keeps a compact dashboard header without mode or timestamp chrome", async () => {
     vi.mocked(getChangeIntelligenceDashboard).mockResolvedValue({
       ...dashboard,
       last_run_at: "2026-03-02T10:00:17Z",
@@ -95,9 +100,13 @@ describe("ChangeIntelligencePage", () => {
     });
     renderPage();
     await screen.findByTestId("pr-row-88");
-    const stamp = screen.getByTestId("analysis-timestamp");
-    expect(stamp).toHaveTextContent(/^Last analyzed /);
-    expect(stamp.textContent).toMatch(/:\d{2}\b.*:\d{2}\b/);
+    const header = screen.getByTestId("ci-dashboard-header");
+    expect(header).toHaveTextContent("Change Intelligence");
+    expect(header).toHaveTextContent("AI-assisted change analysis for pull requests.");
+    expect(screen.getByTestId("ci-breadcrumb")).toHaveTextContent("Engineering Productivity");
+    expect(screen.getByTestId("ci-refresh")).toBeInTheDocument();
+    expect(screen.queryByTestId("analysis-timestamp")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("poc-badge")).not.toBeInTheDocument();
   });
 
   it("uses singular and plural file counts in the rows", async () => {
@@ -105,14 +114,6 @@ describe("ChangeIntelligencePage", () => {
     expect(await screen.findByTestId("pr-row-90")).toHaveTextContent("1 file +");
     expect(screen.getByTestId("pr-row-88")).toHaveTextContent("3 files +");
     expect(screen.getByTestId("pr-row-90")).not.toHaveTextContent("1 files");
-  });
-
-  it("labels the header timestamp as the last analysis run", async () => {
-    renderPage();
-    await screen.findByTestId("pr-row-88");
-    const stamp = screen.getByTestId("analysis-timestamp");
-    expect(stamp).toHaveTextContent(/^Last analyzed /);
-    expect(stamp).not.toHaveTextContent("Not supplied");
   });
 
   it("filters by organisation, project, and employee, then restores the broader set", async () => {
@@ -168,7 +169,9 @@ describe("ChangeIntelligencePage", () => {
     renderPage();
     await user.click(await screen.findByTestId("pr-row-90"));
     expect(await screen.findByTestId("pr-report")).toBeInTheDocument();
-    expect(screen.getByTestId("location")).toHaveTextContent("/change-intelligence/pull-requests/90");
+    expect(screen.getByTestId("location")).toHaveTextContent(
+      "/change-intelligence/pull-requests/90?mode=mock",
+    );
     expect(screen.getByTestId("pr-report-title")).toHaveTextContent(
       "Checkout change with a failed required check",
     );
@@ -180,11 +183,13 @@ describe("ChangeIntelligencePage", () => {
     renderPage();
     await screen.findByTestId("pr-row-88");
     const link = screen.getByRole("link", { name: "Open the report for pull request #88" });
-    expect(link).toHaveAttribute("href", "/change-intelligence/pull-requests/88");
+    expect(link).toHaveAttribute("href", "/change-intelligence/pull-requests/88?mode=mock");
     link.focus();
     await user.keyboard("{Enter}");
     expect(await screen.findByTestId("pr-report")).toBeInTheDocument();
-    expect(screen.getByTestId("location")).toHaveTextContent("/change-intelligence/pull-requests/88");
+    expect(screen.getByTestId("location")).toHaveTextContent(
+      "/change-intelligence/pull-requests/88?mode=mock",
+    );
   });
 
   it("returns to the list with the previous filters and search after going back", async () => {
@@ -214,7 +219,12 @@ describe("ChangeIntelligencePage", () => {
     await user.click(screen.getByTestId("back-to-list"));
     await screen.findByTestId("pr-row-88");
     expect(getChangeIntelligenceDashboard).toHaveBeenCalledTimes(1);
-    expect(getChangeIntelligenceDashboard).toHaveBeenCalledWith(false);
+    expect(getChangeIntelligenceDashboard).toHaveBeenCalledWith({
+      refresh: false,
+      repository: null,
+      pullRequest: null,
+      dataMode: "mock",
+    });
   });
 
   it("asks the server to rebuild the analysis when Refresh is pressed", async () => {
@@ -222,6 +232,73 @@ describe("ChangeIntelligencePage", () => {
     renderPage();
     await screen.findByTestId("pr-row-88");
     await user.click(screen.getByTestId("ci-refresh"));
-    expect(getChangeIntelligenceDashboard).toHaveBeenLastCalledWith(true);
+    expect(getChangeIntelligenceDashboard).toHaveBeenLastCalledWith({
+      refresh: true,
+      repository: null,
+      pullRequest: null,
+      dataMode: "mock",
+    });
+  });
+
+  it("shows a data-mode selector next to repository filters without provenance chrome", async () => {
+    renderPage();
+    await screen.findByTestId("pr-row-88");
+    const filters = screen.getByTestId("repository-pr-filters");
+    expect(filters).toHaveTextContent("Data mode");
+    expect(filters).toHaveTextContent("Repository");
+    expect(filters).toHaveTextContent("Pull request");
+    expect(screen.getByTestId("filter-data-mode")).toHaveValue("mock");
+    expect(screen.getByTestId("active-data-mode")).toHaveTextContent("Mock POC");
+    expect(screen.getByTestId("filter-repository")).toHaveValue("shopcore/checkout");
+    expect(screen.getByTestId("filter-pull-request")).toBeInTheDocument();
+    expect(screen.getByLabelText("Repository")).toBe(screen.getByTestId("filter-repository"));
+    expect(screen.getByLabelText("Pull request")).toBe(screen.getByTestId("filter-pull-request"));
+    expect(screen.queryByTestId("poc-badge")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("data-mode-panel")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("source-provenance")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("evidence-limitations")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("data-source-label")).not.toBeInTheDocument();
+  });
+
+  it("switches to Hybrid mode by requesting live data_mode from the API", async () => {
+    const user = userEvent.setup();
+    vi.mocked(getChangeIntelligenceDashboard)
+      .mockResolvedValueOnce(dashboard)
+      .mockResolvedValueOnce(hybridDashboard);
+    renderPage();
+    await screen.findByTestId("pr-row-88");
+    await user.selectOptions(screen.getByTestId("filter-data-mode"), "hybrid");
+    expect(await screen.findByTestId("pr-row-7")).toBeInTheDocument();
+    expect(screen.queryByTestId("pr-row-88")).not.toBeInTheDocument();
+    expect(screen.getByTestId("active-data-mode")).toHaveTextContent("Hybrid (Live GitHub)");
+    expect(screen.getByTestId("location")).toHaveTextContent("mode=hybrid");
+    expect(getChangeIntelligenceDashboard).toHaveBeenLastCalledWith({
+      refresh: false,
+      repository: null,
+      pullRequest: null,
+      dataMode: "hybrid",
+    });
+    expect(screen.queryByTestId("source-provenance")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("evidence-limitations")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Hybrid mode/i)).not.toBeInTheDocument();
+  });
+
+  it("keeps hybrid repository selection without showing live provenance copy", async () => {
+    vi.mocked(getChangeIntelligenceDashboard).mockResolvedValue(hybridDashboard);
+    renderPage("/change-intelligence?mode=hybrid");
+    expect(await screen.findByTestId("pr-row-7")).toBeInTheDocument();
+    expect(screen.getByTestId("filter-data-mode")).toHaveValue("hybrid");
+    expect(screen.getByTestId("filter-repository")).toHaveValue("acme/checkout");
+    expect(screen.getByTestId("filter-pull-request")).toBeInTheDocument();
+    expect(getChangeIntelligenceDashboard).toHaveBeenCalledWith({
+      refresh: false,
+      repository: null,
+      pullRequest: null,
+      dataMode: "hybrid",
+    });
+    expect(screen.queryByTestId("poc-badge")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("source-provenance")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("evidence-limitations")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Hybrid mode/i)).not.toBeInTheDocument();
   });
 });

@@ -22,7 +22,7 @@ from app.change_intelligence.schemas.test_recommendation import (
     TestDiscoveryRequest,
     TestDiscoveryResult,
     TestDiscoveryStatus,
-    TestFileDiscoveryStatus,
+    TestFileDiscoveryStatus,  # used by analyze_discovery scoping + _parse_test_files
     TestRelationshipAnalysisRequest,
     TestRelationshipAnalysisResult,
 )
@@ -62,9 +62,17 @@ class TestRelationshipAnalysisService:
         return await self.analyze_discovery(discovery)
 
     async def analyze_discovery(
-        self, discovery: TestDiscoveryResult
+        self,
+        discovery: TestDiscoveryResult,
+        *,
+        extraction_paths: list[str] | None = None,
     ) -> TestRelationshipAnalysisResult:
-        """Analyze a supplied 5.6.2 result without running discovery twice."""
+        """Analyze a supplied 5.6.2 result without running discovery twice.
+
+        ``extraction_paths`` scopes dependency extraction to PR/changed production
+        files (plus discovered test files). Unscoped extraction Contents-fetches
+        up to max_files and times out on large live GitHub repositories.
+        """
         if discovery.status in {
             TestDiscoveryStatus.FAILED,
             TestDiscoveryStatus.EMPTY,
@@ -72,10 +80,24 @@ class TestRelationshipAnalysisService:
         }:
             return build_test_code_relationships(discovery=discovery, extraction=None)
 
-        # Full inventory so production modules are present in the module index.
+        paths_for_extract = extraction_paths
+        if paths_for_extract is not None:
+            test_paths = [
+                item.path
+                for item in discovery.test_files
+                if item.path
+                and item.discovery_status
+                in {
+                    TestFileDiscoveryStatus.DISCOVERED,
+                    TestFileDiscoveryStatus.PARTIALLY_DISCOVERED,
+                }
+            ]
+            paths_for_extract = list(dict.fromkeys([*paths_for_extract, *test_paths]))
+
         extraction = await self._extraction.extract(
             repository_id=discovery.repository_id,
             revision=discovery.revision,
+            paths=paths_for_extract,
         )
         parsed = await self._parse_test_files(discovery)
         return build_test_code_relationships(

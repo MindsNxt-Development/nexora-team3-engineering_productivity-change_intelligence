@@ -52,7 +52,12 @@ describe("PullRequestReportPage", () => {
       "test_checkout_reserves_inventory",
     );
     expect(screen.getByTestId("report-section-validation")).toHaveTextContent("All passed");
-    expect(getChangeIntelligenceDashboard).toHaveBeenCalledWith(false);
+    expect(getChangeIntelligenceDashboard).toHaveBeenCalledWith({
+      refresh: false,
+      repository: null,
+      pullRequest: null,
+      dataMode: "mock",
+    });
   });
 
   it.each([88, 89, 90, 91])("never shows internal identifiers for pull request #%i", async (number) => {
@@ -92,35 +97,21 @@ describe("PullRequestReportPage", () => {
     expect(code).not.toHaveTextContent("overlap");
   });
 
-  it("does not show requirement coverage in scope validation", async () => {
+  it("shows scope status, counts, and grouped file paths only", async () => {
     await openReport(88);
     const scope = screen.getByTestId("report-section-scope");
-    expect(scope).not.toHaveTextContent("Requirement coverage");
-    expect(scope).not.toHaveTextContent("Requirements covered");
-    expect(scope).not.toHaveTextContent("Not demonstrated");
-    expect(scope).not.toHaveTextContent("Every requirement was covered");
+    expect(scope).toHaveTextContent("In scope");
     expect(scope).toHaveTextContent("shopcore/orders.py");
+    expect(scope).toHaveTextContent("shopcore/checkout.py");
+    expect(scope).not.toHaveTextContent("Requirement coverage");
+    expect(scope).not.toHaveTextContent("Requirement fulfilment");
+    expect(scope).not.toHaveTextContent("Direct evidence");
+    expect(scope).not.toHaveTextContent("Missing scope evidence");
+    expect(screen.queryByTestId("semantic-scope")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("file-scope-reasons")).not.toBeInTheDocument();
   });
 
-  it("shows semantic requirement fulfilment without raw backend ids", async () => {
-    await openReport(88);
-    const semantic = screen.getByTestId("semantic-scope");
-    expect(semantic).toHaveTextContent("Requirement fulfilment");
-    expect(semantic).toHaveTextContent("Fully addressed");
-    expect(semantic).toHaveTextContent("Implements");
-    expect(semantic).not.toHaveTextContent("Unrelated");
-    expect(semantic).not.toHaveTextContent("fifteen minutes");
-    expect(semantic).toHaveTextContent("Direct evidence");
-    expect(semantic).toHaveTextContent("Checkout calls inventory reservation");
-    expect(semantic.textContent ?? "").not.toMatch(INTERNAL_ID);
-    const rows = screen.getAllByTestId("semantic-requirement");
-    expect(rows.length).toBeGreaterThanOrEqual(4);
-    for (const row of rows) {
-      expect(row).toHaveTextContent("Implements");
-    }
-  });
-
-  it("distinguishes direct evidence, indirect evidence, and missing evidence", async () => {
+  it("does not render semantic requirement diagnostics even when present in the payload", async () => {
     const enriched = structuredClone(dashboard);
     const target = enriched.pull_requests.find((item) => item.pull_request_number === 88);
     expect(target).toBeTruthy();
@@ -142,44 +133,30 @@ describe("PullRequestReportPage", () => {
           indirect_evidence: ["Indirect dependency involving shopcore/orders.py: imports checkout"],
           missing_evidence: ["No diff evidence for reservation expiry timer."],
         },
-        {
-          statement: "Reject checkout when the caller is unauthenticated.",
-          classification: "insufficient_evidence",
-          certainty: "low",
-          explanation: "Diffs were unavailable for the auth guard path.",
-          supported_behaviours: [],
-          unsupported_behaviours: ["authenticate or authorise access"],
-          files: [],
-          symbols: [],
-          direct_evidence: [],
-          indirect_evidence: [],
-          missing_evidence: ["Diff unavailable for shopcore/auth.py"],
-        },
       ],
     };
     vi.mocked(getChangeIntelligenceDashboard).mockResolvedValue(enriched);
     await openReport(88);
-    const semantic = screen.getByTestId("semantic-scope");
-    expect(semantic).toHaveTextContent("Partially implements");
-    expect(semantic).toHaveTextContent("Insufficient evidence");
-    expect(semantic).toHaveTextContent("Direct evidence");
-    expect(semantic).toHaveTextContent("Indirect dependency evidence");
-    expect(semantic).toHaveTextContent("Missing evidence for this requirement");
-    expect(semantic).toHaveTextContent("No diff evidence for reservation expiry timer.");
-    expect(semantic.textContent ?? "").not.toMatch(INTERNAL_ID);
+    const scope = screen.getByTestId("report-section-scope");
+    expect(screen.queryByTestId("semantic-scope")).not.toBeInTheDocument();
+    expect(scope).not.toHaveTextContent("Partially implements");
+    expect(scope).not.toHaveTextContent("Direct evidence");
+    expect(scope).not.toHaveTextContent("No diff evidence for reservation expiry timer.");
+    expect(scope).toHaveTextContent("shopcore/checkout.py");
   });
 
-  it("shows an impact summary and each real dependency once, without unresolved or limitation blocks", async () => {
+  it("shows a short impact summary without dependency lists or coverage diagnostics", async () => {
     await openReport(88);
     const impact = screen.getByTestId("report-section-impact");
     expect(screen.getByTestId("impact-summary")).toHaveTextContent(
-      "2 files changed; 1 other file depends on them.",
+      "2 files changed; 1 other dependent file was identified.",
     );
-    expect(within(impact).getAllByText("tests/test_checkout.py")).toHaveLength(1);
-    expect(impact).toHaveTextContent("called from");
+    expect(impact).not.toHaveTextContent("called from");
     expect(impact).not.toHaveTextContent("Unresolved");
     expect(impact).not.toHaveTextContent("Analysis detail");
     expect(impact).not.toHaveTextContent("Limitations");
+    expect(impact).not.toHaveTextContent("Why impact coverage is incomplete");
+    expect(screen.queryByTestId("impact-coverage-gaps")).not.toBeInTheDocument();
     expect(impact.querySelector("details")).toBeNull();
   });
 
@@ -247,7 +224,7 @@ describe("PullRequestReportPage", () => {
     expect(validation.querySelector("details")).toBeNull();
   });
 
-  it("does not present a conditionally ready pull request as ready and lists its conditions", async () => {
+  it("does not present a conditionally ready pull request as ready and lists concise highlights", async () => {
     await openReport(88);
     const readiness = screen.getByTestId("report-section-readiness");
     expect(readiness).toHaveTextContent("conditionally ready");
@@ -255,12 +232,12 @@ describe("PullRequestReportPage", () => {
     expect(summary).toHaveTextContent("Not ready yet");
     expect(summary).toHaveTextContent("2 conditions must be resolved");
     expect(summary).not.toHaveTextContent("No blockers, and the required evidence is present.");
-    const conditions = screen.getByTestId("readiness-conditions");
-    expect(conditions).toHaveTextContent("Conditions to resolve");
-    expect(conditions).toHaveTextContent("Test recommendation ranking is partial");
-    expect(conditions).toHaveTextContent(
+    const highlights = screen.getByTestId("readiness-highlights");
+    expect(highlights).toHaveTextContent("Test recommendation ranking is partial");
+    expect(highlights).toHaveTextContent(
       "Recommended P0 test test_checkout_reserves_inventory has no execution evidence",
     );
+    expect(readiness).not.toHaveTextContent("Conditions to resolve");
     expect(readiness.querySelector("details")).toBeNull();
   });
 
@@ -270,6 +247,7 @@ describe("PullRequestReportPage", () => {
     expect(screen.getByTestId("report-section-overview")).toHaveTextContent("Checkout Experience");
     expect(screen.getByTestId("report-section-scope")).toHaveTextContent("Out of scope");
     expect(screen.getByTestId("report-section-scope")).toHaveTextContent("shopcore/payments/gateway.py");
+    expect(screen.queryByTestId("file-scope-reasons")).not.toBeInTheDocument();
     expect(screen.getByTestId("readiness-decision")).toHaveTextContent(
       "Change is out of scope for the linked task",
     );
@@ -344,18 +322,19 @@ describe("PullRequestReportPage", () => {
     expect(screen.getByTestId("report-section-impact")).not.toHaveTextContent("Partial");
   });
 
-  it("explains a partial impact with the unresolved internal import", async () => {
+  it("keeps partial impact as a status and short summary without unresolved-import diagnostics", async () => {
     await openReport(90);
     expect(screen.getByTestId("impact-status")).toHaveTextContent("Partial");
-    const gaps = screen.getByTestId("impact-coverage-gaps");
-    expect(gaps).toHaveTextContent("Unresolved internal import");
-    expect(gaps).toHaveTextContent(
-      "shopcore/inventory.py imports shopcore.reservation_events, which could not be found",
+    expect(screen.getByTestId("impact-summary")).toHaveTextContent(
+      "1 file changed; no other dependent files were identified.",
     );
-    expect(gaps).not.toHaveTextContent(/missing|truncated|\{|\[/i);
+    const impact = screen.getByTestId("report-section-impact");
+    expect(impact).not.toHaveTextContent("Unresolved internal import");
+    expect(impact).not.toHaveTextContent("shopcore.reservation_events");
+    expect(screen.queryByTestId("impact-coverage-gaps")).not.toBeInTheDocument();
   });
 
-  it("shows an insufficient-evidence impact status without calling it partial", async () => {
+  it("shows an insufficient-evidence impact status without coverage-gap diagnostics", async () => {
     const [pr88, ...rest] = dashboard.pull_requests;
     vi.mocked(getChangeIntelligenceDashboard).mockResolvedValue({
       ...dashboard,
@@ -373,27 +352,25 @@ describe("PullRequestReportPage", () => {
     });
     await openReport(88);
     expect(screen.getByTestId("impact-status")).toHaveTextContent("Insufficient evidence");
-    expect(screen.getByTestId("impact-coverage-gaps")).toHaveTextContent("Dependency traversal was not run");
+    expect(screen.getByTestId("impact-summary")).toHaveTextContent(
+      "2 files changed; 1 other dependent file was identified.",
+    );
+    expect(screen.queryByTestId("impact-coverage-gaps")).not.toBeInTheDocument();
+    expect(screen.getByTestId("report-section-impact")).not.toHaveTextContent(
+      "Dependency traversal was not run",
+    );
   });
 
-  it("explains why each out-of-scope file does not match the task", async () => {
+  it("lists out-of-scope paths without per-file reason diagnostics", async () => {
     await openReport(91);
-    const reasons = screen.getByTestId("file-scope-reasons");
-    expect(reasons).toHaveTextContent("What the task asks for");
-    expect(reasons).toHaveTextContent("Checkout reserves seller inventory quantities.");
-    const [profile, gateway] = within(reasons).getAllByTestId("file-scope-reason");
-    expect(profile).toHaveTextContent("shopcore/customers/profile.py");
-    expect(profile).toHaveTextContent("Out of scope");
-    expect(profile).toHaveTextContent("Medium certainty");
-    expect(profile).toHaveTextContent(
-      "Added InvalidPhoneNumber (class), normalize_phone (function); Modified update_phone (function).",
-    );
-    expect(profile).toHaveTextContent("No task requirement shares words with this file’s path or diff.");
-    expect(profile).not.toHaveTextContent("Commit context");
-    expect(gateway).toHaveTextContent("Modified charge_card (function).");
-    expect(gateway).toHaveTextContent(
-      "Commit context (shared by every file in the commit, not only this one): “Retry gateway timeouts; normalize phone numbers”.",
-    );
+    const scope = screen.getByTestId("report-section-scope");
+    expect(scope).toHaveTextContent("Out of scope");
+    expect(scope).toHaveTextContent("shopcore/customers/profile.py");
+    expect(scope).toHaveTextContent("shopcore/payments/gateway.py");
+    expect(screen.queryByTestId("file-scope-reasons")).not.toBeInTheDocument();
+    expect(scope).not.toHaveTextContent("What the task asks for");
+    expect(scope).not.toHaveTextContent("Medium certainty");
+    expect(scope).not.toHaveTextContent("normalize_phone");
   });
 
   it("keeps Last analyzed distinct from Report snapshot generated with second precision", async () => {
@@ -474,30 +451,39 @@ describe("PullRequestReportPage", () => {
     expect(screen.queryByTestId("file-scope-reasons")).not.toBeInTheDocument();
   });
 
-  it("labels shared requirement words as not proof of implementation", async () => {
+  it("groups partially related paths without per-file proof diagnostics", async () => {
     const [pr88, ...rest] = dashboard.pull_requests;
-    const [file] = pr88.scope.files;
     vi.mocked(getChangeIntelligenceDashboard).mockResolvedValue({
       ...dashboard,
       pull_requests: [
-        { ...pr88, scope: { ...pr88.scope, files: [{ ...file, classification: "partially_in_scope" }] } },
+        {
+          ...pr88,
+          scope: {
+            ...pr88.scope,
+            within_scope: "partially_in_scope",
+            in_scope_paths: [],
+            partially_related_paths: ["shopcore/checkout.py"],
+            out_of_scope_paths: [],
+            uncertain_paths: [],
+          },
+        },
         ...rest,
       ],
     });
     await openReport(88);
-    const [reason] = screen.getAllByTestId("file-scope-reason");
-    expect(reason).toHaveTextContent("Partly in scope");
-    expect(reason).toHaveTextContent(
-      "Shares the words “checkout”, “inventory” with “Implement inventory reservation during checkout”.",
-    );
-    expect(reason).toHaveTextContent("Shared words alone do not show the requirement is implemented.");
+    const scope = screen.getByTestId("report-section-scope");
+    expect(scope).toHaveTextContent("Partially in scope");
+    expect(scope).toHaveTextContent("Partially related");
+    expect(scope).toHaveTextContent("shopcore/checkout.py");
+    expect(screen.queryByTestId("file-scope-reasons")).not.toBeInTheDocument();
+    expect(scope).not.toHaveTextContent("Shared words alone do not show");
   });
 
   it("uses singular wording for a single changed file", async () => {
     await openReport(90);
     expect(within(screen.getByTestId("report-section-code")).getByText("1 file")).toBeInTheDocument();
     expect(screen.getByTestId("impact-summary")).toHaveTextContent(
-      "1 file changed; no other file was found to depend on it.",
+      "1 file changed; no other dependent files were identified.",
     );
   });
 
@@ -519,13 +505,13 @@ describe("PullRequestReportPage", () => {
     expect(task).toHaveTextContent("No task is linked to this pull request");
     expect(task).toHaveTextContent("No explicit task mapping was supplied.");
     expect(screen.queryByTestId("task-details")).not.toBeInTheDocument();
-    expect(screen.getByTestId("report-section-scope")).toHaveTextContent("Task mapping was not supplied.");
+    expect(screen.getByTestId("scope-empty")).toHaveTextContent(
+      "No files were classified for this pull request.",
+    );
     expect(screen.getByTestId("report-section-impact")).toHaveTextContent("Impact analysis is unavailable.");
     expect(screen.getByTestId("report-section-overview")).toHaveTextContent("Not supplied");
-    expect(screen.getByTestId("readiness-decision")).toHaveTextContent(
-      "No confirmed blocker, but required evidence is missing.",
-    );
-    expect(screen.getByTestId("readiness-decision")).toHaveTextContent("Task mapping unavailable");
+    expect(screen.getByTestId("readiness-summary")).toHaveTextContent("Task mapping unavailable.");
+    expect(screen.getByTestId("readiness-highlights")).toHaveTextContent("Task mapping unavailable");
     expect(screen.getByTestId("report-section-tests")).toHaveTextContent("No recommended tests");
   });
 

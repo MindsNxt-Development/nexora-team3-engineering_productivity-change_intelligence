@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+
 from fastapi import Depends
 
 from app.change_intelligence.persistence.db import (
@@ -30,6 +32,11 @@ from app.change_intelligence.providers.contracts import (
     ChangeIntelligenceProviders,
     RepositorySnapshotProvider,
 )
+from app.change_intelligence.providers.data_mode import (
+    resolve_ci_data_mode,
+    create_providers_for_data_mode,
+)
+from app.change_intelligence.providers.hybrid_runtime import require_hybrid_github_client
 from app.change_intelligence.providers.mock import create_mock_providers
 from app.change_intelligence.schemas.ci_validation import ContinuousIntegrationProvider
 from app.change_intelligence.schemas.historical_reliability import (
@@ -64,15 +71,59 @@ from app.change_intelligence.storage.mapping_review_store import (
     MappingReviewStoreProtocol,
     create_in_memory_mapping_review_store,
 )
+from app.clients.github_client import GitHubClient
 from app.core.config import Settings, get_settings
 
 _mapping_review_store: MappingReviewStoreProtocol | None = None
 _analysis_report_store: object | None = None
 
 
-def get_change_intelligence_providers() -> ChangeIntelligenceProviders:
-    """Default to local deterministic providers; override to inject other sources."""
-    return create_mock_providers()
+def build_change_intelligence_providers(
+    *,
+    settings: Settings | None = None,
+    github_client: GitHubClient | None = None,
+    world: str = "unit",
+) -> ChangeIntelligenceProviders:
+    """Build the provider bundle for the active data mode.
+
+    Hybrid mode requires a live ``github_client`` (or resolves one via the
+    secure credential store). Never silently falls back to mock GitHub.
+    """
+    resolved = settings or get_settings()
+    mode = resolve_ci_data_mode(resolved)
+    client = github_client
+    if mode == "hybrid" and client is None:
+        client = require_hybrid_github_client(resolved)
+    providers, _provenance = create_providers_for_data_mode(
+        world=world,  # type: ignore[arg-type]
+        settings=resolved,
+        github_client=client,
+    )
+    return providers
+
+
+async def get_change_intelligence_providers() -> AsyncIterator[ChangeIntelligenceProviders]:
+    """Request-scoped providers from CI_DATA_MODE (default mock unit fixtures).
+
+    Hybrid mode builds a live ``GitHubClient`` from the encrypted credential
+    store and closes it when the request finishes. Missing credentials or
+    ``CI_HYBRID_REPOSITORY`` raise ``HybridConfigurationError`` (HTTP 422).
+    """
+    settings = get_settings()
+    mode = resolve_ci_data_mode(settings)
+    client: GitHubClient | None = None
+    try:
+        if mode == "hybrid":
+            client = require_hybrid_github_client(settings)
+        providers, _provenance = create_providers_for_data_mode(
+            world="unit",
+            settings=settings,
+            github_client=client,
+        )
+        yield providers
+    finally:
+        if client is not None:
+            await client.aclose()
 
 
 def get_repository_snapshot_provider(

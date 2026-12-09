@@ -12,7 +12,17 @@ from app.change_intelligence.providers.e2e_checkout_fixture import (
     UNMAPPED_PULL_REQUEST_NUMBER,
     build_checkout_source_records,
 )
-from app.change_intelligence.services.poc_dashboard import get_poc_dashboard
+from app.change_intelligence.services.poc_dashboard import (
+    clear_poc_dashboard_cache,
+    get_poc_dashboard,
+)
+
+
+@pytest.fixture(autouse=True)
+def _clear_dashboard_cache() -> None:
+    clear_poc_dashboard_cache()
+    yield
+    clear_poc_dashboard_cache()
 
 
 @pytest.mark.asyncio
@@ -23,6 +33,9 @@ async def test_poc_dashboard_lists_checkout_pull_requests_with_pipeline_decision
 
     assert set(by_number) == set(records.pull_requests)
     assert dashboard.data_source.startswith("Shopcore mock source records")
+    assert dashboard.data_mode == "mock"
+    assert dashboard.source_provenance is not None
+    assert dashboard.source_provenance.github_live_ready is False
     heads = {row.head_revision for row in dashboard.pull_requests}
     assert len(heads) == len(dashboard.pull_requests)
     for number, row in by_number.items():

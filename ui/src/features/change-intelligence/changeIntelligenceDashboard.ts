@@ -179,8 +179,24 @@ export interface ReportLocationState {
   fromList?: string;
 }
 
-export function reportPath(pullRequestNumber: number): string {
-  return `${LIST_PATH}/pull-requests/${pullRequestNumber}`;
+export function reportPath(
+  pullRequestNumber: number,
+  options?: { mode?: string | null; search?: string },
+): string {
+  const base = `${LIST_PATH}/pull-requests/${pullRequestNumber}`;
+  const params = new URLSearchParams();
+  const mode =
+    options?.mode ||
+    (options?.search
+      ? new URLSearchParams(
+          options.search.startsWith("?") ? options.search.slice(1) : options.search,
+        ).get("mode")
+      : null);
+  if (mode === "mock" || mode === "hybrid") {
+    params.set("mode", mode);
+  }
+  const query = params.toString();
+  return query ? `${base}?${query}` : base;
 }
 
 export function findPullRequest(

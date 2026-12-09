@@ -16,6 +16,7 @@ from app.change_intelligence.core.errors import (
     ChangeIntelligenceProviderUnavailable,
     ChangeIntelligenceValidationError,
 )
+from app.change_intelligence.providers.hybrid_runtime import HybridConfigurationError
 from app.change_intelligence.persistence.db import (
     ChangeIntelligenceDatabaseError,
     init_ci_db,
@@ -92,6 +93,16 @@ async def change_intelligence_not_found_handler(
 @app.exception_handler(ChangeIntelligenceValidationError)
 async def change_intelligence_validation_handler(
     _: Request, exc: ChangeIntelligenceValidationError
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=422,
+        content={"code": exc.code, "message": exc.message},
+    )
+
+
+@app.exception_handler(HybridConfigurationError)
+async def hybrid_configuration_handler(
+    _: Request, exc: HybridConfigurationError
 ) -> JSONResponse:
     return JSONResponse(
         status_code=422,

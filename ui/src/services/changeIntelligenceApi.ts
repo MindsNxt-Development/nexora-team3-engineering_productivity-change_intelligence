@@ -70,11 +70,38 @@ export function correctMappingReview(
   });
 }
 
+export type ChangeIntelligenceDataMode = "mock" | "hybrid";
+
+export interface GetDashboardParams {
+  refresh?: boolean;
+  repository?: string | null;
+  pullRequest?: number | null;
+  /** Per-request override; when omitted the API uses process CI_DATA_MODE. */
+  dataMode?: ChangeIntelligenceDataMode | null;
+}
+
 export function getChangeIntelligenceDashboard(
-  refresh = false,
+  refreshOrParams: boolean | GetDashboardParams = false,
 ): Promise<PocDashboardResponse> {
-  const query = refresh ? "?refresh=true" : "";
-  return apiRequest(`${BASE}/poc/dashboard${query}`);
+  const params: GetDashboardParams =
+    typeof refreshOrParams === "boolean"
+      ? { refresh: refreshOrParams }
+      : refreshOrParams;
+  const search = new URLSearchParams();
+  if (params.refresh) {
+    search.set("refresh", "true");
+  }
+  if (params.repository) {
+    search.set("repository", params.repository);
+  }
+  if (params.pullRequest != null) {
+    search.set("pull_request", String(params.pullRequest));
+  }
+  if (params.dataMode === "mock" || params.dataMode === "hybrid") {
+    search.set("data_mode", params.dataMode);
+  }
+  const query = search.toString();
+  return apiRequest(`${BASE}/poc/dashboard${query ? `?${query}` : ""}`);
 }
 
 export function reopenMappingReview(

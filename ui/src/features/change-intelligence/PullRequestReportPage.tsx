@@ -1,5 +1,5 @@
 import { Fragment, useMemo, type MouseEvent, type ReactNode } from "react";
-import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import { Spinner } from "@/components/common/Loading";
 import {
@@ -13,10 +13,6 @@ import {
 } from "@/features/change-intelligence/mappingReviewUtils";
 import {
   changeSummaryParts,
-  commitMessageContext,
-  dependencyEdges,
-  distinctItems,
-  edgeLabel,
   fileChangeNotes,
   fileCount,
   impactStatusLabel,
@@ -25,16 +21,12 @@ import {
   formatScore,
   riskFactors,
   riskLabel,
-  scopeClassificationLabel,
-  semanticFulfilmentLabel,
-  semanticOverallLabel,
   symbolChangeSummary,
   summarizeRecommendation,
   type FileChangeNote,
   type Readable,
 } from "@/features/change-intelligence/reportText";
 import {
-  Bullet,
   Callout,
   Chip,
   Facts,
@@ -43,12 +35,13 @@ import {
   executionTone,
   priorityTone,
   scopeTone,
-  semanticFulfilmentTone,
   sentence,
   text,
 } from "@/features/change-intelligence/reportUi";
 import { useChangeIntelligenceDashboard } from "@/features/change-intelligence/useChangeIntelligenceDashboard";
-import type { PocFileScope, PocPullRequest, PocSemanticRequirementView } from "@/types/changeIntelligence";
+import type { PocPullRequest } from "@/types/changeIntelligence";
+
+const MAX_READINESS_HIGHLIGHTS = 3;
 
 const SECTIONS = [
   { id: "overview", label: "Overview" },
@@ -69,7 +62,12 @@ interface SectionProps {
 
 export function PullRequestReportPage() {
   const { prNumber } = useParams();
-  const { dashboard, loading, error, load } = useChangeIntelligenceDashboard();
+  const [searchParams] = useSearchParams();
+  const urlMode = searchParams.get("mode");
+  const dataMode = urlMode === "hybrid" ? "hybrid" : "mock";
+  const { dashboard, loading, error, load } = useChangeIntelligenceDashboard({
+    dataMode,
+  });
   const pullRequest = dashboard ? findPullRequest(dashboard.pull_requests, prNumber) : null;
 
   return (
@@ -79,7 +77,15 @@ export function PullRequestReportPage() {
         <p className="eyebrow" data-testid="ci-breadcrumb">
           <Link to="/engineering-metrics">Engineering Productivity</Link>
           <span aria-hidden="true"> / </span>
-          <Link to={LIST_PATH}>Change Intelligence</Link>
+          <Link
+            to={
+              dataMode
+                ? `${LIST_PATH}?mode=${dataMode}`
+                : LIST_PATH
+            }
+          >
+            Change Intelligence
+          </Link>
           <span aria-hidden="true"> / </span>
           PR #{prNumber}
         </p>
@@ -119,7 +125,11 @@ export function PullRequestReportPage() {
 function BackToList() {
   const navigate = useNavigate();
   const location = useLocation();
+  const [searchParams] = useSearchParams();
   const fromList = (location.state as ReportLocationState | null)?.fromList;
+  const mode = searchParams.get("mode");
+  const fallbackSearch =
+    mode === "mock" || mode === "hybrid" ? `?mode=${mode}` : "";
 
   function onClick(event: MouseEvent<HTMLAnchorElement>) {
     if (fromList !== undefined) {
@@ -130,7 +140,7 @@ function BackToList() {
 
   return (
     <Link
-      to={`${LIST_PATH}${fromList ?? ""}`}
+      to={`${LIST_PATH}${fromList ?? fallbackSearch}`}
       className="button secondary cid-back"
       data-testid="back-to-list"
       onClick={onClick}
@@ -389,7 +399,7 @@ function FileNote({
   symbols,
 }: {
   note: FileChangeNote | undefined;
-  symbols: PocFileScope["changed_symbols"];
+  symbols: Array<{ name: string; kind?: string; change: string }>;
 }) {
   const summary = symbolChangeSummary(symbols);
   const fallbackNames = !summary && note && note.components.length > 0 ? note.components : [];
@@ -425,14 +435,12 @@ function ScopeSection({ pullRequest, readable }: SectionProps) {
     ["Uncertain", scope.uncertain_paths, "neutral"],
   ];
   const classified = groups.some(([, paths]) => paths.length > 0);
-  const related = scope.other_tasks.length + scope.declared_task_dependencies.length;
   return (
     <ReportSection
       id="scope"
       title="Scope Validation"
       status={<Chip tone={scopeTone(scope.within_scope)}>{sentence(scope.within_scope)}</Chip>}
     >
-      <p>{text(readable(scope.summary))}</p>
       {classified ? (
         <>
           <div className="cid-stats">
@@ -457,173 +465,17 @@ function ScopeSection({ pullRequest, readable }: SectionProps) {
               ))}
           </div>
         </>
-      ) : null}
-      <FileScopeReasons scope={scope} />
-      <SemanticScopePanel scope={scope} readable={readable} />
-      {scope.missing_evidence.length > 0 ? (
-        <Callout tone="warn" title="Missing scope evidence">
-          <Bullet items={distinctItems(scope.missing_evidence.map(readable))} />
-        </Callout>
-      ) : null}
-      {related > 0 ? (
-        <p className="cid-note">
-          This change is also related to {related} other task{related === 1 ? "" : "s"}.
+      ) : (
+        <p className="cid-note" data-testid="scope-empty">
+          {text(readable(scope.summary) || "No files were classified for this pull request.")}
         </p>
-      ) : null}
+      )}
     </ReportSection>
-  );
-}
-
-function SemanticScopePanel({
-  scope,
-  readable,
-}: {
-  scope: PocPullRequest["scope"];
-  readable: Readable;
-}) {
-  const semantic = scope.semantic;
-  if (!semantic || !semantic.available || semantic.requirements.length === 0) {
-    return null;
-  }
-  return (
-    <div className="cid-semantic-scope" data-testid="semantic-scope">
-      <div className="cid-semantic-scope-head">
-        <h3>Requirement fulfilment</h3>
-        <Chip tone={semanticFulfilmentTone(semantic.overall)}>
-          {semanticOverallLabel(semantic.overall)}
-        </Chip>
-      </div>
-      {semantic.summary ? <p className="cid-note">{text(readable(semantic.summary))}</p> : null}
-      <ul className="cid-semantic-list">
-        {semantic.requirements.map((item) => (
-          <SemanticRequirementRow key={`${item.classification}:${item.statement}`} item={item} />
-        ))}
-      </ul>
-    </div>
-  );
-}
-
-function SemanticRequirementRow({ item }: { item: PocSemanticRequirementView }) {
-  return (
-    <li data-testid="semantic-requirement">
-      <div className="cid-semantic-row-head">
-        <Chip tone={semanticFulfilmentTone(item.classification)}>
-          {semanticFulfilmentLabel(item.classification)}
-        </Chip>
-        <span className="cid-note">{sentence(item.certainty)} certainty</span>
-      </div>
-      <p className="cid-semantic-statement">{item.statement}</p>
-      <p>{item.explanation}</p>
-      {item.supported_behaviours.length > 0 ? (
-        <p className="cid-note">Supported: {item.supported_behaviours.join("; ")}.</p>
-      ) : null}
-      {item.unsupported_behaviours.length > 0 ? (
-        <p className="cid-note">Still unproven: {item.unsupported_behaviours.join("; ")}.</p>
-      ) : null}
-      {item.files.length > 0 ? (
-        <div className="cid-chips">
-          {item.files.map((path) => (
-            <Chip key={path} tone="neutral">
-              {path}
-            </Chip>
-          ))}
-        </div>
-      ) : null}
-      {item.symbols.length > 0 ? (
-        <p className="cid-note">Symbols: {item.symbols.join(", ")}.</p>
-      ) : null}
-      {item.direct_evidence.length > 0 ? (
-        <>
-          <h4>Direct evidence</h4>
-          <Bullet items={item.direct_evidence} />
-        </>
-      ) : null}
-      {item.indirect_evidence.length > 0 ? (
-        <>
-          <h4>Indirect dependency evidence</h4>
-          <Bullet items={item.indirect_evidence} />
-        </>
-      ) : null}
-      {item.missing_evidence.length > 0 ? (
-        <Callout tone="warn" title="Missing evidence for this requirement">
-          <Bullet items={item.missing_evidence} />
-        </Callout>
-      ) : null}
-    </li>
-  );
-}
-
-function FileScopeReasons({ scope }: { scope: PocPullRequest["scope"] }) {
-  const files = scope.files.filter((file) => file.classification !== "in_scope");
-  if (files.length === 0) {
-    return null;
-  }
-  return (
-    <div className="cid-file-scope" data-testid="file-scope-reasons">
-      {scope.task_requirements.length > 0 ? (
-        <>
-          <h3>What the task asks for</h3>
-          <Bullet items={scope.task_requirements} />
-        </>
-      ) : null}
-      <h3>Why {files.length === 1 ? "this file was" : "these files were"} not classified in scope</h3>
-      <ul className="cid-file-scope-list">
-        {files.map((file) => (
-          <FileScopeReason key={file.path} file={file} hasRequirements={scope.task_requirements.length > 0} />
-        ))}
-      </ul>
-    </div>
-  );
-}
-
-function FileScopeReason({ file, hasRequirements }: { file: PocFileScope; hasRequirements: boolean }) {
-  const reasons: ReactNode[] = [];
-  const symbols = symbolChangeSummary(file.changed_symbols, { includeKind: true });
-  if (symbols) {
-    reasons.push(<>{symbols}.</>);
-  }
-  const commitContext = commitMessageContext(file.commit_messages);
-  if (commitContext) {
-    reasons.push(<>{commitContext}</>);
-  }
-  if (file.matched_requirements.length > 0) {
-    for (const match of file.matched_requirements) {
-      reasons.push(
-        <>
-          Shares the words {match.shared_terms.map((term) => `“${term}”`).join(", ")} with “{match.statement}”.
-          Shared words alone do not show the requirement is implemented.
-        </>,
-      );
-    }
-  } else if (hasRequirements) {
-    reasons.push(<>No task requirement shares words with this file’s path or diff.</>);
-  }
-  for (const reason of file.uncertainty_reasons) {
-    reasons.push(<>{sentence(reason)}.</>);
-  }
-  return (
-    <li data-testid="file-scope-reason">
-      <div className="cid-file-scope-head">
-        <code>{file.path}</code>
-        <Chip tone={file.classification === "out_of_scope" ? "bad" : file.classification === "uncertain" ? "neutral" : "warn"}>
-          {scopeClassificationLabel(file.classification)}
-        </Chip>
-        <span className="cid-note">{sentence(file.certainty)} certainty</span>
-      </div>
-      {reasons.length > 0 ? (
-        <ul>
-          {reasons.map((reason, index) => (
-            <li key={index}>{reason}</li>
-          ))}
-        </ul>
-      ) : null}
-    </li>
   );
 }
 
 function ImpactSection({ pullRequest, readable }: SectionProps) {
   const impact = pullRequest.impact;
-  const edges = dependencyEdges(impact.edges);
   const summary = impactSummary(pullRequest);
   return (
     <ReportSection
@@ -635,39 +487,13 @@ function ImpactSection({ pullRequest, readable }: SectionProps) {
         </Chip>
       }
     >
-      {summary ? <p data-testid="impact-summary">{summary}</p> : null}
-      {impact.status === "partial" || impact.status === "insufficient_evidence" ? (
-        <Callout
-          tone="warn"
-          title={impact.status === "partial" ? "Why impact coverage is incomplete" : "Why impact cannot be assessed"}
-        >
-          <div data-testid="impact-coverage-gaps">
-            {impact.status_explanation ? <p>{readable(impact.status_explanation)}</p> : null}
-            {impact.coverage_gaps.length > 0 ? (
-              <ul className="cid-bullets">
-                {impact.coverage_gaps.map((gap) => (
-                  <li key={`${gap.kind}-${gap.items.join(",")}`}>
-                    <strong>{gap.label}:</strong> {gap.explanation}
-                  </li>
-                ))}
-              </ul>
-            ) : null}
-          </div>
-        </Callout>
-      ) : null}
-      {!impact.available ? (
-        <p className="cid-note">{text(readable(impact.explanation))}</p>
-      ) : edges.length > 0 ? (
-        <ul className="cid-flow">
-          {edges.map((edge) => (
-            <li key={`${edge.changed_path}-${edge.relationship}-${edge.impacted_path}`}>
-              <code>{edge.changed_path ?? "Changed file not named"}</code>
-              <span className="cid-flow-kind">{edgeLabel(edge)}</span>
-              <code>{edge.impacted_path}</code>
-            </li>
-          ))}
-        </ul>
-      ) : null}
+      {summary ? (
+        <p data-testid="impact-summary">{summary}</p>
+      ) : (
+        <p className="cid-note" data-testid="impact-summary">
+          {text(readable(impact.explanation) || "Impact analysis is unavailable.")}
+        </p>
+      )}
     </ReportSection>
   );
 }
@@ -870,21 +696,61 @@ function ValidationSection({ pullRequest }: SectionProps) {
   );
 }
 
-function decisionSummary(status: string, blockers: number, conditions: number): string {
+function conciseReadinessExplanation(
+  readiness: PocPullRequest["readiness"],
+  readable: Readable,
+): string {
+  const status = readiness.status || "";
+  const blockers = readiness.blockers.length;
+  const conditions = readiness.conditions.length;
   switch (status) {
     case "ready":
       return "No blockers, and the required evidence is present.";
     case "conditionally_ready":
-      return `Not ready yet: no blockers were found, but ${conditions} ${conditions === 1 ? "condition must" : "conditions must"} be resolved before this pull request is ready.`;
+      return `Not ready yet: ${conditions} ${conditions === 1 ? "condition must" : "conditions must"} be resolved.`;
     case "not_ready":
       return `${blockers} confirmed blocking ${blockers === 1 ? "issue prevents" : "issues prevent"} this pull request from being ready.`;
+    case "insufficient_evidence": {
+      const titles = readiness.missing_evidence
+        .map((item) => readable(item.title).trim())
+        .filter(Boolean)
+        .slice(0, 2);
+      if (titles.length > 0) {
+        return `${titles.join("; ")}.`;
+      }
+      return "Required analysis evidence is incomplete.";
+    }
     default:
       return "No confirmed blocker, but required evidence is missing.";
   }
 }
 
+function readinessHighlights(
+  readiness: PocPullRequest["readiness"],
+): { title: string; tone: "bad" | "warn"; group: "blockers" | "missing" | "conditions" }[] {
+  const items: { title: string; tone: "bad" | "warn"; group: "blockers" | "missing" | "conditions" }[] = [];
+  for (const item of readiness.blockers) {
+    items.push({ title: item.title, tone: "bad", group: "blockers" });
+  }
+  for (const item of readiness.missing_evidence) {
+    items.push({ title: item.title, tone: "warn", group: "missing" });
+  }
+  for (const item of readiness.conditions) {
+    items.push({ title: item.title, tone: "warn", group: "conditions" });
+  }
+  return items.slice(0, MAX_READINESS_HIGHLIGHTS);
+}
+
 function ReadinessSection({ pullRequest, readable }: SectionProps) {
   const readiness = pullRequest.readiness;
+  const highlights = readiness.available && readiness.status ? readinessHighlights(readiness) : [];
+  const hasBlockers = highlights.some((item) => item.group === "blockers");
+  const hasMissing = highlights.some((item) => item.group === "missing");
+  const highlightTitle = hasBlockers
+    ? "Blocking issues"
+    : hasMissing
+      ? "Missing evidence"
+      : "Key conditions";
   return (
     <ReportSection
       id="readiness"
@@ -898,50 +764,21 @@ function ReadinessSection({ pullRequest, readable }: SectionProps) {
       ) : (
         <div className="cid-stack" data-testid="readiness-decision">
           <p data-testid="readiness-summary">
-            {decisionSummary(readiness.status, readiness.blockers.length, readiness.conditions.length)}
+            {conciseReadinessExplanation(readiness, readable)}
           </p>
-          {readiness.blockers.length > 0 ? (
-            <Callout tone="bad" title="Blocking issues">
-              <DecisionItems items={readiness.blockers} readable={readable} />
+          {highlights.length > 0 ? (
+            <Callout tone={hasBlockers ? "bad" : "warn"} title={highlightTitle}>
+              <ul className="cid-evidence" data-testid="readiness-highlights">
+                {highlights.map((item) => (
+                  <li key={`${item.group}:${item.title}`}>
+                    <strong>{readable(item.title)}</strong>
+                  </li>
+                ))}
+              </ul>
             </Callout>
-          ) : null}
-          {readiness.missing_evidence.length > 0 ? (
-            <Callout tone="warn" title="Missing evidence">
-              <DecisionItems items={readiness.missing_evidence} readable={readable} />
-            </Callout>
-          ) : null}
-          {readiness.conditions.length > 0 ? (
-            <div data-testid="readiness-conditions">
-              <Callout tone="warn" title="Conditions to resolve">
-                <DecisionItems items={readiness.conditions} readable={readable} />
-              </Callout>
-            </div>
           ) : null}
         </div>
       )}
     </ReportSection>
-  );
-}
-
-function DecisionItems({
-  items,
-  readable,
-}: {
-  items: { title: string; detail: string }[];
-  readable: Readable;
-}) {
-  return (
-    <ul className="cid-evidence">
-      {items.map((item) => {
-        const title = readable(item.title);
-        const detail = readable(item.detail);
-        return (
-          <li key={`${item.title}-${item.detail}`}>
-            <strong>{title}</strong>
-            {detail && detail !== title ? <p>{detail}</p> : null}
-          </li>
-        );
-      })}
-    </ul>
   );
 }

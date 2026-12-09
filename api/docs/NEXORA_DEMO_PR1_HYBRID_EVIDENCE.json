@@ -1,0 +1,183 @@
+{
+  "started_at": "2026-12-09T16:27:06.958815+00:00",
+  "repository": "Nishty-00/nexora-change-intelligence-demo",
+  "mapped_pr": 1,
+  "mapped_task": "team2:task:consume-reserved-inventory-after-payment",
+  "expected_assignee": "team1:employee:emp-srushti-001",
+  "expected_github_login": "Nishty-00",
+  "stages": [
+    {
+      "stage": "credential_store",
+      "elapsed_seconds": 0.007,
+      "connected": true,
+      "organisation": "MindsNxt-Development",
+      "message": "2 GitHub connection(s) configured."
+    },
+    {
+      "stage": "fail_closed_no_client",
+      "elapsed_seconds": 0.0,
+      "message": "Hybrid mode requires a live GitHubClient. Passing github_client=None is not allowed (no mock GitHub fallback)."
+    },
+    {
+      "stage": "live_credentials",
+      "elapsed_seconds": 1.437,
+      "credential_source": "gh_auth_token_user_owned_repo",
+      "store_client_error": "Hybrid mode requires an encrypted PAT connection for organisation 'nishty-00' (from CI_HYBRID_REPOSITORY=nishty-00/nexora-change-intelligence-demo). Connected organisations: ['MindsNxt-Development', 'indiacollab']. Connect the matching organisation \u2014 do not rely on another org's token."
+    },
+    {
+      "stage": "hybrid_di",
+      "elapsed_seconds": 0.0,
+      "github": "live",
+      "team1": "mock",
+      "team2": "mock",
+      "pull_request": "LivePullRequestProvider",
+      "snapshot": "LiveRepositorySnapshotProvider",
+      "checks": "LiveContinuousIntegrationProvider"
+    },
+    {
+      "stage": "task_mapping",
+      "elapsed_seconds": 0.0,
+      "mapped_status": "resolved",
+      "mapped_task": "team2:task:consume-reserved-inventory-after-payment",
+      "assignee": "team1:employee:emp-srushti-001"
+    },
+    {
+      "stage": "github_identity_link",
+      "elapsed_seconds": 0.0,
+      "github_login": "Nishty-00",
+      "linked_employee_id": "team1:employee:emp-srushti-001"
+    },
+    {
+      "stage": "live_pr_bundle",
+      "elapsed_seconds": 3.257,
+      "title": "Consume reserved inventory after successful payment",
+      "creator_login": "Nishty-00",
+      "commit_authors": [
+        "Nishty-00"
+      ],
+      "base_branch": "main",
+      "head_branch": "feature/consume-inventory-after-payment",
+      "base_sha": "5bab280ff6e9f370eaaf6ce4b66731855ef5811c",
+      "head_sha": "756f25d54cb6e06be12b0f540333345eedc1497f",
+      "changed_files": [
+        "app/services/checkout_service.py",
+        "app/services/inventory_service.py",
+        "tests/integration/test_checkout_flow.py",
+        "tests/unit/test_checkout_service.py",
+        "tests/unit/test_inventory_service.py"
+      ],
+      "file_count": 5
+    },
+    {
+      "stage": "checks",
+      "elapsed_seconds": 0.473,
+      "availability": "partial",
+      "check_count": 0,
+      "limitations": [
+        "Required-check configuration not fetched (branch protection out of scope)",
+        "Missing required-check configuration must not be treated as all-clear",
+        "Live GitHub Checks evidence only \u2014 Statuses API not merged in Phase 4",
+        "No check runs returned for this revision",
+        "Empty check list is not proof that validation passed"
+      ]
+    },
+    {
+      "stage": "modules_1_12",
+      "elapsed_seconds": 12.488,
+      "pr": 1,
+      "task_id": "team2:task:consume-reserved-inventory-after-payment",
+      "association_method": "team2_provider",
+      "association_status": "resolved",
+      "assignee": "team1:employee:emp-srushti-001",
+      "creator_employee": "team1:employee:ravi-menon",
+      "changed_files": [
+        "app/services/checkout_service.py",
+        "app/services/inventory_service.py",
+        "tests/integration/test_checkout_flow.py",
+        "tests/unit/test_checkout_service.py",
+        "tests/unit/test_inventory_service.py"
+      ],
+      "stages": {
+        "context": "completed",
+        "code_change": "completed",
+        "impact": "completed",
+        "risk": "completed",
+        "tests": "completed",
+        "validation": "completed",
+        "readiness": "completed"
+      },
+      "stage_reasons": {},
+      "has_code_change": true,
+      "has_impact": true,
+      "impact_status": "partial",
+      "has_risk": true,
+      "risk_level": "insufficient_evidence",
+      "has_tests": true,
+      "test_recommendation_count": 0,
+      "has_validation": true,
+      "validation_provider_status": "partial",
+      "validation_evidence_completeness": "partial",
+      "has_readiness": true,
+      "readiness_status": "insufficient_evidence",
+      "report_sections": 10,
+      "scope": {
+        "classification": "partially_addressed",
+        "requirement_count": 6,
+        "evidence": [
+          {
+            "requirement_id": "req:title:team2:task:consume-reserved-inventory-after-payment",
+            "classification": "ambiguous"
+          },
+          {
+            "requirement_id": "req:description:team2:task:consume-reserved-inventory-after-payment",
+            "classification": "partially_implements"
+          },
+          {
+            "requirement_id": "req:ac:team2:task:consume-reserved-inventory-after-payment:1",
+            "classification": "ambiguous"
+          },
+          {
+            "requirement_id": "req:ac:team2:task:consume-reserved-inventory-after-payment:2",
+            "classification": "ambiguous"
+          },
+          {
+            "requirement_id": "req:ac:team2:task:consume-reserved-inventory-after-payment:3",
+            "classification": "related_supporting"
+          },
+          {
+            "requirement_id": "req:ac:team2:task:consume-reserved-inventory-after-payment:4",
+            "classification": "related_supporting"
+          }
+        ]
+      },
+      "limitations": [
+        "Module 12 records precomputed Module 1\u201311 results and does not execute missing upstream stages.",
+        "A persisted snapshot does not approve, merge, deploy, or run tests."
+      ]
+    },
+    {
+      "stage": "dashboard",
+      "elapsed_seconds": 34.583,
+      "github": "live",
+      "data_mode": "hybrid",
+      "data_source": "Hybrid mode: mock Team 1 / Team 2 + live GitHub (PRs, snapshots, Checks; explicit PR\u2192task mapping)",
+      "selected_pr": 1,
+      "repository": "Nishty-00/nexora-change-intelligence-demo",
+      "pull_request_count": 1
+    }
+  ],
+  "requirements": {
+    "pat_via_encrypted_store": "PASS",
+    "fail_closed_no_client": "PASS",
+    "hybrid_di_live_providers": "PASS",
+    "explicit_pr_task_mapping": "PASS",
+    "explicit_github_employee_link": "PASS",
+    "live_pr_diff": "PASS",
+    "checks_conservative": "PASS",
+    "modules_1_12_live_evidence": "PASS",
+    "dashboard_provenance": "PASS"
+  },
+  "errors": [],
+  "finished_at": "2026-12-09T16:27:59.215631+00:00",
+  "total_elapsed_seconds": 52.252
+}

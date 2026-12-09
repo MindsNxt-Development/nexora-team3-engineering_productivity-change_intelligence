@@ -38,9 +38,20 @@ logger = logging.getLogger(__name__)
 _TRANSIENT_STATUS_CODES = frozenset({502, 503, 504})
 
 
+OWNER_TYPE_ORGANISATION = "organisation"
+OWNER_TYPE_USER = "user"
+
+
 @dataclass(frozen=True, slots=True)
 class OrganisationAccessResult:
-    """Outcome of organisation access checks against GitHub."""
+    """Outcome of GitHub owner access checks (organisation or personal account).
+
+    ``owner_type`` distinguishes organisation membership from personal-account
+    ownership. ``membership_verified`` remains True only for organisation
+    membership. Persistable personal-account connections set ``owner_type`` to
+    ``user`` with a populated ``organisation`` payload that carries the user
+    login (compatibility with the stored ``organisation`` field).
+    """
 
     user: dict[str, Any]
     organisation: dict[str, Any]
@@ -48,6 +59,14 @@ class OrganisationAccessResult:
     membership_verified: bool
     access_notes: str
     eligible_organisations: tuple[OrganisationOption, ...] = ()
+    owner_type: str = OWNER_TYPE_ORGANISATION
+
+    @property
+    def access_verified(self) -> bool:
+        """True when the result is ready to persist as a connection."""
+        if self.owner_type == OWNER_TYPE_USER:
+            return bool(str(self.organisation.get("login") or "").strip())
+        return self.membership_verified
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,6 +76,23 @@ class OrganisationDiscoveryResult:
     user: dict[str, Any]
     eligible_organisations: tuple[OrganisationOption, ...]
     memberships_by_login: dict[str, dict[str, Any]]
+
+
+@dataclass(frozen=True, slots=True)
+class RepositoryAccessResult:
+    """Outcome of repository-scoped permission checks for a PAT."""
+
+    owner: str
+    repository: str
+    full_name: str
+    private: bool
+    authenticated_login: str | None
+    can_read_metadata: bool
+    can_read_contents: bool
+    can_read_pull_requests: bool
+    can_read_checks: bool
+    access_notes: str
+    limitations: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -280,6 +316,13 @@ class GitHubClient:
                 "to retrieve workflow YAML and other repository files. Grant "
                 "Contents: Read on the fine-grained PAT for the target repositories."
             )
+        if response.status_code == 403 and "/check-runs" in path:
+            raise GitHubPermissionError(
+                "GitHub token lacks repository Checks: Read permission required "
+                "to retrieve check runs for CI validation evidence. Grant Checks: Read "
+                "on the fine-grained PAT for the target repositories. Missing Checks "
+                "evidence must not be treated as passing."
+            )
         if response.status_code == 403:
             raise GitHubPermissionError()
         if response.status_code == 404:
@@ -349,6 +392,14 @@ class GitHubClient:
             return NotFoundError(
                 "Repository file or directory was not found or is not accessible "
                 "with this token."
+            )
+        if "/git/trees/" in path:
+            return NotFoundError(
+                "Git tree was not found or is not accessible with this token."
+            )
+        if "/check-runs" in path:
+            return NotFoundError(
+                "Check runs were not found or Checks are not accessible with this token."
             )
         if "/compare/" in path:
             return NotFoundError(
@@ -600,6 +651,26 @@ class GitHubClient:
             raise GitHubAPIError("Unexpected GitHub pull request reviews response.")
         return payload, has_next_page(response.headers.get("Link"))
 
+    async def list_pull_request_commits(
+        self,
+        owner: str,
+        repo: str,
+        pull_number: int,
+        *,
+        page: int = 1,
+        per_page: int = 30,
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """GET /repos/{owner}/{repo}/pulls/{pull_number}/commits — one page."""
+        response = await self.request(
+            "GET",
+            f"/repos/{owner}/{repo}/pulls/{pull_number}/commits",
+            params=github_list_params(page=page, per_page=per_page),
+        )
+        payload = response.json()
+        if not isinstance(payload, list):
+            raise GitHubAPIError("Unexpected GitHub pull request commits response.")
+        return payload, has_next_page(response.headers.get("Link"))
+
     async def list_issue_timeline(
         self,
         owner: str,
@@ -802,6 +873,97 @@ class GitHubClient:
             raw=payload,
         )
 
+    async def get_commit(self, owner: str, repo: str, ref: str) -> dict[str, Any]:
+        """GET /repos/{owner}/{repo}/commits/{ref} — commit metadata including tree SHA."""
+        owner_ref = owner.strip()
+        repo_ref = repo.strip()
+        commit_ref = str(ref or "").strip()
+        if not owner_ref or not repo_ref or not commit_ref:
+            raise GitHubValidationError(
+                "Owner, repository, and commit ref are required to fetch a commit."
+            )
+        encoded_ref = quote(commit_ref, safe="")
+        response = await self.request(
+            "GET",
+            f"/repos/{owner_ref}/{repo_ref}/commits/{encoded_ref}",
+        )
+        payload = response.json()
+        if not isinstance(payload, dict):
+            raise GitHubAPIError("Unexpected GitHub commit response.")
+        return payload
+
+    async def get_git_tree(
+        self,
+        owner: str,
+        repo: str,
+        tree_sha: str,
+        *,
+        recursive: bool = True,
+    ) -> dict[str, Any]:
+        """GET /repos/{owner}/{repo}/git/trees/{tree_sha}.
+
+        When ``recursive`` is true, GitHub may set ``truncated: true`` for large
+        trees — callers must treat that as incomplete inventory, never as full.
+        """
+        owner_ref = owner.strip()
+        repo_ref = repo.strip()
+        sha = str(tree_sha or "").strip()
+        if not owner_ref or not repo_ref or not sha:
+            raise GitHubValidationError(
+                "Owner, repository, and tree SHA are required to fetch a git tree."
+            )
+        params: dict[str, Any] | None = {"recursive": "1"} if recursive else None
+        response = await self.request(
+            "GET",
+            f"/repos/{owner_ref}/{repo_ref}/git/trees/{quote(sha, safe='')}",
+            params=params,
+        )
+        payload = response.json()
+        if not isinstance(payload, dict):
+            raise GitHubAPIError("Unexpected GitHub git tree response.")
+        return payload
+
+    async def list_check_runs_for_ref(
+        self,
+        owner: str,
+        repo: str,
+        ref: str,
+        *,
+        page: int = 1,
+        per_page: int = 100,
+        filter: str = "latest",
+    ) -> tuple[list[dict[str, Any]], bool, int | None]:
+        """GET /repos/{owner}/{repo}/commits/{ref}/check-runs — one page.
+
+        Returns ``(check_runs, has_next, total_count)``. Requires Checks: Read
+        (or equivalent). Does not invent required-check configuration.
+        """
+        owner_ref = owner.strip()
+        repo_ref = repo.strip()
+        commit_ref = str(ref or "").strip()
+        if not owner_ref or not repo_ref or not commit_ref:
+            raise GitHubValidationError(
+                "Owner, repository, and commit ref are required to list check runs."
+            )
+        response = await self.request(
+            "GET",
+            f"/repos/{owner_ref}/{repo_ref}/commits/{quote(commit_ref, safe='')}/check-runs",
+            params=github_list_params(
+                page=page,
+                per_page=per_page,
+                extra={"filter": filter} if filter else None,
+            ),
+        )
+        payload = response.json()
+        if not isinstance(payload, dict):
+            raise GitHubAPIError("Unexpected GitHub check-runs response.")
+        runs = payload.get("check_runs")
+        if not isinstance(runs, list):
+            raise GitHubAPIError("Unexpected GitHub check-runs payload.")
+        total_raw = payload.get("total_count")
+        total_count = int(total_raw) if isinstance(total_raw, int) else None
+        return runs, has_next_page(response.headers.get("Link")), total_count
+
     async def compare_commits(
         self,
         owner: str,
@@ -893,7 +1055,12 @@ class GitHubClient:
         return memberships
 
     async def discover_eligible_organisations(self) -> OrganisationDiscoveryResult:
-        """Validate the PAT and discover active organisation memberships."""
+        """Validate the PAT and discover active organisation memberships.
+
+        An empty organisation list is allowed: personal-account PATs may have
+        zero organisation memberships. Callers that require an organisation
+        must handle emptiness explicitly (see ``validate_organisation_access``).
+        """
         user = await self.get_authenticated_user()
         memberships = await self.list_active_organisation_memberships()
 
@@ -921,12 +1088,10 @@ class GitHubClient:
                 name=str(org_details.get("name") or organization.get("login") or login)
                 or None,
                 role=str(membership.get("role") or "") or None,
+                owner_type=OWNER_TYPE_ORGANISATION,
             )
             eligible.append(option)
             memberships_by_login[option.login.lower()] = membership
-
-        if not eligible:
-            raise GitHubNoEligibleOrganisationError()
 
         # Stable, deterministic ordering for UI selection.
         eligible.sort(key=lambda item: item.login.lower())
@@ -936,15 +1101,67 @@ class GitHubClient:
             memberships_by_login=memberships_by_login,
         )
 
+    def _personal_account_option(self, user: dict[str, Any]) -> OrganisationOption | None:
+        login = str(user.get("login") or "").strip()
+        if not login:
+            return None
+        name = str(user.get("name") or login).strip() or login
+        return OrganisationOption(
+            login=login,
+            name=name,
+            role="owner",
+            owner_type=OWNER_TYPE_USER,
+        )
+
+    def _personal_account_access_result(
+        self,
+        *,
+        user: dict[str, Any],
+        eligible_organisations: tuple[OrganisationOption, ...],
+    ) -> OrganisationAccessResult:
+        option = self._personal_account_option(user)
+        if option is None:
+            raise GitHubAuthError(
+                "GitHub authenticated user identity could not be resolved from this token."
+            )
+        # Compatibility: store personal login in the organisation payload/fields.
+        organisation = {
+            "login": option.login,
+            "name": option.name or option.login,
+            "type": "User",
+        }
+        notes = (
+            f"Personal GitHub account verified for {option.login}. "
+            "Organisation membership is not required for personal-account repository owners."
+        )
+        return OrganisationAccessResult(
+            user=user,
+            organisation=organisation,
+            membership=None,
+            membership_verified=False,
+            access_notes=notes,
+            eligible_organisations=eligible_organisations,
+            owner_type=OWNER_TYPE_USER,
+        )
+
     async def validate_organisation_access(
         self,
         org: str | None = None,
         *,
         discovery: OrganisationDiscoveryResult | None = None,
     ) -> OrganisationAccessResult:
-        """Validate PAT and resolve organisation access via membership discovery."""
+        """Validate PAT and resolve organisation or personal-account access."""
         discovered = discovery or await self.discover_eligible_organisations()
         eligible = discovered.eligible_organisations
+        user_login = str(discovered.user.get("login") or "").strip()
+        personal_option = self._personal_account_option(discovered.user)
+
+        # Explicit selection of the authenticated personal account.
+        if org and user_login and org.strip().casefold() == user_login.casefold():
+            return self._personal_account_access_result(
+                user=discovered.user,
+                eligible_organisations=eligible,
+            )
 
         if org:
             selected_login = org.strip()
@@ -956,21 +1173,42 @@ class GitHubClient:
                 raise GitHubOrganisationNotFoundError(
                     "Selected organisation is not an eligible active membership for this token."
                 )
-        elif len(eligible) == 1:
-            match = eligible[0]
-        else:
-            # Caller must present selection UI; do not auto-pick arbitrarily.
-            return OrganisationAccessResult(
+        elif len(eligible) == 0:
+            # No organisation memberships — connect as the personal account.
+            if personal_option is None:
+                raise GitHubNoEligibleOrganisationError()
+            return self._personal_account_access_result(
                 user=discovered.user,
-                organisation={},
-                membership=None,
-                membership_verified=False,
-                access_notes=(
-                    f"Multiple eligible organisations detected ({len(eligible)}). "
-                    "Select one organisation to complete the connection."
-                ),
                 eligible_organisations=eligible,
             )
+        else:
+            # One or more organisations: auto-pick only when a single organisation
+            # is eligible and no distinct personal-account owner is available.
+            # Otherwise present selection so personal-account repositories remain
+            # connectable even when the PAT also has organisation memberships.
+            selection_options = list(eligible)
+            if personal_option is not None and not any(
+                item.login.casefold() == personal_option.login.casefold()
+                for item in selection_options
+            ):
+                selection_options.append(personal_option)
+
+            if len(selection_options) == 1:
+                match = selection_options[0]
+            else:
+                selection_options.sort(key=lambda item: item.login.lower())
+                return OrganisationAccessResult(
+                    user=discovered.user,
+                    organisation={},
+                    membership=None,
+                    membership_verified=False,
+                    access_notes=(
+                        f"Multiple eligible GitHub owners detected ({len(selection_options)}). "
+                        "Select one organisation or personal account to complete the connection."
+                    ),
+                    eligible_organisations=tuple(selection_options),
+                    owner_type=OWNER_TYPE_ORGANISATION,
+                )
 
         membership = discovered.memberships_by_login.get(match.login.lower())
         organisation = await self.get_organisation(match.login)
@@ -985,4 +1223,142 @@ class GitHubClient:
             membership_verified=True,
             access_notes=notes,
             eligible_organisations=eligible,
+            owner_type=OWNER_TYPE_ORGANISATION,
+        )
+
+    async def list_authenticated_user_repositories(
+        self,
+        *,
+        page: int = 1,
+        per_page: int = 30,
+        affiliation: str = "owner,collaborator",
+        sort: str = "updated",
+        direction: str = "desc",
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """GET /user/repos — repositories visible to the authenticated account."""
+        response = await self.request(
+            "GET",
+            "/user/repos",
+            params=github_list_params(
+                page=page,
+                per_page=per_page,
+                extra={
+                    "affiliation": affiliation,
+                    "sort": sort,
+                    "direction": direction,
+                },
+            ),
+        )
+        payload = response.json()
+        if not isinstance(payload, list):
+            raise GitHubAPIError("Unexpected GitHub user repositories response.")
+        return payload, has_next_page(response.headers.get("Link"))
+
+    async def validate_repository_access(
+        self, owner: str, repo: str
+    ) -> RepositoryAccessResult:
+        """Verify repository metadata/contents/PR/Checks access for this PAT.
+
+        Missing Checks permission is recorded as a limitation — never treated as
+        successful CI validation.
+        """
+        owner_login = (owner or "").strip()
+        repo_name = (repo or "").strip()
+        if not owner_login or not repo_name:
+            raise GitHubValidationError("Repository owner and name are required.")
+
+        user: dict[str, Any] | None = None
+        try:
+            user = await self.get_authenticated_user()
+        except GitHubAuthError:
+            raise
+        except Exception:
+            user = None
+        authenticated_login = str((user or {}).get("login") or "").strip() or None
+
+        limitations: list[str] = []
+        can_meta = False
+        can_contents = False
+        can_prs = False
+        can_checks = False
+        private = False
+        full_name = f"{owner_login}/{repo_name}"
+
+        try:
+            repository = await self.get_repository(owner_login, repo_name)
+            can_meta = True
+            private = bool(repository.get("private"))
+            full_name = str(repository.get("full_name") or full_name)
+            default_branch = str(repository.get("default_branch") or "").strip() or None
+        except NotFoundError as exc:
+            raise NotFoundError(
+                f"Repository '{full_name}' was not found or is not accessible with this token."
+            ) from exc
+        except GitHubPermissionError as exc:
+            raise GitHubPermissionError(
+                f"This token cannot read repository metadata for '{full_name}'."
+            ) from exc
+
+        # Contents: list root of default branch when known.
+        try:
+            if default_branch:
+                await self.request(
+                    "GET",
+                    f"/repos/{owner_login}/{repo_name}/contents/",
+                    params={"ref": default_branch},
+                )
+            else:
+                await self.request("GET", f"/repos/{owner_login}/{repo_name}/contents/")
+            can_contents = True
+        except (GitHubPermissionError, NotFoundError, GitHubAPIError):
+            limitations.append(
+                f"Contents: Read is unavailable for '{full_name}'. "
+                "Repository file snapshots may be incomplete."
+            )
+
+        try:
+            await self.request(
+                "GET",
+                f"/repos/{owner_login}/{repo_name}/pulls",
+                params=github_list_params(page=1, per_page=1, extra={"state": "all"}),
+            )
+            can_prs = True
+        except (GitHubPermissionError, NotFoundError, GitHubAPIError):
+            limitations.append(
+                f"Pull requests are not readable for '{full_name}' with this token."
+            )
+
+        try:
+            # Probe Checks API; empty results are fine — 403 means missing scope.
+            await self.request(
+                "GET",
+                f"/repos/{owner_login}/{repo_name}/commits/"
+                f"{quote((default_branch or 'HEAD'), safe='')}/check-runs",
+                params={"per_page": 1},
+            )
+            can_checks = True
+        except (GitHubPermissionError, NotFoundError, GitHubAPIError):
+            can_checks = False
+            limitations.append(
+                "Checks: Read is unavailable. Missing Checks permission must not be "
+                "treated as passing CI validation."
+            )
+
+        notes = (
+            f"Repository access verified for {full_name} "
+            f"(metadata={can_meta}, contents={can_contents}, "
+            f"pull_requests={can_prs}, checks={can_checks})."
+        )
+        return RepositoryAccessResult(
+            owner=owner_login,
+            repository=repo_name,
+            full_name=full_name,
+            private=private,
+            authenticated_login=authenticated_login,
+            can_read_metadata=can_meta,
+            can_read_contents=can_contents,
+            can_read_pull_requests=can_prs,
+            can_read_checks=can_checks,
+            access_notes=notes,
+            limitations=tuple(limitations),
         )

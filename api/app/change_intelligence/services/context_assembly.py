@@ -932,12 +932,32 @@ class ChangeIntelligenceService:
                 pull_request_issues_by_id.setdefault(issue.source_id, []).append(issue)
 
         task_id = task.task_id
+        # Live GitHub providers enumerate every PR in the allowlisted repository.
+        # Fetching a full bundle for each one hangs hybrid Modules 1–12. Pre-resolve
+        # associations cheaply and only hydrate bundles for PRs linked to this task.
+        # Mock providers keep the previous behaviour (branch-metadata discovery).
+        from app.change_intelligence.providers.github_live import LivePullRequestProvider
+
+        live_github = isinstance(self.providers.pull_request, LivePullRequestProvider)
         for pull_request in pull_requests:
             if pull_request.pull_request_id == target_bundle.pull_request.pull_request_id:
                 quality_issues.extend(
                     pull_request_issues_by_id.get(pull_request.pull_request_id, [])
                 )
                 continue
+            if live_github:
+                prefilter = await self.relationship_mapping.resolve_task_for_pull_request(
+                    pull_request,
+                    self.providers.project_task,
+                    requested_at=requested_at,
+                )
+                linked_to_task = (
+                    (prefilter.task is not None and prefilter.task.task_id == task_id)
+                    or task_id in prefilter.context.candidate_task_ids
+                    or any(ref.task_id == task_id for ref in pull_request.task_references)
+                )
+                if not linked_to_task:
+                    continue
             try:
                 linked_bundle = await self.providers.pull_request.get_pull_request_bundle(
                     pull_request.repository_id, pull_request.number

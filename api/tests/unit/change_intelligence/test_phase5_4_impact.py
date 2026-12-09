@@ -537,7 +537,9 @@ def test_no_public_impact_route_and_di_wires() -> None:
         for p in paths
     )
     reset_mapping_review_store_for_tests()
-    providers = get_change_intelligence_providers()
+    from app.change_intelligence.api.dependencies import build_change_intelligence_providers
+
+    providers = build_change_intelligence_providers()
     snapshot = get_repository_snapshot_provider(providers)
     extraction = get_dependency_extraction_service(snapshot)
     store = get_mapping_review_store()

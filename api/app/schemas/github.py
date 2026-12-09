@@ -77,6 +77,8 @@ class OrganisationOption(BaseModel):
     login: str
     name: str | None = None
     role: str | None = None
+    # Additive: "organisation" (default) or "user" for personal-account owners.
+    owner_type: str = "organisation"
 
 
 class GitHubConnectionSummary(BaseModel):
@@ -89,6 +91,8 @@ class GitHubConnectionSummary(BaseModel):
     membership_verified: bool = False
     last_validated_at: str | None = None
     status: str = "connected"
+    # Additive: "organisation" (default) or "user".
+    owner_type: str = "organisation"
 
 
 class GitHubStatusResponse(BaseModel):
@@ -103,6 +107,7 @@ class GitHubStatusResponse(BaseModel):
     eligible_organisations: list[OrganisationOption] = Field(default_factory=list)
     connections: list[GitHubConnectionSummary] = Field(default_factory=list)
     connection_id: str | None = None
+    owner_type: str | None = None
 
 
 class GitHubConnectionsResponse(BaseModel):
@@ -123,3 +128,4 @@ class GitHubValidationResponse(BaseModel):
     selection_required: bool = False
     connection_id: str | None = None
     status: str | None = None
+    owner_type: str | None = None

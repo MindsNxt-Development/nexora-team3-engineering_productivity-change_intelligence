@@ -134,7 +134,49 @@ def test_connect_expired_pat(client: TestClient, mock_validate: AsyncMock) -> No
     )
 
 
-def test_connect_no_eligible_organisation(
+def _personal_account_result() -> OrganisationAccessResult:
+    return OrganisationAccessResult(
+        user={"login": "Nishty-00", "name": "Srushti"},
+        organisation={"login": "Nishty-00", "name": "Srushti", "type": "User"},
+        membership=None,
+        membership_verified=False,
+        access_notes=(
+            "Personal GitHub account verified for Nishty-00. "
+            "Organisation membership is not required for personal-account repository owners."
+        ),
+        eligible_organisations=(),
+        owner_type="user",
+    )
+
+
+def test_connect_personal_account_without_organisations(
+    client: TestClient,
+    mock_validate: AsyncMock,
+    settings: Settings,
+) -> None:
+    mock_validate.return_value = _personal_account_result()
+    response = client.post(
+        "/api/v1/integrations/github/connect",
+        json={"personal_access_token": PAT},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["connected"] is True
+    assert body["organisation"] == "Nishty-00"
+    assert body["account_login"] == "Nishty-00"
+    assert body["owner_type"] == "user"
+    assert body["membership_verified"] is False
+    assert PAT not in response.text
+    assert settings.credentials_path.exists()
+    store = CredentialStore(settings)
+    stored = store.load()
+    assert stored is not None
+    assert stored.owner_type == "user"
+    assert stored.organisation == "Nishty-00"
+    assert PAT.encode() not in settings.credentials_path.read_bytes()
+
+
+def test_connect_no_identity_still_rejected(
     client: TestClient, mock_validate: AsyncMock, settings: Settings
 ) -> None:
     mock_validate.side_effect = GitHubNoEligibleOrganisationError()

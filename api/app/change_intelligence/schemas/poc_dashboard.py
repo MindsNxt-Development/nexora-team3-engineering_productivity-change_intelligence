@@ -321,6 +321,28 @@ class PocPullRequest(BaseModel):
     model_explanations: PocModelExplanations = Field(default_factory=PocModelExplanations)
 
 
+class PocDataSourceProvenance(BaseModel):
+    """Which systems back the POC dashboard provider bundle (Hybrid Phase 1)."""
+
+    data_mode: Literal["mock", "hybrid"]
+    team1: Literal["mock", "live"] = "mock"
+    team2: Literal["mock", "live"] = "mock"
+    github: Literal["mock", "live"] = "mock"
+    github_live_ready: bool = False
+    provider_world: Literal["unit", "poc"] = "poc"
+    hybrid_repository: str | None = None
+    summary: str = ""
+
+
+class PocDashboardSelection(BaseModel):
+    """Repository / pull-request selection shown on the POC dashboard."""
+
+    repository: str | None = None
+    pull_request_number: int | None = None
+    available_repositories: list[str] = Field(default_factory=list)
+    available_pull_request_numbers: list[int] = Field(default_factory=list)
+
+
 class PocDashboardResponse(BaseModel):
     last_run_at: datetime | None = Field(
         default=None, description="Latest analysis run across the listed pull requests"
@@ -329,5 +351,12 @@ class PocDashboardResponse(BaseModel):
         default=None, description="Latest report snapshot generation time"
     )
     data_source: str
+    data_mode: Literal["mock", "hybrid"] = "mock"
+    source_provenance: PocDataSourceProvenance | None = None
+    selection: PocDashboardSelection | None = None
+    evidence_limitations: list[str] = Field(
+        default_factory=list,
+        description="Per-source evidence limitations for the active data mode",
+    )
     hierarchy_notes: list[str] = Field(default_factory=list)
     pull_requests: list[PocPullRequest] = Field(default_factory=list)

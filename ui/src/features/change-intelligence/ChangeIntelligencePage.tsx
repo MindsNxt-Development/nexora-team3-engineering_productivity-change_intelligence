@@ -19,10 +19,10 @@ import {
   type ListState,
   type ReportLocationState,
 } from "@/features/change-intelligence/changeIntelligenceDashboard";
-import { formatAnalysisDateTime } from "@/features/change-intelligence/mappingReviewUtils";
 import { fileCount, formatScore } from "@/features/change-intelligence/reportText";
 import { StatusBadge } from "@/features/change-intelligence/reportUi";
 import { useChangeIntelligenceDashboard } from "@/features/change-intelligence/useChangeIntelligenceDashboard";
+import type { ChangeIntelligenceDataMode } from "@/services/changeIntelligenceApi";
 import type { PocPullRequest } from "@/types/changeIntelligence";
 
 const KPI_CARDS = [
@@ -33,13 +33,51 @@ const KPI_CARDS = [
   { key: "insufficient_evidence", label: "Insufficient Evidence", tone: "evidence" },
 ] as const;
 
+function parseDataMode(raw: string | null): ChangeIntelligenceDataMode | null {
+  return raw === "mock" || raw === "hybrid" ? raw : null;
+}
+
+function preserveDashboardParams(
+  params: URLSearchParams,
+  current: URLSearchParams,
+): URLSearchParams {
+  const mode = parseDataMode(current.get("mode"));
+  if (mode) {
+    params.set("mode", mode);
+  }
+  const repository = current.get("repository");
+  if (repository) {
+    params.set("repository", repository);
+  }
+  const pullRequest = current.get("pull_request");
+  if (pullRequest) {
+    params.set("pull_request", pullRequest);
+  }
+  return params;
+}
+
 export function ChangeIntelligencePage() {
-  const { dashboard, loading, refreshing, error, load } = useChangeIntelligenceDashboard();
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const location = useLocation();
   const listState = useMemo(() => listStateFromParams(searchParams), [searchParams]);
   const { selection, query, page } = listState;
+  const repositoryFilter = searchParams.get("repository");
+  const pullRequestFilter = (() => {
+    const raw = searchParams.get("pull_request");
+    if (!raw) return null;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed >= 1 ? parsed : null;
+  })();
+  // UI always selects an explicit mode so list/report share one cache key and
+  // the API override is used (process CI_DATA_MODE stays the omit-fallback).
+  const activeDataMode: ChangeIntelligenceDataMode =
+    parseDataMode(searchParams.get("mode")) ?? "mock";
+  const { dashboard, loading, refreshing, error, load } = useChangeIntelligenceDashboard({
+    repository: repositoryFilter,
+    pullRequest: pullRequestFilter,
+    dataMode: activeDataMode,
+  });
 
   const items = dashboard?.pull_requests ?? [];
   const activeSelection = useMemo(() => sanitizeSelection(items, selection), [items, selection]);
@@ -58,22 +96,34 @@ export function ChangeIntelligencePage() {
   const rows = pageItems(visible, safePage);
 
   function updateList(next: Partial<ListState>) {
-    setSearchParams(listStateToParams({ ...listState, ...next }), { replace: true });
+    setSearchParams(
+      preserveDashboardParams(listStateToParams({ ...listState, ...next }), searchParams),
+      { replace: true },
+    );
   }
 
   function updateSelection(next: HierarchySelection) {
     updateList({ selection: sanitizeSelection(items, next), page: 1 });
   }
 
+  function setDataMode(mode: ChangeIntelligenceDataMode) {
+    const next = new URLSearchParams(searchParams);
+    next.set("mode", mode);
+    // Repository catalogues differ by mode — reset selection filters.
+    next.delete("repository");
+    next.delete("pull_request");
+    setSearchParams(next, { replace: true });
+  }
+
   function openReport(row: PocPullRequest) {
     const state: ReportLocationState = { fromList: location.search };
-    navigate(reportPath(row.pull_request_number), { state });
+    navigate(reportPath(row.pull_request_number, { mode: activeDataMode }), { state });
   }
 
   return (
     <section className="ci-mapping-page cid-page" data-testid="change-intelligence-page">
-      <header className="connection-header insights-header">
-        <div>
+      <header className="cid-dashboard-header" data-testid="ci-dashboard-header">
+        <div className="cid-dashboard-header-copy">
           <p className="eyebrow" data-testid="ci-breadcrumb">
             <Link to="/engineering-metrics">Engineering Productivity</Link>
             <span aria-hidden="true"> / </span>
@@ -83,12 +133,6 @@ export function ChangeIntelligencePage() {
           <p className="muted">AI-assisted change analysis for pull requests.</p>
         </div>
         <div className="ci-header-actions">
-          <span className="cid-poc" data-testid="poc-badge">
-            POC – Mock Data
-          </span>
-          <p className="muted" data-testid="analysis-timestamp">
-            Last analyzed {formatAnalysisDateTime(dashboard?.last_run_at)}
-          </p>
           <RefreshIndicator active={refreshing} />
           <button
             type="button"
@@ -103,6 +147,83 @@ export function ChangeIntelligencePage() {
           </button>
         </div>
       </header>
+
+      <div className="cid-repo-filters" data-testid="repository-pr-filters">
+        <label className="field cid-repo-filter">
+          <span>Data mode</span>
+          <select
+            data-testid="filter-data-mode"
+            aria-label="Data mode"
+            value={activeDataMode}
+            onChange={(event) => setDataMode(event.target.value as ChangeIntelligenceDataMode)}
+          >
+            <option value="mock">Mock POC</option>
+            <option value="hybrid">Hybrid (Live GitHub)</option>
+          </select>
+        </label>
+        {dashboard?.selection ? (
+          <>
+            <label className="field cid-repo-filter">
+              <span>Repository</span>
+              <select
+                data-testid="filter-repository"
+                aria-label="Repository"
+                value={repositoryFilter ?? dashboard.selection.repository ?? ""}
+                onChange={(event) => {
+                  const next = new URLSearchParams(searchParams);
+                  const value = event.target.value;
+                  if (value) next.set("repository", value);
+                  else next.delete("repository");
+                  next.delete("pull_request");
+                  if (activeDataMode) next.set("mode", activeDataMode);
+                  setSearchParams(next, { replace: true });
+                }}
+              >
+                {(dashboard.selection.available_repositories.length
+                  ? dashboard.selection.available_repositories
+                  : ([dashboard.selection.repository].filter(Boolean) as string[])
+                ).map((name) => (
+                  <option key={name} value={name} title={name}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field cid-repo-filter">
+              <span>Pull request</span>
+              <select
+                data-testid="filter-pull-request"
+                aria-label="Pull request"
+                value={pullRequestFilter != null ? String(pullRequestFilter) : ""}
+                onChange={(event) => {
+                  const next = new URLSearchParams(searchParams);
+                  const value = event.target.value;
+                  if (value) next.set("pull_request", value);
+                  else next.delete("pull_request");
+                  if (activeDataMode) next.set("mode", activeDataMode);
+                  setSearchParams(next, { replace: true });
+                }}
+              >
+                <option value="">All pull requests</option>
+                {dashboard.selection.available_pull_request_numbers.map((number) => (
+                  <option key={number} value={number}>
+                    #{number}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </>
+        ) : (
+          <>
+            <div className="cid-repo-filter cid-repo-filter-placeholder" aria-hidden="true" />
+            <div className="cid-repo-filter cid-repo-filter-placeholder" aria-hidden="true" />
+          </>
+        )}
+      </div>
+      <p className="cid-mode-active" data-testid="active-data-mode">
+        Active mode:{" "}
+        <strong>{activeDataMode === "hybrid" ? "Hybrid (Live GitHub)" : "Mock POC"}</strong>
+      </p>
 
       <div className="insights-filters ci-filters" data-testid="hierarchy-filters">
         <Filter
@@ -177,7 +298,7 @@ export function ChangeIntelligencePage() {
       {loading && !dashboard ? (
         <div className="cid-loading" data-testid="ci-loading">
           <Spinner />
-          <p>Running change analysis on the mock pull requests.</p>
+          <p>Running change analysis for the selected data mode.</p>
         </div>
       ) : (
         <section className="cid-list" aria-label="Pull requests" data-testid="pr-list">
@@ -215,7 +336,12 @@ export function ChangeIntelligencePage() {
                 </thead>
                 <tbody>
                   {rows.map((row) => (
-                    <PullRequestRow key={row.id} row={row} onOpen={() => openReport(row)} />
+                    <PullRequestRow
+                      key={row.id}
+                      row={row}
+                      dataMode={activeDataMode}
+                      onOpen={() => openReport(row)}
+                    />
                   ))}
                 </tbody>
               </table>
@@ -285,7 +411,15 @@ function Filter({
   );
 }
 
-function PullRequestRow({ row, onOpen }: { row: PocPullRequest; onOpen: () => void }) {
+function PullRequestRow({
+  row,
+  onOpen,
+  dataMode,
+}: {
+  row: PocPullRequest;
+  onOpen: () => void;
+  dataMode: ChangeIntelligenceDataMode;
+}) {
   function openFromLink(event: MouseEvent<HTMLAnchorElement>) {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) {
       event.stopPropagation();
@@ -300,7 +434,7 @@ function PullRequestRow({ row, onOpen }: { row: PocPullRequest; onOpen: () => vo
     <tr data-testid={`pr-row-${row.pull_request_number}`} onClick={onOpen}>
       <td>
         <Link
-          to={reportPath(row.pull_request_number)}
+          to={reportPath(row.pull_request_number, { mode: dataMode })}
           className="cid-pr-link"
           aria-label={`Open the report for pull request #${row.pull_request_number}`}
           onClick={openFromLink}

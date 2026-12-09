@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from hashlib import sha1
+from typing import TYPE_CHECKING, Any
 
 from app.change_intelligence.analysis.change_detection import (
     change_summary_fingerprint,
@@ -45,8 +46,10 @@ from app.change_intelligence.schemas.repository_snapshot import (
     SnapshotFileAvailability,
     SnapshotResultStatus,
 )
-from app.change_intelligence.services.change_analysis import ChangeAnalysisService
 from app.llm.service import LLMService
+
+if TYPE_CHECKING:
+    from app.change_intelligence.services.change_analysis import ChangeAnalysisService
 
 
 def _analysis_id(*parts: str) -> str:
@@ -89,7 +92,7 @@ class RepositoryImpactService:
         snapshot_provider: RepositorySnapshotProvider,
         extraction_service: DependencyExtractionService | None = None,
         *,
-        change_analysis_service: ChangeAnalysisService | None = None,
+        change_analysis_service: ChangeAnalysisService | Any | None = None,
         traversal_limits: TraversalLimits | None = None,
         scope_llm: LLMService | None = None,
     ) -> None:
@@ -156,11 +159,40 @@ class RepositoryImpactService:
                 task_id=task_id,
             )
 
+        # When the caller did not supply an explicit path set, reuse the capped
+        # extraction path set. Never re-fetch the full recursive inventory
+        # file-by-file — that hangs hybrid live analysis on large repositories.
+        content_paths = paths
+        if content_paths is None:
+            content_paths = sorted(
+                set(base_extraction.analyzed_files)
+                | set(head_extraction.analyzed_files)
+                | set(base_extraction.skipped_files)
+                | set(head_extraction.skipped_files)
+                | set(base_extraction.coverage.missing_files)
+                | set(head_extraction.coverage.missing_files)
+                | set(base_extraction.coverage.truncated_files)
+                | set(head_extraction.coverage.truncated_files)
+                | set(base_extraction.coverage.binary_files)
+                | set(head_extraction.coverage.binary_files)
+                | set(base_extraction.coverage.unsupported_files)
+                | set(head_extraction.coverage.unsupported_files)
+            )
+            if (
+                base_extraction.coverage.inventory_path_count
+                > len(content_paths)
+                or head_extraction.coverage.inventory_path_count > len(content_paths)
+            ):
+                limitations.append(
+                    "Base/head content snapshots are limited to the extraction path "
+                    "set; files outside that set were not re-fetched for change "
+                    "detection (incomplete inventory must not be treated as empty)."
+                )
         content_maps = await self._load_content_maps(
             repository_id=repository_id,
             base_revision=base_revision,
             head_revision=head_revision,
-            paths=paths,
+            paths=content_paths,
         )
         change_summary = detect_base_head_changes(
             repository_id=repository_id,
@@ -383,18 +415,21 @@ class RepositoryImpactService:
         head_revision: str,
         paths: list[str] | None,
     ) -> dict[str, dict]:
-        base_inv = await self._snapshots.list_paths(
-            RepositoryPathInventoryRequest(
-                repository_id=repository_id, revision=base_revision
-            )
-        )
-        head_inv = await self._snapshots.list_paths(
-            RepositoryPathInventoryRequest(
-                repository_id=repository_id, revision=head_revision
-            )
-        )
         selected = paths
         if selected is None:
+            # Last-resort fallback only. Callers should pass extraction-scoped paths
+            # (see analyze()). Full-inventory Contents fetches are not safe for
+            # large live GitHub repositories.
+            base_inv = await self._snapshots.list_paths(
+                RepositoryPathInventoryRequest(
+                    repository_id=repository_id, revision=base_revision
+                )
+            )
+            head_inv = await self._snapshots.list_paths(
+                RepositoryPathInventoryRequest(
+                    repository_id=repository_id, revision=head_revision
+                )
+            )
             selected = sorted(set(base_inv.paths) | set(head_inv.paths))
 
         base_snap = await self._snapshots.get_snapshot(

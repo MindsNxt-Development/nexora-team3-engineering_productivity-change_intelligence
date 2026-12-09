@@ -1,9 +1,12 @@
 /** TypeScript contracts for Module 1 GitHub integration APIs (multi-PAT). */
 
+export type GitHubOwnerType = "organisation" | "user";
+
 export interface OrganisationOption {
   login: string;
   name: string | null;
   role: string | null;
+  owner_type?: GitHubOwnerType;
 }
 
 export interface GitHubConnectionSummary {
@@ -14,6 +17,7 @@ export interface GitHubConnectionSummary {
   membership_verified: boolean;
   last_validated_at: string | null;
   status: string;
+  owner_type?: GitHubOwnerType;
 }
 
 export interface GitHubStatus {
@@ -28,6 +32,7 @@ export interface GitHubStatus {
   eligible_organisations?: OrganisationOption[];
   connections?: GitHubConnectionSummary[];
   connection_id?: string | null;
+  owner_type?: GitHubOwnerType | null;
 }
 
 export interface GitHubConnectionsResponse {
@@ -59,6 +64,7 @@ export interface GitHubValidationResponse {
   selection_required?: boolean;
   connection_id?: string | null;
   status?: string | null;
+  owner_type?: GitHubOwnerType | null;
 }
 
 export interface ApiErrorBody {

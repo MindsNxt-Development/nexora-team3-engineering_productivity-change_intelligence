@@ -33,10 +33,28 @@ function formatTimestamp(value: string | null): string | null {
 }
 
 function organisationLabel(option: OrganisationOption): string {
+  const kind = option.owner_type === "user" ? "personal account" : "organisation";
   if (option.name && option.name !== option.login) {
-    return `${option.name} (${option.login})`;
+    return `${option.name} (${option.login}) · ${kind}`;
   }
-  return option.login;
+  return `${option.login} · ${kind}`;
+}
+
+function ownerDisplayName(connection: {
+  organisation_name?: string | null;
+  organisation?: string | null;
+  account_login?: string | null;
+  owner_type?: string | null;
+}): string {
+  const label =
+    connection.organisation_name ||
+    connection.organisation ||
+    connection.account_login ||
+    "GitHub";
+  if (connection.owner_type === "user") {
+    return `${label} (personal account)`;
+  }
+  return label;
 }
 
 function connectionStatusTone(
@@ -93,6 +111,7 @@ function deriveConnections(status: GitHubStatus | null): GitHubConnectionSummary
         membership_verified: status.membership_verified,
         last_validated_at: status.last_validated_at,
         status: status.connection_status || "connected",
+        owner_type: status.owner_type || "organisation",
       },
     ];
   }
@@ -113,7 +132,7 @@ function deriveConnectionHealth(
     return {
       label: "Pending",
       tone: "warning",
-      detail: "Organisation selection required to finish connecting.",
+      detail: "Owner selection required to finish connecting.",
     };
   }
   if (connections.length === 0) {
@@ -244,7 +263,12 @@ export function GitHubConnectionPage() {
     clearSelectionState();
     setSuccessMessage(
       next.message ||
-        `Connected to ${next.organisation_name || next.organisation || "GitHub organisation"}.`,
+        `Connected to ${ownerDisplayName({
+          organisation_name: next.organisation_name,
+          organisation: next.organisation,
+          account_login: next.account_login,
+          owner_type: next.owner_type,
+        })}.`,
     );
   }
 
@@ -260,7 +284,7 @@ export function GitHubConnectionPage() {
     }
 
     if (selectionRequired && !selectedOrganisation) {
-      setFormError("Select a GitHub organisation to continue.");
+      setFormError("Select a GitHub organisation or personal account to continue.");
       return;
     }
 
@@ -276,7 +300,7 @@ export function GitHubConnectionPage() {
       );
     } catch (err) {
       setFormError(
-        err instanceof ApiError ? err.message : "Unable to connect GitHub organisation.",
+        err instanceof ApiError ? err.message : "Unable to connect GitHub.",
       );
     } finally {
       setConnecting(false);
@@ -394,8 +418,8 @@ export function GitHubConnectionPage() {
       >
         <article className="connection-overview-card connection-overview-orgs">
           <div className="connection-overview-copy">
-            <p className="connection-overview-label">Connected organisations</p>
-            <p className="connection-overview-hint">Unique organisations linked via PAT</p>
+            <p className="connection-overview-label">Connected owners</p>
+            <p className="connection-overview-hint">Unique organisations or personal accounts</p>
           </div>
           <div className="connection-overview-metric">
             <span className="connection-overview-icon" aria-hidden="true">
@@ -453,9 +477,9 @@ export function GitHubConnectionPage() {
       <section className="connection-card" data-testid="connection-status">
         <div className="connection-section-header">
           <div>
-            <h2>Connected organisations</h2>
+            <h2>Connected GitHub owners</h2>
             <p className="muted">
-              Manage personal access tokens and organisation access for Nexora analytics.
+              Manage personal access tokens for organisations and personal accounts.
             </p>
           </div>
         </div>
@@ -490,12 +514,13 @@ export function GitHubConnectionPage() {
                           </span>
                           <div>
                             <strong className="connection-item-name">
-                              {connection.organisation_name ||
-                                connection.organisation ||
-                                "GitHub organisation"}
+                              {ownerDisplayName(connection)}
                             </strong>
                             <p className="connection-item-org muted">
-                              {connection.organisation || "Organisation unavailable"}
+                              {connection.organisation || "Owner unavailable"}
+                              {connection.owner_type === "user"
+                                ? " · personal account"
+                                : " · organisation"}
                             </p>
                           </div>
                         </div>
@@ -513,8 +538,16 @@ export function GitHubConnectionPage() {
                       </div>
                       <dl className="connection-item-meta">
                         <div>
-                          <dt>GitHub account</dt>
+                          <dt>Authenticated account</dt>
                           <dd>{connection.account_login || "—"}</dd>
+                        </div>
+                        <div>
+                          <dt>Owner type</dt>
+                          <dd>
+                            {connection.owner_type === "user"
+                              ? "Personal account"
+                              : "Organisation"}
+                          </dd>
                         </div>
                         <div>
                           <dt>Last validated</dt>
@@ -554,19 +587,19 @@ export function GitHubConnectionPage() {
           </ul>
         ) : selectionRequired ? (
           <div className="connection-empty" data-testid="connection-empty">
-            <h3>Finish organisation selection</h3>
+            <h3>Finish owner selection</h3>
             <p className="muted">
-              Multiple eligible organisations were detected
-              {selectionAccountLogin ? ` for ${selectionAccountLogin}` : ""}. Choose one below to
-              complete the connection.
+              Multiple eligible GitHub owners were detected
+              {selectionAccountLogin ? ` for ${selectionAccountLogin}` : ""}. Choose an
+              organisation or personal account below to complete the connection.
             </p>
           </div>
         ) : (
           <div className="connection-empty" data-testid="connection-empty">
             <h3>No GitHub connections yet</h3>
             <p className="muted">
-              Add a fine-grained personal access token to connect an organisation. Repository
-              discovery stays on the Repositories screen.
+              Add a fine-grained personal access token to connect a GitHub organisation or personal
+              account. Repository discovery stays on the Repositories screen.
             </p>
           </div>
         )}
@@ -581,7 +614,7 @@ export function GitHubConnectionPage() {
             <div className="connection-list-header">
               <h3>
                 {selectionRequired
-                  ? "Select organisation"
+                  ? "Select GitHub owner"
                   : hasConnections
                     ? "Add GitHub connection"
                     : "Connect with a personal access token"}
@@ -624,7 +657,7 @@ export function GitHubConnectionPage() {
 
             {selectionRequired ? (
               <label className="field" data-testid="organisation-select">
-                <span>Select organisation</span>
+                <span>Select organisation or personal account</span>
                 <select
                   name="organisation"
                   value={selectedOrganisation}
@@ -633,14 +666,14 @@ export function GitHubConnectionPage() {
                   required
                 >
                   {eligibleOrganisations.map((option) => (
-                    <option key={option.login} value={option.login}>
+                    <option key={`${option.owner_type || "organisation"}:${option.login}`} value={option.login}>
                       {organisationLabel(option)}
                     </option>
                   ))}
                 </select>
                 <span className="field-hint muted">
-                  The organisation name is never typed manually. Choose from organisations detected
-                  for this token.
+                  Owner names are never typed manually. Choose from organisations or the personal
+                  account detected for this token.
                 </span>
               </label>
             ) : null}

@@ -81,6 +81,32 @@ class Settings(BaseSettings):
     ci_database_pool_size: int = Field(default=5, ge=1, le=50)
     ci_database_max_overflow: int = Field(default=10, ge=0, le=50)
     ci_database_pool_timeout_seconds: float = Field(default=30.0, ge=1.0, le=300.0)
+    # Hybrid POC — data-mode switch (mock default).
+    ci_data_mode: str = Field(
+        default="mock",
+        description=(
+            "Change Intelligence data mode: 'mock' (default) or 'hybrid'. "
+            "Hybrid keeps mock Team 1 / Team 2 and requires a live GitHubClient "
+            "(PRs, snapshots, Checks) plus CI_HYBRID_REPOSITORY — no silent mock "
+            "GitHub fallback. Invalid values raise."
+        ),
+    )
+    ci_hybrid_repository: str = Field(
+        default="",
+        description=(
+            "Required owner/name for the dedicated Hybrid GitHub test repository when "
+            "CI_DATA_MODE=hybrid. Live discovery is limited to this allowlist."
+        ),
+    )
+    ci_hybrid_pr_task_map: str = Field(
+        default="",
+        description=(
+            "JSON explicit live PR → mock Team 2 task map for hybrid mode. "
+            'Example: {"acme/checkout#42":"team2:task:ci-fixture"} or '
+            '[{"repository":"acme/checkout","pull_request":42,"task_ids":["team2:task:ci-fixture"]}]. '
+            "Empty means all live PRs are unmapped. Never inferred from titles/authors."
+        ),
+    )
     # Phase 2 — persist live catalogue discoveries into SQLite (write-through).
     catalogue_persist_enabled: bool = Field(
         default=True,
@@ -259,6 +285,14 @@ class Settings(BaseSettings):
             raise ValueError(
                 "CI_DATABASE_URL is required when CI_MAPPING_STORE_BACKEND=postgresql."
             )
+        return raw
+
+    @property
+    def resolved_ci_data_mode(self) -> str:
+        """Return 'mock' or 'hybrid' after normalizing CI_DATA_MODE."""
+        raw = (self.ci_data_mode or "mock").strip().lower()
+        if raw not in {"mock", "hybrid"}:
+            raise ValueError("CI_DATA_MODE must be one of: mock, hybrid.")
         return raw
 
 

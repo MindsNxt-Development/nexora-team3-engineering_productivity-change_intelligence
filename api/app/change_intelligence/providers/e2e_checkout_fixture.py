@@ -112,6 +112,20 @@ CONTRIBUTOR_EMPLOYEE_ID = "team1:employee:dana-li"
 TASK_ID = "team2:task:checkout-inventory-reservation"
 TASK_B_ID = "team2:task:marketplace-seller-inventory-reservation"
 
+# Nexora Demo Technologies — mock identity for live hybrid demo PR validation.
+# Department/role are configuration labels (not inferred from GitHub actors).
+NEXORA_DEMO_ORGANIZATION_ID = "team1:org:nexora-demo-technologies"
+NEXORA_DEMO_DEPARTMENT = "Engineering"
+NEXORA_DEMO_BACKEND_TEAM_ID = "team1:team:backend-engineering"
+SRUSHTI_EMPLOYEE_ID = "team1:employee:emp-srushti-001"
+SRUSHTI_ROLE = "Python Backend Engineer"
+SRUSHTI_GITHUB_LOGIN = "Nishty-00"
+CONSUME_INVENTORY_TASK_ID = "team2:task:consume-reserved-inventory-after-payment"
+# Explicit GitHub-login → Team 1 employee links. Never inferred from PR metadata.
+GITHUB_EMPLOYEE_IDENTITY_LINKS: dict[str, str] = {
+    SRUSHTI_GITHUB_LOGIN: SRUSHTI_EMPLOYEE_ID,
+}
+
 PULL_REQUEST_NUMBER = 88
 UNMAPPED_PULL_REQUEST_NUMBER = 89
 FAILED_CHECK_PULL_REQUEST_NUMBER = 90
@@ -496,6 +510,10 @@ class CheckoutSourceRecords:
     ci_runs: dict[int, CIRunRecord]
     required_check_names: list[str]
     history: list[HistoricalReliabilityEvent] | None
+    # Additional Team 1 organizations (e.g. Nexora Demo Technologies).
+    additional_organizations: list[OrganizationContext] = field(default_factory=list)
+    # Explicit GitHub login → Team 1 employee_id. Configuration-owned only.
+    github_employee_identity_links: dict[str, str] = field(default_factory=dict)
 
     def head_revision(self, number: int) -> str | None:
         record = self.pull_requests.get(number)
@@ -603,6 +621,12 @@ def build_checkout_source_records(
             name="Commerce Platform",
             lead_employee_id=TASK_CREATOR_ID,
         ),
+        TeamContext(
+            team_id=NEXORA_DEMO_BACKEND_TEAM_ID,
+            organization_id=ORGANIZATION_ID,
+            name="Backend Engineering",
+            lead_employee_id=TASK_CREATOR_ID,
+        ),
     ]
     employees = {
         item.employee_id: item
@@ -612,6 +636,18 @@ def build_checkout_source_records(
             _employee(PAIRING_EMPLOYEE_ID, "Sam Ortiz", [CHECKOUT_TEAM_ID], TASK_CREATOR_ID),
             _employee(CONTRIBUTOR_EMPLOYEE_ID, "Dana Li", [PLATFORM_TEAM_ID], TASK_CREATOR_ID),
             _employee(TASK_CREATOR_ID, "Ravi Menon", [PLATFORM_TEAM_ID], None),
+            EmployeeContext(
+                employee_id=SRUSHTI_EMPLOYEE_ID,
+                # Same org as Shopcore Commerce so task assignee resolution succeeds;
+                # Nexora Demo Technologies remains listed as an additional organization.
+                organization_id=ORGANIZATION_ID,
+                display_name="Srushti",
+                email="srushti@nexora-demo.example",
+                manager_employee_id=TASK_CREATOR_ID,
+                active=True,
+                created_at=SOURCE_TIME - timedelta(days=120),
+                team_ids=[NEXORA_DEMO_BACKEND_TEAM_ID],
+            ),
         )
     }
     project = ProjectContext(
@@ -659,6 +695,27 @@ def build_checkout_source_records(
             created_by_employee_id=TASK_CREATOR_ID,
             updated_at=SOURCE_TIME,
         ),
+        CONSUME_INVENTORY_TASK_ID: TaskContext(
+            task_id=CONSUME_INVENTORY_TASK_ID,
+            project_id=PROJECT_ID,
+            repository_ids=[REPOSITORY_ID],
+            title="Consume reserved inventory after successful payment",
+            description=(
+                "When payment succeeds, consume the reserved inventory for every order "
+                "line. When payment fails, release all reservations and preserve available "
+                "stock. Inventory consumption must be transactional."
+            ),
+            acceptance_criteria=[
+                "Successful payment consumes reserved inventory for every order line.",
+                "Failed payment releases all reservations.",
+                "Partial inventory consumption failures roll back the transaction.",
+                "The order is marked PAID only after successful inventory consumption.",
+            ],
+            status="in_progress",
+            assignee_employee_id=SRUSHTI_EMPLOYEE_ID,
+            created_by_employee_id=TASK_CREATOR_ID,
+            updated_at=SOURCE_TIME,
+        ),
     }
     task_activity = {
         TASK_ID: [
@@ -681,6 +738,20 @@ def build_checkout_source_records(
                 actor_employee_id=TASK_CREATOR_ID,
                 new_assignee_employee_id=EMPLOYEE_B_ID,
                 summary="Assigned the marketplace seller reservation task.",
+            )
+        ],
+        CONSUME_INVENTORY_TASK_ID: [
+            TaskActivityContext(
+                activity_id="team2:activity:consume-inventory-assigned",
+                task_id=CONSUME_INVENTORY_TASK_ID,
+                activity_type="assignment",
+                occurred_at=SOURCE_TIME - timedelta(days=2),
+                actor_employee_id=TASK_CREATOR_ID,
+                new_assignee_employee_id=SRUSHTI_EMPLOYEE_ID,
+                summary=(
+                    f"Assigned consume-inventory task to Srushti "
+                    f"({SRUSHTI_ROLE}, {NEXORA_DEMO_DEPARTMENT})."
+                ),
             )
         ],
     }
@@ -940,6 +1011,14 @@ def build_checkout_source_records(
             domain="shopcore.example",
             created_at=SOURCE_TIME - timedelta(days=900),
         ),
+        additional_organizations=[
+            OrganizationContext(
+                organization_id=NEXORA_DEMO_ORGANIZATION_ID,
+                name="Nexora Demo Technologies",
+                domain="nexora-demo.example",
+                created_at=SOURCE_TIME - timedelta(days=200),
+            )
+        ],
         teams=teams,
         employees=employees,
         projects={PROJECT_ID: project},
@@ -959,6 +1038,7 @@ def build_checkout_source_records(
         ci_runs=ci_runs,
         required_check_names=[REQUIRED_CHECK],
         history=history if selected.historical_available else None,
+        github_employee_identity_links=dict(GITHUB_EMPLOYEE_IDENTITY_LINKS),
     )
 
 
@@ -994,11 +1074,15 @@ class _CheckoutSources:
         self._options = options
 
     async def list_organizations(self) -> list[OrganizationContext]:
-        return [self._records.organization]
+        return [self._records.organization, *self._records.additional_organizations]
 
     async def get_organization(self, organization_id: str) -> OrganizationContext | None:
-        organization = self._records.organization
-        return organization if organization.organization_id == organization_id else None
+        if self._records.organization.organization_id == organization_id:
+            return self._records.organization
+        for organization in self._records.additional_organizations:
+            if organization.organization_id == organization_id:
+                return organization
+        return None
 
     async def list_teams(self, organization_id: str | None = None) -> list[TeamContext]:
         return [
@@ -1016,6 +1100,13 @@ class _CheckoutSources:
 
     async def get_employee(self, employee_id: str) -> EmployeeContext | None:
         return self._records.employees.get(employee_id)
+
+    def resolve_employee_for_github_login(self, github_login: str) -> str | None:
+        """Return the explicitly configured Team 1 employee for a GitHub login."""
+        login = (github_login or "").strip()
+        if not login:
+            return None
+        return self._records.github_employee_identity_links.get(login)
 
     async def list_projects(self, organization_id: str | None = None) -> list[ProjectContext]:
         return [

@@ -97,12 +97,18 @@ class UnifiedCatalogueService:
     async def _organisations_for_connection(
         self, client: GitHubClient, connection: StoredGitHubConnection
     ) -> tuple[list[str], list[str]]:
-        """Return (org logins, warnings) for a connection's PAT.
+        """Return (owner logins, warnings) for a connection's PAT.
 
         Prefers live eligible-organisation discovery so one PAT can surface
-        multiple organisations. Falls back to the stored primary organisation.
+        multiple organisations. Personal-account connections skip org discovery
+        and use the stored owner login. Falls back to the stored primary owner.
         """
         warnings: list[str] = []
+        owner_type = (getattr(connection, "owner_type", None) or "organisation").strip().lower()
+        if owner_type == "user":
+            if connection.organisation:
+                return [connection.organisation], warnings
+            return [], warnings
         try:
             discovery = await client.discover_eligible_organisations()
             logins = [
@@ -139,6 +145,67 @@ class UnifiedCatalogueService:
         finally:
             await client.aclose()
 
+    async def _discover_user_repositories(
+        self,
+        *,
+        token: str,
+        owner_login: str,
+    ):
+        """Discover repositories for a personal-account connection via /user/repos."""
+        from app.schemas.repository import OrganisationRepositoryDiscovery
+        from app.services.repository_service import map_repository_summary
+        from app.utils.pagination import clamp_per_page
+
+        client = GitHubClient(
+            self._settings,
+            token=token,
+            organisation=owner_login,
+        )
+        try:
+            owner_key = owner_login.casefold()
+            discovered: list[RepositorySummary] = []
+            pages_fetched = 0
+            truncated = False
+            discovery_complete = False
+            warnings: list[str] = []
+            page = 1
+            page_limit = 20
+            per_page = clamp_per_page(100)
+            while page <= page_limit:
+                payloads, has_next = await client.list_authenticated_user_repositories(
+                    page=page,
+                    per_page=per_page,
+                    affiliation="owner,collaborator",
+                )
+                pages_fetched += 1
+                for payload in payloads:
+                    summary = map_repository_summary(payload)
+                    if summary.owner_login.casefold() != owner_key:
+                        continue
+                    discovered.append(summary)
+                if not has_next:
+                    discovery_complete = True
+                    break
+                if page >= page_limit:
+                    truncated = True
+                    warnings.append(
+                        "Personal-account repository discovery stopped after "
+                        f"{page_limit} page(s); additional repositories may exist."
+                    )
+                    break
+                page += 1
+
+            return OrganisationRepositoryDiscovery(
+                organisation=owner_login,
+                repositories=discovered,
+                pages_fetched=pages_fetched,
+                discovery_complete=discovery_complete,
+                truncated=truncated,
+                truncation_notes=list(warnings),
+                warnings=warnings,
+            )
+        finally:
+            await client.aclose()
     async def _discover_for_connection(
         self,
         connection: StoredGitHubConnection,
@@ -156,6 +223,7 @@ class UnifiedCatalogueService:
         warnings: list[str] = []
         message: str | None = None
         status = CONNECTION_STATUS_CONNECTED
+        owner_type = (getattr(connection, "owner_type", None) or "organisation").strip().lower()
 
         try:
             org_logins, org_warnings = await self._organisations_for_connection(
@@ -174,7 +242,11 @@ class UnifiedCatalogueService:
                     pages_fetched=0,
                     discovery_complete=False,
                     truncated=False,
-                    message="No organisations available for repository discovery.",
+                    message=(
+                        "No personal-account owner is available for repository discovery."
+                        if owner_type == "user"
+                        else "No organisations available for repository discovery."
+                    ),
                     warnings=warnings,
                 )
 
@@ -182,10 +254,16 @@ class UnifiedCatalogueService:
 
             for org_login in org_logins:
                 try:
-                    discovery = await self._discover_org_repositories(
-                        token=connection.personal_access_token,
-                        organisation=org_login,
-                    )
+                    if owner_type == "user":
+                        discovery = await self._discover_user_repositories(
+                            token=connection.personal_access_token,
+                            owner_login=org_login,
+                        )
+                    else:
+                        discovery = await self._discover_org_repositories(
+                            token=connection.personal_access_token,
+                            organisation=org_login,
+                        )
                     pages_fetched += discovery.pages_fetched
                     if discovery.truncated:
                         truncated = True

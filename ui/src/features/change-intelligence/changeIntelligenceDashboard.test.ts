@@ -248,6 +248,15 @@ describe("change intelligence hierarchy filters", () => {
     expect(findPullRequest(catalog, "90abc")).toBeNull();
     expect(findPullRequest(catalog, undefined)).toBeNull();
     expect(reportPath(88)).toBe("/change-intelligence/pull-requests/88");
+    expect(reportPath(88, { mode: "mock" })).toBe(
+      "/change-intelligence/pull-requests/88?mode=mock",
+    );
+    expect(reportPath(7, { mode: "hybrid" })).toBe(
+      "/change-intelligence/pull-requests/7?mode=hybrid",
+    );
+    expect(reportPath(7, { search: "?mode=hybrid&org=x" })).toBe(
+      "/change-intelligence/pull-requests/7?mode=hybrid",
+    );
   });
 
   it("round-trips the list filters, search, and page through URL parameters", () => {

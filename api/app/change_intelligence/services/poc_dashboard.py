@@ -1,7 +1,8 @@
 """Build the Change Intelligence POC screen from the acceptance pipeline.
 
-The screen lists the checkout fixture pull requests and copies Modules 1–12
-output. It does not score risk, decide readiness, or invent task links.
+The screen lists pull requests (mock Shopcore fixtures or live hybrid GitHub)
+and copies Modules 1–12 output. It does not score risk, decide readiness, or
+invent task links.
 """
 
 from __future__ import annotations
@@ -9,16 +10,35 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import UTC, datetime
 
+from app.change_intelligence.providers.data_mode import (
+    CiDataMode,
+    create_providers_for_data_mode,
+    data_source_label,
+    describe_data_mode,
+    resolve_ci_data_mode,
+)
 from app.change_intelligence.providers.e2e_checkout_fixture import (
     CheckoutSourceRecords,
     build_checkout_source_records,
     pull_request_id_for,
+)
+from app.change_intelligence.providers.github_live_mapping import (
+    normalize_full_name,
+    pull_request_id_for as live_pull_request_id_for,
+    repository_id_for,
+)
+from app.change_intelligence.providers.hybrid_mapping import HybridMappedProjectTaskProvider
+from app.change_intelligence.providers.hybrid_runtime import (
+    require_hybrid_github_client,
+    require_hybrid_repository,
 )
 from app.change_intelligence.schemas.impact import ImpactAnalysisStatus, ImpactCoverageGapKind
 from app.change_intelligence.schemas.poc_dashboard import (
     PocChangedSymbol,
     PocCheckView,
     PocDashboardResponse,
+    PocDashboardSelection,
+    PocDataSourceProvenance,
     PocDependencyEdge,
     PocFileChange,
     PocFileScope,
@@ -50,6 +70,8 @@ from app.change_intelligence.services.acceptance_pipeline import (
     AcceptancePipelineResult,
     create_acceptance_pipeline,
 )
+from app.clients.github_client import GitHubClient
+from app.core.config import Settings, get_settings
 from app.llm.factory import build_llm_service
 
 _MODULE_TITLES = {
@@ -66,15 +88,57 @@ _HIERARCHY_NOTES = [
     "Scope, impact, risk, tests, validation, and readiness are copied from Modules 1–12. They are not calculated in the API view.",
 ]
 
-_cache: PocDashboardResponse | None = None
+_MOCK_EVIDENCE_LIMITATIONS = [
+    "Team 1 (organisation / team / employee) uses deterministic mock fixtures.",
+    "Team 2 (project / task) uses deterministic mock fixtures.",
+    "GitHub pull requests, repository snapshots, and Checks use Shopcore mock fixtures.",
+    "Historical reliability and validation-record fixtures are mock-backed.",
+]
+
+_HYBRID_EVIDENCE_LIMITATIONS = [
+    "Team 1 (organisation / team / employee) remains mock-backed.",
+    "Team 2 (project / task) remains mock-backed; PR→task links come only from the explicit hybrid mapping configuration.",
+    "GitHub pull requests, repository snapshots (Contents/Trees), and Checks are live.",
+    "Historical reliability and some validation-record fixtures may remain mock.",
+    "Live GitHub actors are never treated as Team 1 employees.",
+]
+
+# Mode-aware cache so mock and hybrid results do not overwrite each other when
+# concurrent UI requests select different data modes.
+_cache: dict[tuple[object, ...], PocDashboardResponse] = {}
 
 
-async def get_poc_dashboard(*, refresh: bool = False) -> PocDashboardResponse:
-    global _cache
-    if _cache is not None and not refresh:
-        return _cache
-    _cache = await build_poc_dashboard()
-    return _cache
+def _cache_tuple(
+    mode: CiDataMode,
+    repository: str | None,
+    pull_request_number: int | None,
+) -> tuple[object, ...]:
+    return (mode, repository or "", pull_request_number or 0)
+
+
+async def get_poc_dashboard(
+    *,
+    refresh: bool = False,
+    repository: str | None = None,
+    pull_request_number: int | None = None,
+    data_mode: CiDataMode | None = None,
+) -> PocDashboardResponse:
+    mode = data_mode or resolve_ci_data_mode(get_settings())
+    key = _cache_tuple(mode, repository, pull_request_number)
+    if not refresh and key in _cache:
+        return _cache[key]
+    dashboard = await build_poc_dashboard(
+        data_mode=mode,
+        repository=repository,
+        pull_request_number=pull_request_number,
+    )
+    _cache[key] = dashboard
+    return dashboard
+
+
+def clear_poc_dashboard_cache() -> None:
+    """Test helper — drop the in-process dashboard cache."""
+    _cache.clear()
 
 
 async def build_poc_dashboard(
@@ -82,15 +146,59 @@ async def build_poc_dashboard(
     *,
     store: object | None = None,
     clock: Callable[[], datetime] | None = None,
+    data_mode: CiDataMode | None = None,
+    repository: str | None = None,
+    pull_request_number: int | None = None,
+    github_client: GitHubClient | None = None,
 ) -> PocDashboardResponse:
-    """Run Modules 1–12 for every pull request in the current source records."""
+    """Run Modules 1–12 for the selected pull requests in the active data mode."""
+    settings = get_settings()
+    mode = data_mode or resolve_ci_data_mode(settings)
+    if mode == "hybrid":
+        return await _build_hybrid_dashboard(
+            settings=settings,
+            store=store,
+            clock=clock,
+            repository=repository,
+            pull_request_number=pull_request_number,
+            github_client=github_client,
+            records=records,
+        )
+    return await _build_mock_dashboard(
+        records=records,
+        store=store,
+        clock=clock,
+        repository=repository,
+        pull_request_number=pull_request_number,
+    )
+
+
+async def _build_mock_dashboard(
+    *,
+    records: CheckoutSourceRecords | None,
+    store: object | None,
+    clock: Callable[[], datetime] | None,
+    repository: str | None,
+    pull_request_number: int | None,
+) -> PocDashboardResponse:
+    provenance = describe_data_mode("mock", world="poc", github_live=False)
     source = records if records is not None else build_checkout_source_records()
     pipeline = create_acceptance_pipeline(
-        llm=build_llm_service(), records=source, store=store, clock=clock
+        llm=build_llm_service(),
+        records=source,
+        store=store,
+        clock=clock,
+        data_mode="mock",
     )
     repository_id = source.repository.repository_id
+    repo_name = source.repository.full_name
+    numbers = sorted(source.pull_requests)
+    if pull_request_number is not None:
+        numbers = [n for n in numbers if n == pull_request_number]
+    if repository and repository.strip() and repository.strip() != repo_name:
+        numbers = []
     rows: list[PocPullRequest] = []
-    for number in sorted(source.pull_requests):
+    for number in numbers:
         result = await pipeline.run(
             AcceptancePipelineRequest(
                 repository_id=repository_id,
@@ -101,12 +209,149 @@ async def build_poc_dashboard(
             )
         )
         rows.append(_present(result))
+    return _finalize_dashboard(
+        rows=rows,
+        provenance=provenance,
+        selection=PocDashboardSelection(
+            repository=repository or repo_name,
+            pull_request_number=pull_request_number,
+            available_repositories=[repo_name],
+            available_pull_request_numbers=sorted(source.pull_requests),
+        ),
+        evidence_limitations=list(_MOCK_EVIDENCE_LIMITATIONS),
+    )
+
+
+async def _build_hybrid_dashboard(
+    *,
+    settings: Settings,
+    store: object | None,
+    clock: Callable[[], datetime] | None,
+    repository: str | None,
+    pull_request_number: int | None,
+    github_client: GitHubClient | None,
+    records: CheckoutSourceRecords | None,
+) -> PocDashboardResponse:
+    hybrid_repo = require_hybrid_repository(settings)
+    raw_selected = (repository or "").strip()
+    if raw_selected:
+        try:
+            selected_repo = normalize_full_name(raw_selected)
+        except ValueError as exc:
+            from app.change_intelligence.providers.hybrid_runtime import HybridConfigurationError
+
+            raise HybridConfigurationError(
+                f"Requested repository must be owner/name: {exc}"
+            ) from exc
+    else:
+        selected_repo = hybrid_repo
+    if selected_repo != hybrid_repo:
+        # Hybrid allowlist is a single dedicated repository; reject other names clearly.
+        from app.change_intelligence.providers.hybrid_runtime import HybridConfigurationError
+
+        raise HybridConfigurationError(
+            f"Hybrid mode is limited to CI_HYBRID_REPOSITORY={hybrid_repo!r}; "
+            f"requested repository={selected_repo!r}."
+        )
+
+    owns_client = github_client is None
+    client = github_client or require_hybrid_github_client(settings)
+    providers, provenance = create_providers_for_data_mode(
+        "hybrid",
+        world="poc",
+        records=records if records is not None else build_checkout_source_records(),
+        settings=settings,
+        github_client=client,
+    )
+    try:
+        pipeline = create_acceptance_pipeline(
+            llm=build_llm_service(),
+            records=records if records is not None else build_checkout_source_records(),
+            store=store,
+            clock=clock,
+            data_mode="hybrid",
+            github_client=client,
+        )
+        repository_id = repository_id_for(hybrid_repo)
+        listed = await providers.pull_request.list_pull_requests(repository_id)
+        available_numbers = sorted({item.number for item in listed})
+        evidence_limitations = list(_HYBRID_EVIDENCE_LIMITATIONS)
+        # Unfiltered hybrid must not run Modules 1–12 for every open PR (rate
+        # limits / long wall time). Require an explicit PR, or analyse one
+        # prefer-mapped candidate so selection UI still has a row.
+        if pull_request_number is not None:
+            targets = [n for n in available_numbers if n == pull_request_number]
+        elif available_numbers:
+            mapped_numbers: list[int] = []
+            project_task = providers.project_task
+            if isinstance(project_task, HybridMappedProjectTaskProvider):
+                mapped_numbers = sorted(
+                    {
+                        entry.pull_request_number
+                        for entry in project_task.mapping.entries
+                        if entry.pull_request_number in available_numbers
+                    }
+                )
+            chosen = mapped_numbers[0] if mapped_numbers else available_numbers[0]
+            targets = [chosen]
+            evidence_limitations.append(
+                "Unfiltered hybrid dashboard analyses one pull request only "
+                f"(#{chosen}); select a pull request filter to analyse a different PR. "
+                "Modules 1–12 are not run for every open PR."
+            )
+        else:
+            targets = []
+
+        rows: list[PocPullRequest] = []
+        for number in targets:
+            bundle = await providers.pull_request.get_pull_request_bundle(
+                repository_id, number
+            )
+            if bundle is None:
+                continue
+            result = await pipeline.run(
+                AcceptancePipelineRequest(
+                    repository_id=repository_id,
+                    pull_request_number=number,
+                    pull_request_id=live_pull_request_id_for(hybrid_repo, number),
+                    base_revision=bundle.base.commit_sha,
+                    head_revision=bundle.head.commit_sha,
+                )
+            )
+            rows.append(_present(result))
+        return _finalize_dashboard(
+            rows=rows,
+            provenance=provenance,
+            selection=PocDashboardSelection(
+                repository=hybrid_repo,
+                pull_request_number=pull_request_number,
+                available_repositories=[hybrid_repo],
+                available_pull_request_numbers=available_numbers,
+            ),
+            evidence_limitations=evidence_limitations,
+        )
+    finally:
+        if owns_client:
+            await client.aclose()
+
+
+def _finalize_dashboard(
+    *,
+    rows: list[PocPullRequest],
+    provenance,
+    selection: PocDashboardSelection,
+    evidence_limitations: list[str],
+) -> PocDashboardResponse:
     generated = [row.report_generated_at for row in rows if row.report_generated_at is not None]
     runs = [row.last_run_at for row in rows if row.last_run_at is not None]
     return PocDashboardResponse(
         last_run_at=max(runs) if runs else datetime.now(UTC),
         generated_at=max(generated) if generated else None,
-        data_source="Shopcore mock source records (Team 1, Team 2, GitHub, CI, history) via AcceptancePipelineService",
+        data_source=data_source_label(provenance),
+        data_mode=provenance.data_mode,
+        source_provenance=PocDataSourceProvenance(**provenance.as_dict()),
+        selection=selection,
+        evidence_limitations=evidence_limitations,
         hierarchy_notes=list(_HIERARCHY_NOTES),
         pull_requests=rows,
     )

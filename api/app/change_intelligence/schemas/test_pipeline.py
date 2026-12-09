@@ -54,6 +54,9 @@ class TestRecommendationPipelineRequest(CanonicalContext):
     base_revision: str = Field(min_length=1)
     head_revision: str = Field(min_length=1)
     test_paths: list[str] | None = None
+    # When set (hybrid live), relationship extraction is limited to these
+    # production paths plus discovered test files — never the full inventory.
+    extraction_paths: list[str] | None = None
     include_change_summary: bool = True
     run_missing_stages: bool = True
     discovery: TestDiscoveryResult | None = None

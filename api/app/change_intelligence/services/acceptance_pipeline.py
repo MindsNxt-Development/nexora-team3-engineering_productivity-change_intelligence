@@ -6,11 +6,15 @@ It does not reimplement analysis, add an HTTP route, or execute repository code.
 
 from __future__ import annotations
 
+import logging
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Literal
 
 from pydantic import Field
+
+logger = logging.getLogger(__name__)
 
 from app.change_intelligence.analysis.extraction_service import DependencyExtractionService
 from app.change_intelligence.analysis.impact_service import RepositoryImpactService
@@ -25,11 +29,15 @@ from app.change_intelligence.api.dependencies import (
     get_mapping_review_store,
     get_repository_risk_evaluator_registry,
 )
+from app.change_intelligence.providers.data_mode import (
+    CiDataMode,
+    create_providers_for_data_mode,
+)
 from app.change_intelligence.providers.e2e_checkout_fixture import (
     CheckoutSourceRecords,
     E2ECheckoutOptions,
-    create_e2e_checkout_providers,
 )
+from app.clients.github_client import GitHubClient
 from app.change_intelligence.schemas.analysis import CodeChangeAnalysisResponse
 from app.change_intelligence.schemas.analysis_report import (
     AnalysisReportRequest,
@@ -197,6 +205,22 @@ class AcceptancePipelineService:
                 context=context if isinstance(context, AnalysisContext) else None,
             ),
         )
+        # Live GitHub snapshots: prefer PR changed paths. Full-inventory Contents
+        # fetches hang on large private repositories. Mock fixtures stay unscoped
+        # so Module 7 coverage matches the complete fixture inventory.
+        impact_paths: list[str] | None = None
+        from app.change_intelligence.providers.github_live_snapshot import (
+            LiveRepositorySnapshotProvider,
+        )
+
+        if (
+            isinstance(self._impact._snapshots, LiveRepositorySnapshotProvider)
+            and isinstance(context, AnalysisContext)
+            and context.changed_files
+        ):
+            impact_paths = list(
+                dict.fromkeys(item.path for item in context.changed_files if item.path)
+            )
         impact = await self._stage(
             executions,
             "impact",
@@ -204,6 +228,7 @@ class AcceptancePipelineService:
                 repository_id=request.repository_id,
                 base_revision=request.base_revision,
                 head_revision=request.head_revision,
+                paths=impact_paths,
                 pull_request_number=request.pull_request_number,
                 task_id=task_id,
                 include_scope=True,
@@ -213,6 +238,27 @@ class AcceptancePipelineService:
             ),
         )
         shared_impact = impact if isinstance(impact, UnifiedImpactAnalysisResult) else None
+        if shared_impact is None and executions.get("impact") is not None:
+            # Preserve Module 7 failure for Module 9. Do not let the test pipeline
+            # re-run unscoped impact.analyze() (Contents fan-out on large live repos).
+            record = executions["impact"]
+            if record.execution_status == StageExecutionStatus.FAILED:
+                shared_impact = self._impact._failed(
+                    repository_id=request.repository_id,
+                    base_revision=request.base_revision,
+                    head_revision=request.head_revision,
+                    analyzed_at=self._clock(),
+                    explanation=(
+                        "Module 7 impact did not complete; "
+                        f"{record.reason or 'see stage execution reason'}."
+                    ),
+                    limitations=[
+                        "Upstream Module 7 impact failed — Module 9 must not invent mappings",
+                        record.reason or "impact stage failed",
+                    ],
+                    pull_request_number=request.pull_request_number,
+                    task_id=task_id,
+                )
         risk_run = await self._stage(
             executions,
             "risk",
@@ -236,6 +282,13 @@ class AcceptancePipelineService:
                     repository_id=request.repository_id,
                     base_revision=request.base_revision,
                     head_revision=request.head_revision,
+                    # Discovery uses the repository inventory (tree API) and a
+                    # candidate cap — do not pass PR changed paths as test_paths.
+                    test_paths=None,
+                    # Scope relationship extraction to PR changed paths on live
+                    # hybrid. Unscoped extract() Contents-fetches hundreds of
+                    # files and times out Modules 1–12.
+                    extraction_paths=impact_paths,
                     run_missing_stages=True,
                 ),
                 impact=shared_impact,
@@ -357,17 +410,33 @@ class AcceptancePipelineService:
                 reason=blocked[0],
                 blocked_by=blocked[1],
             )
+            logger.info("acceptance_pipeline stage=%s status=blocked", name)
             return None
+        started = time.monotonic()
+        logger.info("acceptance_pipeline stage=%s status=start", name)
         try:
             result = await call()
         except Exception as exc:  # noqa: BLE001 — preserve the failure; do not invent a result
+            elapsed = time.monotonic() - started
             executions[name] = _execution(
                 name,
                 StageExecutionStatus.FAILED,
                 reason=_reason(exc),
             )
+            logger.warning(
+                "acceptance_pipeline stage=%s status=failed elapsed=%.2fs error=%s",
+                name,
+                elapsed,
+                type(exc).__name__,
+            )
             return None
+        elapsed = time.monotonic() - started
         executions[name] = _execution(name, StageExecutionStatus.COMPLETED)
+        logger.info(
+            "acceptance_pipeline stage=%s status=completed elapsed=%.2fs",
+            name,
+            elapsed,
+        )
         return result
 
 
@@ -390,6 +459,8 @@ def create_acceptance_pipeline(
     records: CheckoutSourceRecords | None = None,
     mapping_review_store: MappingReviewStoreProtocol | None = None,
     clock: Callable[[], datetime] | None = None,
+    data_mode: CiDataMode | None = None,
+    github_client: GitHubClient | None = None,
 ) -> AcceptancePipelineService:
     """Wire the existing services for the POC source records.
 
@@ -402,15 +473,40 @@ def create_acceptance_pipeline(
     ``llm`` enables Module 4–6 and 9 model explanations. They read the deterministic
     stage results after the snapshot is recorded. The impact instance shared
     with risk and readiness never receives the model.
+
+    ``data_mode`` selects mock vs hybrid provider injection. Hybrid requires a
+    live ``github_client`` (no silent mock GitHub fallback).
     """
-    providers = create_e2e_checkout_providers(options, records=records)
+    settings = get_settings()
+    providers, _provenance = create_providers_for_data_mode(
+        data_mode,
+        world="poc",
+        options=options,
+        records=records,
+        settings=settings,
+        github_client=github_client,
+    )
     context_service = ChangeIntelligenceService(
         providers,
-        mapping_review_store=mapping_review_store or get_mapping_review_store(get_settings()),
+        mapping_review_store=mapping_review_store or get_mapping_review_store(settings),
     )
     change_analysis = ChangeAnalysisService(context_service, providers)
     snapshot = providers.repository_snapshot
-    extraction = DependencyExtractionService(snapshot, memoize=True)
+    from app.change_intelligence.providers.github_live_snapshot import (
+        LiveRepositorySnapshotProvider,
+    )
+    from app.change_intelligence.analysis.python_parser import (
+        DEFAULT_MAX_FILES_PER_EXTRACTION,
+    )
+
+    # Live safety net: even if a caller forgets extraction_paths, never Contents-fetch
+    # hundreds of inventory files during Module 9 relationship analysis.
+    live_snapshot = isinstance(snapshot, LiveRepositorySnapshotProvider)
+    extraction = DependencyExtractionService(
+        snapshot,
+        memoize=True,
+        max_files=120 if live_snapshot else DEFAULT_MAX_FILES_PER_EXTRACTION,
+    )
     impact = RepositoryImpactService(
         snapshot,
         extraction,

@@ -8,7 +8,12 @@ from __future__ import annotations
 
 import logging
 
-from app.clients.github_client import GitHubClient, OrganisationAccessResult
+from app.clients.github_client import (
+    OWNER_TYPE_ORGANISATION,
+    OWNER_TYPE_USER,
+    GitHubClient,
+    OrganisationAccessResult,
+)
 from app.core.config import Settings
 from app.core.exceptions import (
     AppError,
@@ -36,6 +41,8 @@ from app.services.credential_store import (
     CONNECTION_STATUS_CONNECTED,
     CONNECTION_STATUS_ERROR,
     CONNECTION_STATUS_INVALID,
+    OWNER_TYPE_ORGANISATION as STORE_OWNER_TYPE_ORGANISATION,
+    OWNER_TYPE_USER as STORE_OWNER_TYPE_USER,
     CredentialStore,
     StoredGitHubConnection,
 )
@@ -116,6 +123,11 @@ class GitHubIntegrationService:
             return None
 
     @staticmethod
+    def _owner_type_for_connection(connection: StoredGitHubConnection) -> str:
+        raw = (connection.owner_type or STORE_OWNER_TYPE_ORGANISATION).strip().lower()
+        return STORE_OWNER_TYPE_USER if raw == STORE_OWNER_TYPE_USER else STORE_OWNER_TYPE_ORGANISATION
+
+    @staticmethod
     def _to_summary(connection: StoredGitHubConnection) -> GitHubConnectionSummary:
         return GitHubConnectionSummary(
             connection_id=connection.connection_id,
@@ -125,6 +137,7 @@ class GitHubIntegrationService:
             membership_verified=connection.membership_verified,
             last_validated_at=connection.last_validated_at,
             status=connection.status or CONNECTION_STATUS_CONNECTED,
+            owner_type=GitHubIntegrationService._owner_type_for_connection(connection),
         )
 
     def _status_from_connections(
@@ -165,6 +178,16 @@ class GitHubIntegrationService:
         any_connected = any(
             item.status == CONNECTION_STATUS_CONNECTED for item in connections
         )
+        owner_type = self._owner_type_for_connection(primary)
+        default_message = (
+            f"{len(connections)} GitHub connection(s) configured."
+            if len(connections) > 1
+            else (
+                "GitHub personal account is connected."
+                if owner_type == STORE_OWNER_TYPE_USER
+                else "GitHub organisation is connected."
+            )
+        )
         return GitHubStatusResponse(
             connected=any_connected,
             connection_status=(
@@ -177,13 +200,9 @@ class GitHubIntegrationService:
             last_validated_at=primary.last_validated_at,
             connection_id=primary.connection_id,
             connections=summaries,
-            message=message
-            or (
-                f"{len(connections)} GitHub connection(s) configured."
-                if len(connections) > 1
-                else "GitHub organisation is connected."
-            ),
+            message=message or default_message,
             eligible_organisations=list(eligible_organisations or []),
+            owner_type=owner_type,
         )
 
     def get_status(self) -> GitHubStatusResponse:
@@ -293,16 +312,7 @@ class GitHubIntegrationService:
     ) -> GitHubStatusResponse:
         account = str(result.user.get("login") or "") or None
         summaries = [
-            GitHubConnectionSummary(
-                connection_id=item.connection_id,
-                organisation=item.organisation,
-                organisation_name=item.organisation_name,
-                account_login=item.account_login,
-                membership_verified=item.membership_verified,
-                last_validated_at=item.last_validated_at,
-                status=item.status or CONNECTION_STATUS_CONNECTED,
-            )
-            for item in (existing or [])
+            GitHubIntegrationService._to_summary(item) for item in (existing or [])
         ]
         any_connected = any(
             item.status == CONNECTION_STATUS_CONNECTED for item in (existing or [])
@@ -315,6 +325,7 @@ class GitHubIntegrationService:
             message=result.access_notes,
             eligible_organisations=list(result.eligible_organisations),
             connections=summaries,
+            owner_type=None,
         )
 
     def _persist_connection(
@@ -323,9 +334,14 @@ class GitHubIntegrationService:
         org_login = str(result.organisation.get("login") or "")
         if not org_login:
             raise AppError(
-                "Organisation could not be resolved after validation.",
+                "GitHub owner could not be resolved after validation.",
                 code="organisation_resolution_error",
             )
+        owner_type = (
+            STORE_OWNER_TYPE_USER
+            if result.owner_type == OWNER_TYPE_USER
+            else STORE_OWNER_TYPE_ORGANISATION
+        )
         stored = StoredGitHubConnection(
             organisation=org_login,
             personal_access_token=token,
@@ -333,6 +349,7 @@ class GitHubIntegrationService:
             organisation_name=str(result.organisation.get("name") or org_login) or None,
             membership_verified=result.membership_verified,
             status=CONNECTION_STATUS_CONNECTED,
+            owner_type=owner_type,
         )
         self._get_store().add_connection(stored)
         return self.get_status()
@@ -345,7 +362,7 @@ class GitHubIntegrationService:
             organisation=payload.organisation,
         )
 
-        if not result.membership_verified:
+        if not result.access_verified:
             return self._selection_response(result, existing=existing)
 
         return self._persist_connection(
@@ -356,6 +373,7 @@ class GitHubIntegrationService:
     async def _validate_stored(
         self, connection: StoredGitHubConnection
     ) -> GitHubValidationResponse:
+        owner_type = self._owner_type_for_connection(connection)
         try:
             result = await self._resolve_access(
                 token=connection.personal_access_token,
@@ -370,6 +388,7 @@ class GitHubIntegrationService:
                 organisation_name=connection.organisation_name,
                 membership_verified=False,
                 status=CONNECTION_STATUS_INVALID,
+                owner_type=owner_type,
             )
             self._get_store().save(invalidated)
             return GitHubValidationResponse(
@@ -382,6 +401,7 @@ class GitHubIntegrationService:
                 connection_id=connection.connection_id,
                 status=CONNECTION_STATUS_INVALID,
                 message=exc.message,
+                owner_type=owner_type,
             )
         except AppError as exc:
             errored = StoredGitHubConnection(
@@ -392,6 +412,7 @@ class GitHubIntegrationService:
                 organisation_name=connection.organisation_name,
                 membership_verified=connection.membership_verified,
                 status=CONNECTION_STATUS_ERROR,
+                owner_type=owner_type,
             )
             self._get_store().save(errored)
             return GitHubValidationResponse(
@@ -404,15 +425,21 @@ class GitHubIntegrationService:
                 connection_id=connection.connection_id,
                 status=CONNECTION_STATUS_ERROR,
                 message=exc.message,
+                owner_type=owner_type,
             )
 
-        if not result.membership_verified:
+        if not result.access_verified:
             raise AppError(
-                "Stored connection could not be re-validated because organisation "
+                "Stored connection could not be re-validated because owner "
                 "selection is ambiguous for this token.",
                 code="validation_selection_required",
             )
 
+        resolved_owner_type = (
+            STORE_OWNER_TYPE_USER
+            if result.owner_type == OWNER_TYPE_USER
+            else STORE_OWNER_TYPE_ORGANISATION
+        )
         refreshed = StoredGitHubConnection(
             organisation=str(result.organisation.get("login") or connection.organisation),
             personal_access_token=connection.personal_access_token,
@@ -427,6 +454,7 @@ class GitHubIntegrationService:
             or None,
             membership_verified=result.membership_verified,
             status=CONNECTION_STATUS_CONNECTED,
+            owner_type=resolved_owner_type,
         )
         saved = self._get_store().save(refreshed)
 
@@ -440,12 +468,13 @@ class GitHubIntegrationService:
             )
             or None,
             account_login=str(result.user.get("login") or "") or None,
-            membership_verified=True,
+            membership_verified=result.membership_verified,
             selection_required=False,
             eligible_organisations=list(result.eligible_organisations),
             connection_id=saved.connection_id,
             status=CONNECTION_STATUS_CONNECTED,
             message=result.access_notes,
+            owner_type=resolved_owner_type,
         )
 
     async def validate(
@@ -458,7 +487,7 @@ class GitHubIntegrationService:
 
         if token:
             result = await self._resolve_access(token=token, organisation=organisation)
-            if not result.membership_verified:
+            if not result.access_verified:
                 return GitHubValidationResponse(
                     valid=False,
                     account_login=str(result.user.get("login") or "") or None,
@@ -466,19 +495,26 @@ class GitHubIntegrationService:
                     selection_required=True,
                     eligible_organisations=list(result.eligible_organisations),
                     message=result.access_notes,
+                    owner_type=None,
                 )
 
             org_login = str(result.organisation.get("login") or "") or None
             org_name = str(result.organisation.get("name") or org_login or "") or None
+            owner_type = (
+                STORE_OWNER_TYPE_USER
+                if result.owner_type == OWNER_TYPE_USER
+                else STORE_OWNER_TYPE_ORGANISATION
+            )
             return GitHubValidationResponse(
                 valid=True,
                 organisation=org_login,
                 organisation_name=org_name,
                 account_login=str(result.user.get("login") or "") or None,
-                membership_verified=True,
+                membership_verified=result.membership_verified,
                 selection_required=False,
                 eligible_organisations=list(result.eligible_organisations),
                 message=result.access_notes,
+                owner_type=owner_type,
             )
 
         if organisation and not connection_id:

@@ -480,11 +480,34 @@ export interface PocPullRequest {
   model_explanations?: PocModelExplanations;
 }
 
+export interface PocDataSourceProvenance {
+  data_mode: "mock" | "hybrid";
+  team1: "mock" | "live";
+  team2: "mock" | "live";
+  github: "mock" | "live";
+  github_live_ready: boolean;
+  provider_world: "unit" | "poc";
+  hybrid_repository: string | null;
+  summary: string;
+}
+
+export interface PocDashboardSelection {
+  repository: string | null;
+  pull_request_number: number | null;
+  available_repositories: string[];
+  available_pull_request_numbers: number[];
+}
+
 export interface PocDashboardResponse {
   last_run_at: string | null;
   /** Latest report snapshot generation time. */
   generated_at: string | null;
   data_source: string;
+  /** Active CI data mode (default mock). */
+  data_mode?: "mock" | "hybrid";
+  source_provenance?: PocDataSourceProvenance | null;
+  selection?: PocDashboardSelection | null;
+  evidence_limitations?: string[];
   hierarchy_notes: string[];
   pull_requests: PocPullRequest[];
 }

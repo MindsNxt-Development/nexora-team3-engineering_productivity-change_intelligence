@@ -240,11 +240,11 @@ describe("recommendation, impact and risk summaries", () => {
 
   it("summarises impact and orders risk factors", () => {
     expect(impactSummary(pr88)).toBe(
-      "2 files changed; 1 other file depends on them.",
+      "2 files changed; 1 other dependent file was identified.",
     );
     expect(impactSummary(dashboard.pull_requests[1])).toBeNull();
     expect(impactSummary(dashboard.pull_requests[2])).toBe(
-      "1 file changed; no other file was found to depend on it.",
+      "1 file changed; no other dependent files were identified.",
     );
     expect(fileCount(1)).toBe("1 file");
     expect(fileCount(0)).toBe("0 files");

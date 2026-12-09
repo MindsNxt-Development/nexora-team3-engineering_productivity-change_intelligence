@@ -409,6 +409,12 @@ class PythonTestDiscoveryEngine:
         )
 
 
+# Soft cap for Contents snapshots of conventional test files. Live hybrid
+# repositories can contain hundreds of test modules; unbounded Contents
+# fan-out hangs Modules 1–12 and can exhaust GitHub rate limits.
+DEFAULT_MAX_TEST_SNAPSHOT_CANDIDATES = 80
+
+
 class SnapshotBackedTestDiscoveryProvider:
     """``TestDiscoveryProvider`` backed by ``RepositorySnapshotProvider``."""
 
@@ -419,10 +425,14 @@ class SnapshotBackedTestDiscoveryProvider:
         snapshot_provider: RepositorySnapshotProvider,
         *,
         max_source_bytes: int = DEFAULT_MAX_SOURCE_BYTES,
+        max_snapshot_candidates: int = DEFAULT_MAX_TEST_SNAPSHOT_CANDIDATES,
         engine: PythonTestDiscoveryEngine | None = None,
     ) -> None:
         self._snapshots = snapshot_provider
         self._max_source_bytes = max_source_bytes
+        if int(max_snapshot_candidates) < 1:
+            raise ValueError("max_snapshot_candidates must be >= 1")
+        self._max_snapshot_candidates = int(max_snapshot_candidates)
         self._engine = engine or PythonTestDiscoveryEngine()
 
     async def discover_tests(
@@ -498,6 +508,19 @@ class SnapshotBackedTestDiscoveryProvider:
                 ),
             )
 
+        limitations: list[str] = [
+            "Test discovery uses AST only — repository code is never executed",
+            "Filename conventions alone do not prove a file is a valid test module",
+        ]
+        if len(candidates) > self._max_snapshot_candidates:
+            limitations.append(
+                f"Test discovery snapshot capped from {len(candidates)} to "
+                f"{self._max_snapshot_candidates} conventional candidates; "
+                "remaining candidates were not fetched and must not be treated "
+                "as absent"
+            )
+            candidates = candidates[: self._max_snapshot_candidates]
+
         snap = await self._snapshots.get_snapshot(
             RepositorySnapshotRequest(
                 repository_id=request.repository_id,
@@ -514,10 +537,6 @@ class SnapshotBackedTestDiscoveryProvider:
         parse_failed_paths: list[str] = []
         partial_files = 0
         discovered_files = 0
-        limitations: list[str] = [
-            "Test discovery uses AST only — repository code is never executed",
-            "Filename conventions alone do not prove a file is a valid test module",
-        ]
 
         by_path = {f.path: f for f in snap.files}
         for path in candidates:

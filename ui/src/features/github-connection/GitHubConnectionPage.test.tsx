@@ -348,7 +348,9 @@ describe("GitHubConnectionPage", () => {
 
     expect(await screen.findByTestId("organisation-select")).toBeInTheDocument();
     expect(screen.getByTestId("overview-health")).toHaveTextContent("Pending");
-    expect(screen.getByRole("combobox")).toHaveDisplayValue("Acme Organisation (acme-org)");
+    expect(screen.getByRole("combobox")).toHaveDisplayValue(
+      "Acme Organisation (acme-org) · organisation",
+    );
 
     await user.selectOptions(screen.getByRole("combobox"), "beta-org");
     await user.click(screen.getByRole("button", { name: "Connect selected organisation" }));

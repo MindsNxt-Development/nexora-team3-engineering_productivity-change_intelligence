@@ -352,11 +352,10 @@ export function impactSummary(pullRequest: PocPullRequest): string | null {
   const dependants = Array.from(new Set(edges.map((edge) => edge.impacted_path)));
   const changed = pullRequest.files.length;
   const files = `${fileCount(changed)} changed`;
-  const them = changed === 1 ? "it" : "them";
   if (dependants.length === 0) {
-    return `${files}; no other file was found to depend on ${them}.`;
+    return `${files}; no other dependent files were identified.`;
   }
-  return `${files}; ${plural(dependants.length, "other file depends", "other files depend")} on ${them}.`;
+  return `${files}; ${plural(dependants.length, "other dependent file was", "other dependent files were")} identified.`;
 }
 
 export function impactStatusLabel(status: PocPullRequest["impact"]["status"]): string {

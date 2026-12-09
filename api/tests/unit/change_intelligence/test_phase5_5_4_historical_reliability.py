@@ -431,7 +431,9 @@ def test_registry_and_di_wire_historical() -> None:
     assert len(dims) == 6
     assert len(RepositoryRiskEvaluatorRegistry().evaluators()) == 6
 
-    providers = get_change_intelligence_providers()
+    from app.change_intelligence.api.dependencies import build_change_intelligence_providers
+
+    providers = build_change_intelligence_providers()
     assert providers.historical_reliability is not None
     hr = get_historical_reliability_provider(providers)
     assert isinstance(hr, MockHistoricalReliabilityProvider)

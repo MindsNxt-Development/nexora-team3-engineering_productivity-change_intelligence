@@ -201,7 +201,10 @@ class TestRecommendationPipelineService:
             if relationships is None and not discovery_blocked:
                 problems.append("Relationship analysis result was not supplied")
         else:
-            relationships = await self._relationships.analyze_discovery(discovery)
+            relationships = await self._relationships.analyze_discovery(
+                discovery,
+                extraction_paths=request.extraction_paths,
+            )
 
         relationship_blocked = relationships is None or any(
             item.startswith("Relationship") for item in problems
@@ -228,6 +231,7 @@ class TestRecommendationPipelineService:
                 repository_id=request.repository_id,
                 base_revision=request.base_revision,
                 head_revision=request.head_revision,
+                paths=request.test_paths,
                 include_scope=False,
             )
             mapping = map_test_impact(
