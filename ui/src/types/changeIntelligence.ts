@@ -217,11 +217,53 @@ export interface PocTaskView {
   explicit_mapping: boolean;
 }
 
+export interface PocSemanticEvidenceItemView {
+  kind: string;
+  role: string;
+  path?: string | null;
+  symbol?: string | null;
+  excerpt?: string | null;
+  novelty?: string | null;
+  provenance?: string | null;
+  evidence_id?: string | null;
+  note?: string | null;
+}
+
+/**
+ * Structured packaging inspection diagnostics (D1.2).
+ * Intra-file counters are accumulated event counts, not unique-definition counts.
+ * inadequate_changed_path_count is the full total; inadequate_changed_paths is capped.
+ * null/omit on the parent means unavailable; zeros on a present object mean observed none.
+ */
+export interface RequirementInspectionDiagnostics {
+  inadequate_changed_path_count: number;
+  inadequate_changed_paths: string[];
+  definitions_discovered: number;
+  definitions_term_matching: number;
+  definitions_selected: number;
+  definitions_term_matching_unselected: number;
+  window_regions_omitted: number;
+  changed_regions_compressed: number;
+  relevant_excerpt_omissions: number;
+  to_item_clips: number;
+}
+
 export interface PocSemanticRequirementView {
   statement: string;
+  /** Final semantic fulfilment classification (authoritative for display). */
   classification: string;
   certainty: string;
   explanation: string;
+  /** Task field origin; title/description must not alone drive file In-Scope. */
+  source_kind?: string | null;
+  /** explicit_acceptance_criterion | inferred_from_task */
+  requirement_origin?: string | null;
+  /** LLM proposal before preexisting-policy resolution, when distinct from final. */
+  original_classification?: string | null;
+  /** deterministic | llm | llm_coerced */
+  assessment_method?: string | null;
+  /** Why classification changed under preexisting policy; set only when coerced. */
+  resolution_reason?: string | null;
   supported_behaviours: string[];
   unsupported_behaviours: string[];
   files: string[];
@@ -229,6 +271,25 @@ export interface PocSemanticRequirementView {
   direct_evidence: string[];
   indirect_evidence: string[];
   missing_evidence: string[];
+  /** Assertion lines associated with this AC (not test discovery alone). */
+  assertion_evidence?: string[];
+  /** Concise expected behaviour from assessment interpretation when available. */
+  expected_behaviour?: string | null;
+  actual_behaviour?: string | null;
+  pr_contribution?: string[];
+  preexisting_behaviour?: string[];
+  already_present_before_pr?: string[];
+  /** Decision rationale without lengthy interpretation preamble. */
+  decision_explanation?: string | null;
+  missing_behaviour?: string[];
+  limitations?: string[];
+  evidence_items?: PocSemanticEvidenceItemView[];
+  /** From evidence package; null when no package for this requirement. */
+  retrieval_complete?: boolean | null;
+  /** From evidence package; null when no package for this requirement. */
+  baseline_complete?: boolean | null;
+  /** Packaging diagnostics; null when legacy/unavailable. */
+  inspection_diagnostics?: RequirementInspectionDiagnostics | null;
 }
 
 export interface PocSemanticScopeView {
@@ -236,6 +297,11 @@ export interface PocSemanticScopeView {
   overall: string | null;
   summary: string | null;
   requirements: PocSemanticRequirementView[];
+  /** Authoritative backend file groups (Stage 3). Prefer these over client derivation. */
+  in_scope_files?: string[];
+  partially_in_scope_files?: string[];
+  out_of_scope_files?: string[];
+  limitations?: string[];
 }
 
 export interface PocScopeView {

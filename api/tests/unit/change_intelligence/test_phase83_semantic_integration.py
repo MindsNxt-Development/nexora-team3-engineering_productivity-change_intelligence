@@ -38,6 +38,7 @@ from app.change_intelligence.schemas.readiness import ReadinessPolicy, Readiness
 from app.change_intelligence.schemas.repository_impact import (
     OverallScopeClassification,
     ScopeComparisonAvailability,
+    SymbolRevisionChangeKind,
     TaskScopeComparisonResult,
 )
 from app.change_intelligence.schemas.scope_evidence import (
@@ -45,6 +46,7 @@ from app.change_intelligence.schemas.scope_evidence import (
     ScopeEvidenceSpine,
     ScopeFileEvidence,
     ScopeRequirementEvidence,
+    ScopeSymbolEvidence,
     ScopeTaskEvidence,
 )
 from app.change_intelligence.schemas.semantic_scope import (
@@ -108,6 +110,8 @@ def _file(
 def _spine(
     requirements: list[ScopeRequirementEvidence],
     files: list[ScopeFileEvidence],
+    *,
+    symbols: list[ScopeSymbolEvidence] | None = None,
 ) -> ScopeEvidenceSpine:
     return ScopeEvidenceSpine(
         task=ScopeTaskEvidence(
@@ -120,6 +124,7 @@ def _spine(
             summary="Phase 8.3 intent coverage fixtures.",
         ),
         files=files,
+        symbols=symbols or [],
         limitations=["Phase 8.3 fixture."],
     )
 
@@ -282,10 +287,11 @@ async def test_broader_validate_retry_auth_and_event_intents() -> None:
     result = classify_semantic_scope(spine, availability=ScopeComparisonAvailability.AVAILABLE)
     by_id = {item.requirement_id: item for item in result.requirements}
     for key in ("req:phone", "req:retry", "req:auth", "req:event"):
-        assert by_id[key].classification in {
-            SemanticFulfilmentClassification.IMPLEMENTS,
-            SemanticFulfilmentClassification.PARTIALLY_IMPLEMENTS,
-        }, key
+        # Stage 1: deterministic intents record signals but do not award implements.
+        assert by_id[key].classification == (
+            SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE
+        ), key
+        assert by_id[key].supported_intents, key
     # Provenance / statement preserved — never invented.
     assert by_id["req:phone"].statement.startswith("Normalize customer phone")
 
@@ -305,7 +311,8 @@ async def test_all_seven_classifications_remain_reachable() -> None:
                     '+    return {"status": "reserved"}\n'
                 ),
             ),
-            {SemanticFulfilmentClassification.IMPLEMENTS, SemanticFulfilmentClassification.PARTIALLY_IMPLEMENTS},
+            # Stage 1: positive fulfilment is LLM-led; deterministic intents demote.
+            {SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE},
         ),
         (
             "partial",
@@ -323,7 +330,7 @@ async def test_all_seven_classifications_remain_reachable() -> None:
                     '+    return {"status": "reserved"}\n'
                 ),
             ),
-            {SemanticFulfilmentClassification.PARTIALLY_IMPLEMENTS},
+            {SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE},
         ),
         (
             "supporting",
@@ -372,8 +379,10 @@ async def test_all_seven_classifications_remain_reachable() -> None:
             {SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE},
         ),
         (
-            "ambiguous",
-            _req("req:a", "Checkout must reserve inventory for every order line."),
+            # Complete diffs with multi-token lexical overlap but no behavioural
+            # fulfilment pattern → explicit non-fulfilment (not ambiguous).
+            "not_implemented",
+            _req("req:n", "Checkout must reserve inventory for every order line."),
             _file(
                 "shopcore/logging.py",
                 (
@@ -382,24 +391,43 @@ async def test_all_seven_classifications_remain_reachable() -> None:
                     "+logger.info(message)\n"
                 ),
             ),
-            {
-                SemanticFulfilmentClassification.RELATED_SUPPORTING,
-                SemanticFulfilmentClassification.AMBIGUOUS,
-                SemanticFulfilmentClassification.PARTIALLY_IMPLEMENTS,
-            },
+            {SemanticFulfilmentClassification.NOT_IMPLEMENTED},
+            None,
+        ),
+        (
+            # Symbol name aligns with a catalogued intent, but the inspected file
+            # path/diff share no requirement tokens — ambiguous, not fulfilment.
+            "ambiguous",
+            _req("req:a", "Checkout must reserve inventory for every order line."),
+            _file(
+                "shopcore/helpers.py",
+                "@@\n+def helper(a, b):\n+    return a\n",
+            ),
+            {SemanticFulfilmentClassification.AMBIGUOUS},
+            [
+                ScopeSymbolEvidence(
+                    stable_key="helpers:reserve",
+                    change_kind=SymbolRevisionChangeKind.ADDED,
+                    file_path="shopcore/helpers.py",
+                    name="reserve",
+                    kind="function",
+                    explanation="Added reserve symbol without matching diff tokens.",
+                )
+            ],
         ),
     ]
     seen: set[SemanticFulfilmentClassification] = set()
-    for name, requirement, file_ev, allowed in cases:
-        spine = _spine([requirement], [file_ev])
+    for name, requirement, file_ev, allowed, *rest in cases:
+        symbols = rest[0] if rest else None
+        spine = _spine([requirement], [file_ev], symbols=symbols)
         if name == "insufficient":
             spine.files[0].related_requirement_ids = ["req:m"]
         result = classify_semantic_scope(spine, availability=ScopeComparisonAvailability.AVAILABLE)
         classification = result.requirements[0].classification
-        assert classification in allowed, name
+        assert classification in allowed, f"{name}: got {classification.value}"
         seen.add(classification)
-    # Ambiguous is optional depending on keyword-only logging fixture; force via synthetic.
-    assert SemanticFulfilmentClassification.AMBIGUOUS in SemanticFulfilmentClassification
+    assert SemanticFulfilmentClassification.AMBIGUOUS in seen
+    assert SemanticFulfilmentClassification.NOT_IMPLEMENTED in seen
 
 
 async def test_employee_a_b_unmapped_and_poc_semantic_presentation() -> None:

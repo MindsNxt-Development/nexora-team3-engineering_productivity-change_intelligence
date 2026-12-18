@@ -111,8 +111,17 @@ CONTRIBUTOR_EMPLOYEE_ID = "team1:employee:dana-li"
 
 TASK_ID = "team2:task:checkout-inventory-reservation"
 TASK_B_ID = "team2:task:marketplace-seller-inventory-reservation"
+# Live hybrid demo PR #3 maps here via CI_HYBRID_PR_TASK_MAP (not pull_request_tasks).
+CART_MANAGEMENT_TASK_ID = "team2:task:improve-cart-management"
+# Live hybrid demo PR #4 maps here via CI_HYBRID_PR_TASK_MAP (not pull_request_tasks).
+CART_AVAILABILITY_TASK_ID = "team2:task:improve-cart-management-and-product-availability"
+# Live hybrid Library Management demo PR #1 maps here via CI_HYBRID_PR_TASK_MAP
+# (not pull_request_tasks). Independent of Shopcore checkout / cart scenarios.
+LIBRARY_PROJECT_ID = "team2:project:library-management"
+LIBRARY_TASK_ID = "team2:task:enforce-member-borrowing-limits"
+LIBRARY_REPOSITORY_ID = "github:repository:nishty-00/library-manament-demo"
 
-# Nexora Demo Technologies — mock identity for live hybrid demo PR validation.
+# Nexora Demo Technologies — shared mock identity for live hybrid demos.
 # Department/role are configuration labels (not inferred from GitHub actors).
 NEXORA_DEMO_ORGANIZATION_ID = "team1:org:nexora-demo-technologies"
 NEXORA_DEMO_DEPARTMENT = "Engineering"
@@ -120,7 +129,6 @@ NEXORA_DEMO_BACKEND_TEAM_ID = "team1:team:backend-engineering"
 SRUSHTI_EMPLOYEE_ID = "team1:employee:emp-srushti-001"
 SRUSHTI_ROLE = "Python Backend Engineer"
 SRUSHTI_GITHUB_LOGIN = "Nishty-00"
-CONSUME_INVENTORY_TASK_ID = "team2:task:consume-reserved-inventory-after-payment"
 # Explicit GitHub-login → Team 1 employee links. Never inferred from PR metadata.
 GITHUB_EMPLOYEE_IDENTITY_LINKS: dict[str, str] = {
     SRUSHTI_GITHUB_LOGIN: SRUSHTI_EMPLOYEE_ID,
@@ -657,6 +665,13 @@ def build_checkout_source_records(
         status="active",
         updated_at=SOURCE_TIME,
     )
+    library_project = ProjectContext(
+        project_id=LIBRARY_PROJECT_ID,
+        organization_id=ORGANIZATION_ID,
+        name="Library Management",
+        status="active",
+        updated_at=SOURCE_TIME,
+    )
     tasks = {
         TASK_ID: TaskContext(
             task_id=TASK_ID,
@@ -695,21 +710,74 @@ def build_checkout_source_records(
             created_by_employee_id=TASK_CREATOR_ID,
             updated_at=SOURCE_TIME,
         ),
-        CONSUME_INVENTORY_TASK_ID: TaskContext(
-            task_id=CONSUME_INVENTORY_TASK_ID,
+        CART_MANAGEMENT_TASK_ID: TaskContext(
+            task_id=CART_MANAGEMENT_TASK_ID,
             project_id=PROJECT_ID,
             repository_ids=[REPOSITORY_ID],
-            title="Consume reserved inventory after successful payment",
+            title="Improve cart management experience",
             description=(
-                "When payment succeeds, consume the reserved inventory for every order "
-                "line. When payment fails, release all reservations and preserve available "
-                "stock. Inventory consumption must be transactional."
+                "Improve the existing shopping cart experience so customers can add "
+                "products, update quantities, remove products, see correctly "
+                "calculated cart totals, keep cart contents consistent across "
+                "operations, and receive safe handling when product or quantity "
+                "inputs are invalid."
             ),
             acceptance_criteria=[
-                "Successful payment consumes reserved inventory for every order line.",
-                "Failed payment releases all reservations.",
-                "Partial inventory consumption failures roll back the transaction.",
-                "The order is marked PAID only after successful inventory consumption.",
+                "Customers can add active products to their cart.",
+                "Customers can update product quantities.",
+                "Customers can remove products from their cart.",
+                "Cart totals are recalculated correctly after modifications.",
+                "Invalid product or quantity inputs are handled safely.",
+                "Cart contents remain consistent when multiple operations occur.",
+                "Relevant unit and integration tests cover cart operations.",
+            ],
+            status="in_progress",
+            assignee_employee_id=SRUSHTI_EMPLOYEE_ID,
+            created_by_employee_id=TASK_CREATOR_ID,
+            updated_at=SOURCE_TIME,
+        ),
+        CART_AVAILABILITY_TASK_ID: TaskContext(
+            task_id=CART_AVAILABILITY_TASK_ID,
+            project_id=PROJECT_ID,
+            repository_ids=[REPOSITORY_ID],
+            title="Improve Cart Management and Product Availability",
+            description=(
+                "Improve the existing shopping cart experience by introducing product "
+                "availability awareness. Customers should be able to identify when "
+                "products in their cart are no longer active or available for purchase. "
+                "The cart should communicate availability changes clearly while "
+                "preserving existing cart operations. The implementation should "
+                "integrate with the existing product catalogue, inventory, and cart "
+                "services."
+            ),
+            acceptance_criteria=[
+                "Customers can view the availability status of each product in their cart.",
+                "Products that become inactive or unavailable are clearly identified.",
+                "Customers receive an indication when a cart item is no longer available for purchase.",
+                "Cart totals are recalculated correctly when product availability changes.",
+                "Quantity updates are validated against current available inventory.",
+                "Cart data remains consistent when product availability changes during a shopping session.",
+                "Unit and integration tests cover product availability detection and cart availability behaviour.",
+            ],
+            status="in_progress",
+            assignee_employee_id=SRUSHTI_EMPLOYEE_ID,
+            created_by_employee_id=TASK_CREATOR_ID,
+            updated_at=SOURCE_TIME,
+        ),
+        LIBRARY_TASK_ID: TaskContext(
+            task_id=LIBRARY_TASK_ID,
+            project_id=LIBRARY_PROJECT_ID,
+            repository_ids=[LIBRARY_REPOSITORY_ID],
+            title="Enforce Member Borrowing Limits",
+            description=(
+                "Implement borrowing limits so that members cannot borrow more than "
+                "three books simultaneously."
+            ),
+            acceptance_criteria=[
+                "A member can borrow a maximum of 3 active books.",
+                "Borrowing a fourth book must be rejected.",
+                "Returning a book should restore borrowing capacity.",
+                "Inactive members must not borrow books.",
             ],
             status="in_progress",
             assignee_employee_id=SRUSHTI_EMPLOYEE_ID,
@@ -740,18 +808,37 @@ def build_checkout_source_records(
                 summary="Assigned the marketplace seller reservation task.",
             )
         ],
-        CONSUME_INVENTORY_TASK_ID: [
+        CART_MANAGEMENT_TASK_ID: [
             TaskActivityContext(
-                activity_id="team2:activity:consume-inventory-assigned",
-                task_id=CONSUME_INVENTORY_TASK_ID,
+                activity_id="team2:activity:cart-management-assigned",
+                task_id=CART_MANAGEMENT_TASK_ID,
+                activity_type="assignment",
+                occurred_at=SOURCE_TIME - timedelta(days=4),
+                actor_employee_id=TASK_CREATOR_ID,
+                new_assignee_employee_id=SRUSHTI_EMPLOYEE_ID,
+                summary="Assigned the cart management improvement task.",
+            )
+        ],
+        CART_AVAILABILITY_TASK_ID: [
+            TaskActivityContext(
+                activity_id="team2:activity:cart-availability-assigned",
+                task_id=CART_AVAILABILITY_TASK_ID,
+                activity_type="assignment",
+                occurred_at=SOURCE_TIME - timedelta(days=3),
+                actor_employee_id=TASK_CREATOR_ID,
+                new_assignee_employee_id=SRUSHTI_EMPLOYEE_ID,
+                summary="Assigned the cart product availability improvement task.",
+            )
+        ],
+        LIBRARY_TASK_ID: [
+            TaskActivityContext(
+                activity_id="team2:activity:library-borrowing-limits-assigned",
+                task_id=LIBRARY_TASK_ID,
                 activity_type="assignment",
                 occurred_at=SOURCE_TIME - timedelta(days=2),
                 actor_employee_id=TASK_CREATOR_ID,
                 new_assignee_employee_id=SRUSHTI_EMPLOYEE_ID,
-                summary=(
-                    f"Assigned consume-inventory task to Srushti "
-                    f"({SRUSHTI_ROLE}, {NEXORA_DEMO_DEPARTMENT})."
-                ),
+                summary="Assigned the member borrowing limits enforcement task.",
             )
         ],
     }
@@ -1021,7 +1108,7 @@ def build_checkout_source_records(
         ],
         teams=teams,
         employees=employees,
-        projects={PROJECT_ID: project},
+        projects={PROJECT_ID: project, LIBRARY_PROJECT_ID: library_project},
         tasks=tasks,
         task_activity=task_activity,
         pull_request_tasks=pull_request_tasks,

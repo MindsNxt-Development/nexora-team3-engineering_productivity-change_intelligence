@@ -62,16 +62,29 @@ def build_scope_result_from_phase4(
     traversal: TraversalReport | None = None,
     coverage: ImpactCoverage | None = None,
     unresolved_dependencies: list[UnresolvedDependencyNote] | None = None,
+    repository_content: dict[str, str | None] | None = None,
+    base_repository_content: dict[str, str | None] | None = None,
+    repository_revision: str | None = None,
+    inventory_paths: list[str] | None = None,
+    inventory_completeness: str | None = None,
+    repository_id: str | None = None,
 ) -> TaskScopeComparisonResult:
     """Adapt a Phase 4 code-change analysis response into a scope section."""
+    spine_kwargs = dict(
+        change_summary=change_summary,
+        findings=findings,
+        traversal=traversal,
+        coverage=coverage,
+        unresolved_dependencies=unresolved_dependencies,
+        repository_content=repository_content,
+        base_repository_content=base_repository_content,
+        repository_revision=repository_revision,
+        inventory_paths=inventory_paths,
+        inventory_completeness=inventory_completeness,
+        repository_id=repository_id,
+    )
     if not requested:
-        spine = build_scope_evidence_spine(
-            change_summary=change_summary,
-            findings=findings,
-            traversal=traversal,
-            coverage=coverage,
-            unresolved_dependencies=unresolved_dependencies,
-        )
+        spine = build_scope_evidence_spine(**spine_kwargs)
         return _with_semantic(
             TaskScopeComparisonResult(
                 availability=ScopeComparisonAvailability.SKIPPED_NOT_REQUESTED,
@@ -82,13 +95,7 @@ def build_scope_result_from_phase4(
             spine,
         )
     if pull_request_number is None:
-        spine = build_scope_evidence_spine(
-            change_summary=change_summary,
-            findings=findings,
-            traversal=traversal,
-            coverage=coverage,
-            unresolved_dependencies=unresolved_dependencies,
-        )
+        spine = build_scope_evidence_spine(**spine_kwargs)
         return _with_semantic(
             TaskScopeComparisonResult(
                 availability=ScopeComparisonAvailability.SKIPPED_NO_PR,
@@ -105,13 +112,7 @@ def build_scope_result_from_phase4(
             spine,
         )
     if response is None:
-        spine = build_scope_evidence_spine(
-            change_summary=change_summary,
-            findings=findings,
-            traversal=traversal,
-            coverage=coverage,
-            unresolved_dependencies=unresolved_dependencies,
-        )
+        spine = build_scope_evidence_spine(**spine_kwargs)
         return _with_semantic(
             TaskScopeComparisonResult(
                 availability=ScopeComparisonAvailability.SKIPPED_NO_USABLE_MAPPING,
@@ -155,14 +156,7 @@ def build_scope_result_from_phase4(
             )
         if response.status == AnalysisStatus.INCOMPLETE_TASK_CONTEXT:
             availability = ScopeComparisonAvailability.SKIPPED_INCOMPLETE_TASK
-        spine = build_scope_evidence_spine(
-            phase4_analysis=phase4,
-            change_summary=change_summary,
-            findings=findings,
-            traversal=traversal,
-            coverage=coverage,
-            unresolved_dependencies=unresolved_dependencies,
-        )
+        spine = build_scope_evidence_spine(phase4_analysis=phase4, **spine_kwargs)
         return _with_semantic(
             TaskScopeComparisonResult(
                 availability=availability,
@@ -182,11 +176,7 @@ def build_scope_result_from_phase4(
     spine = build_scope_evidence_spine(
         phase4_analysis=primary,
         file_analyses=list(primary.file_analyses),
-        change_summary=change_summary,
-        findings=findings,
-        traversal=traversal,
-        coverage=coverage,
-        unresolved_dependencies=unresolved_dependencies,
+        **spine_kwargs,
     )
     return _with_semantic(
         TaskScopeComparisonResult(

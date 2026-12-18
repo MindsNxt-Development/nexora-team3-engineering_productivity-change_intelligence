@@ -117,12 +117,29 @@ def resolve_relative_module_name(
 
 
 def _lookup_modules(index: ModuleIndex, absolute_name: str) -> list[str]:
-    """Exact module-id matches only — no fuzzy basename matching."""
+    """Exact module-id matches, then inventory path layout (no fuzzy basenames)."""
     if absolute_name in index.by_module_id:
-        module = index.by_module_id[absolute_name]
-        if module.kind in {ModuleKind.AMBIGUOUS}:
-            return [absolute_name]
         return [absolute_name]
+    # Inventory-backed layout: pkg.mod → pkg/mod.py or pkg/mod/__init__.py
+    rel = absolute_name.replace(".", "/")
+    matched: list[str] = []
+    for candidate in (f"{rel}.py", f"{rel}/__init__.py"):
+        module = index.by_path.get(candidate)
+        if module is not None and module.module_id not in matched:
+            matched.append(module.module_id)
+    if matched:
+        return matched
+    # Unique suffix match when inventory nests the package under a single root.
+    suffixes = (f"/{rel}.py", f"/{rel}/__init__.py")
+    suffix_hits: list[str] = []
+    for path, module in index.by_path.items():
+        if path == f"{rel}.py" or path == f"{rel}/__init__.py":
+            continue
+        if any(path.endswith(suffix) for suffix in suffixes):
+            if module.module_id not in suffix_hits:
+                suffix_hits.append(module.module_id)
+    if len(suffix_hits) == 1:
+        return suffix_hits
     return []
 
 
@@ -331,22 +348,31 @@ def resolve_import(
                     "imported_symbol_resolutions": [],
                 }
             )
+        # Inventory-backed SCRIPT / non-package paths are still internal repository
+        # modules when the index mapped the import name to a concrete repo path.
+        # Stdlib/external are handled below when no inventory candidate exists.
+        inventory_backed_script = module.kind in {
+            ModuleKind.SCRIPT,
+            ModuleKind.UNSUPPORTED,
+        } and bool(module.path) and module.path in index.by_path
+
         if module.kind in {ModuleKind.SCRIPT, ModuleKind.UNSUPPORTED}:
-            return dependency.model_copy(
-                update={
-                    "resolution": ImportResolutionStatus.UNRESOLVED,
-                    "classification": ImportClassification.UNRESOLVED,
-                    "resolution_method": "module_index_exact",
-                    "resolution_explanation": (
-                        f"Path '{module.path}' is indexed as {module.kind.value} and "
-                        "is not treated as an importable package module"
-                    ),
-                    "absolute_module_name": absolute_name,
-                    "resolved_path": None,
-                    "resolved_module_id": None,
-                    "imported_symbol_resolutions": [],
-                }
-            )
+            if not inventory_backed_script:
+                return dependency.model_copy(
+                    update={
+                        "resolution": ImportResolutionStatus.UNRESOLVED,
+                        "classification": ImportClassification.UNRESOLVED,
+                        "resolution_method": "module_index_exact",
+                        "resolution_explanation": (
+                            f"Path '{module.path}' is indexed as {module.kind.value} "
+                            "without an inventory-backed repository path mapping"
+                        ),
+                        "absolute_module_name": absolute_name,
+                        "resolved_path": None,
+                        "resolved_module_id": None,
+                        "imported_symbol_resolutions": [],
+                    }
+                )
 
         symbol_resolutions = _resolve_imported_names(
             dependency,
@@ -355,14 +381,26 @@ def resolve_import(
             index=index,
             symbols=symbols,
         )
+        resolution_method = (
+            "module_index_inventory_script_path"
+            if inventory_backed_script
+            else "module_index_exact"
+        )
+        explanation = (
+            f"Resolved to inventory-backed internal path '{module.path}' "
+            f"(indexed as {module.kind.value}; treated as repository module for "
+            f"import '{absolute_name}')"
+            if inventory_backed_script
+            else (
+                f"Resolved to internal module '{module.module_id}' at {module.path}"
+            )
+        )
         return dependency.model_copy(
             update={
                 "resolution": ImportResolutionStatus.RESOLVED,
                 "classification": ImportClassification.INTERNAL_RESOLVED,
-                "resolution_method": "module_index_exact",
-                "resolution_explanation": (
-                    f"Resolved to internal module '{module.module_id}' at {module.path}"
-                ),
+                "resolution_method": resolution_method,
+                "resolution_explanation": explanation,
                 "absolute_module_name": absolute_name,
                 "resolved_path": module.path,
                 "resolved_module_id": module.module_id,

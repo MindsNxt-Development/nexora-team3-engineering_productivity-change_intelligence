@@ -26,7 +26,14 @@ class Settings(BaseSettings):
     github_api_base_url: str = "https://api.github.com"
     github_api_timeout_seconds: float = 30.0
 
-    # OpenAI-compatible language model. The key stays on the server.
+    # Shared OpenAI-compatible language model selection. Secrets stay on the server.
+    llm_provider: str = Field(
+        default="nvidia",
+        description=(
+            "Active chat provider: 'nvidia' (Nemotron), 'gemini', or 'openai'. "
+            "Invalid values raise a configuration error; there is no silent fallback."
+        ),
+    )
     nvidia_api_key: str = Field(
         default="",
         description="NVIDIA API key for the OpenAI-compatible endpoint. Never log or return it.",
@@ -37,6 +44,27 @@ class Settings(BaseSettings):
     nvidia_api_timeout_seconds: float = Field(default=120.0, ge=1.0, le=600.0)
     # Connectivity probe only. Kept separate so a short health check cannot inherit the analysis budget.
     nvidia_health_timeout_seconds: float = Field(default=20.0, ge=1.0, le=120.0)
+    gemini_api_key: str = Field(
+        default="",
+        description=(
+            "Google Gemini API key for the OpenAI-compatible Chat Completions endpoint. "
+            "Never log or return it."
+        ),
+    )
+    gemini_model: str = "gemini-2.5-flash"
+    gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
+    gemini_api_timeout_seconds: float = Field(default=120.0, ge=1.0, le=600.0)
+    gemini_health_timeout_seconds: float = Field(default=20.0, ge=1.0, le=120.0)
+    openai_api_key: str = Field(
+        default="",
+        description=(
+            "OpenAI API key for the Chat Completions endpoint. Never log or return it."
+        ),
+    )
+    openai_model: str = "gpt-4o-mini"
+    openai_base_url: str = "https://api.openai.com/v1"
+    openai_api_timeout_seconds: float = Field(default=120.0, ge=1.0, le=600.0)
+    openai_health_timeout_seconds: float = Field(default=20.0, ge=1.0, le=120.0)
     # Bounded retries for transient network / GitHub 5xx failures only.
     github_api_transient_retries: int = Field(default=2, ge=0, le=3)
     github_api_retry_backoff_seconds: float = Field(default=0.05, ge=0.0)

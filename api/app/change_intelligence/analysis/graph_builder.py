@@ -40,6 +40,516 @@ def _symbol_node_id(symbol_id: str) -> str:
     return f"node:symbol:{symbol_id}"
 
 
+# PEP 249 DB-API / common DB driver cursor+connection methods. Used only to
+# avoid reporting ordinary database API calls as unresolved *internal* deps
+# when the receiver type cannot be resolved statically.
+_DB_API_CORE_METHODS = frozenset(
+    {
+        "commit",
+        "rollback",
+        "execute",
+        "executemany",
+        "fetchone",
+        "fetchmany",
+        "fetchall",
+        "nextset",
+        "setinputsizes",
+        "setoutputsize",
+        "callproc",
+        "executescript",
+    }
+)
+_DB_API_CONTEXTUAL_METHODS = frozenset(
+    {
+        "close",
+        "cursor",
+        "create_function",
+        "create_aggregate",
+        "create_collation",
+        "backup",
+        "interrupt",
+        "iterdump",
+    }
+)
+_DB_API_CONTEXT_TOKENS = frozenset(
+    {
+        "cursor",
+        "connection",
+        "conn",
+        "db",
+        "database",
+        "sqlite",
+        "sqlalchemy",
+        "session",
+        "execute",
+        "executemany",
+    }
+)
+
+# Common list/dict/set/tuple methods. Only remapped to external:builtin when the
+# receiver expression supports a container interpretation — never by method name alone.
+_CONTAINER_LIST_METHODS = frozenset(
+    {
+        "append",
+        "extend",
+        "insert",
+        "remove",
+        "pop",
+        "clear",
+        "sort",
+        "reverse",
+        "copy",
+        "count",
+        "index",
+    }
+)
+_CONTAINER_DICT_METHODS = frozenset(
+    {
+        "get",
+        "setdefault",
+        "update",
+        "pop",
+        "popitem",
+        "keys",
+        "values",
+        "items",
+        "clear",
+        "copy",
+    }
+)
+_CONTAINER_SET_METHODS = frozenset(
+    {
+        "add",
+        "discard",
+        "remove",
+        "pop",
+        "clear",
+        "update",
+        "union",
+        "intersection",
+        "difference",
+        "copy",
+    }
+)
+_CONTAINER_RECEIVER_TOKENS = frozenset(
+    {
+        "list",
+        "lists",
+        "dict",
+        "dicts",
+        "map",
+        "maps",
+        "mapping",
+        "set",
+        "sets",
+        "params",
+        "parameters",
+        "args",
+        "kwargs",
+        "options",
+        "config",
+        "configs",
+        "settings",
+        "cache",
+        "buffer",
+        "buffers",
+        "queue",
+        "queues",
+        "stack",
+        "stacks",
+        "items",
+        "values",
+        "keys",
+        "rows",
+        "results",
+        "clauses",
+        "parts",
+        "pieces",
+        "chunks",
+        "fields",
+        "names",
+        "paths",
+        "entries",
+        "data",
+        "payload",
+        "payloads",
+        "tokens",
+        "nodes",
+        "edges",
+        "children",
+        "parents",
+        "seen",
+        "visited",
+        "bucket",
+        "buckets",
+        "collection",
+        "collections",
+        "array",
+        "arrays",
+    }
+)
+
+
+def _call_method_basename(reference: SymbolReference) -> str | None:
+    """Best-effort method/function basename from a call reference."""
+    name = (reference.name or "").strip()
+    if not name:
+        return None
+    if "." in name:
+        name = name.rsplit(".", 1)[-1]
+    name = name.strip()
+    return name or None
+
+
+def _receiver_basename(reference: SymbolReference) -> str | None:
+    """Best-effort receiver token before the final method (e.g. params.append → params)."""
+    expression = (reference.expression or reference.name or "").strip()
+    if not expression:
+        return None
+    # Strip call args: params.append(x) → params.append
+    head = expression.split("(", 1)[0].strip()
+    if "." not in head:
+        return None
+    receiver = head.rsplit(".", 1)[0].strip()
+    # Keep the last attribute segment of a chain: self.params.append → params
+    if "." in receiver:
+        receiver = receiver.rsplit(".", 1)[-1]
+    receiver = receiver.strip()
+    if not receiver or not re_match_ident(receiver):
+        return None
+    return receiver.lower()
+
+
+def re_match_ident(value: str) -> bool:
+    if not value:
+        return False
+    return value[0].isalpha() or value[0] == "_"
+
+
+_BUILTIN_FREE_FUNCTIONS = frozenset(
+    {
+        "len",
+        "str",
+        "int",
+        "float",
+        "bool",
+        "list",
+        "dict",
+        "set",
+        "tuple",
+        "sorted",
+        "reversed",
+        "enumerate",
+        "zip",
+        "map",
+        "filter",
+        "any",
+        "all",
+        "sum",
+        "min",
+        "max",
+        "range",
+        "isinstance",
+        "issubclass",
+        "hasattr",
+        "getattr",
+        "setattr",
+        "callable",
+        "iter",
+        "next",
+        "repr",
+        "format",
+        "print",
+        "open",
+        "type",
+        "id",
+        "hash",
+        "abs",
+        "round",
+        "hex",
+        "oct",
+        "bin",
+        "ord",
+        "chr",
+        "ascii",
+        "divmod",
+        "pow",
+        "vars",
+        "dir",
+        "super",
+        "property",
+        "staticmethod",
+        "classmethod",
+        "object",
+    }
+)
+_STRING_LIKE_METHODS = frozenset(
+    {
+        "join",
+        "split",
+        "rsplit",
+        "splitlines",
+        "strip",
+        "lstrip",
+        "rstrip",
+        "replace",
+        "startswith",
+        "endswith",
+        "find",
+        "rfind",
+        "index",
+        "rindex",
+        "count",
+        "lower",
+        "upper",
+        "title",
+        "capitalize",
+        "casefold",
+        "encode",
+        "decode",
+        "format",
+        "format_map",
+        "isalnum",
+        "isalpha",
+        "isdigit",
+        "islower",
+        "isupper",
+        "isspace",
+        "isnumeric",
+        "partition",
+        "rpartition",
+        "zfill",
+        "center",
+        "ljust",
+        "rjust",
+        "translate",
+        "maketrans",
+    }
+)
+# datetime / date / timedelta methods — never internal repository symbols.
+_DATETIME_LIKE_METHODS = frozenset(
+    {
+        "isoformat",
+        "fromisoformat",
+        "fromtimestamp",
+        "utcfromtimestamp",
+        "today",
+        "utcnow",
+        "now",
+        "utcnow",
+        "timestamp",
+        "weekday",
+        "isoweekday",
+        "date",
+        "time",
+        "timetuple",
+        "astimezone",
+        "strftime",
+        "strptime",
+        "total_seconds",
+        "replace",
+    }
+)
+_DATETIME_RECEIVER_TOKENS = frozenset(
+    {
+        "date",
+        "datetime",
+        "time",
+        "timedelta",
+        "tz",
+        "timezone",
+        "due",
+        "due_date",
+        "borrow_date",
+        "borrowed_on",
+        "return_date",
+        "returned_on",
+        "created_at",
+        "updated_at",
+        "expires",
+        "expiry",
+        "start",
+        "end",
+        "when",
+        "stamp",
+        "ts",
+    }
+)
+
+
+def _external_stdlib_alias_label(reference: SymbolReference) -> str | None:
+    """Remap bare stdlib type aliases / modules that are not internal symbols."""
+    if reference.target_symbol_id or reference.target_module_id:
+        return None
+    name = (reference.name or "").strip()
+    if not name:
+        return None
+    # Attribute forms already handled by builtin remapping when they are calls.
+    bare = name.split(".", 1)[0]
+    stdlib_names = getattr(__import__("sys"), "stdlib_module_names", None)
+    known = frozenset(stdlib_names) if stdlib_names else frozenset({"sqlite3", "re", "json"})
+    aliases = frozenset(
+        {
+            "date",
+            "time",
+            "datetime",
+            "timedelta",
+            "timezone",
+            "tzinfo",
+            "path",
+            "purepath",
+        }
+    )
+    lowered = bare.lower()
+    if lowered in {item.lower() for item in aliases} or bare in known:
+        return f"stdlib:{bare}"
+    return None
+
+
+def _external_builtin_container_label(reference: SymbolReference) -> str | None:
+    """Return external:builtin:* when unresolved call looks like a builtin/stdlib API."""
+    if reference.kind != SymbolReferenceKind.CALL:
+        return None
+    if reference.call_kind not in {
+        CallKind.METHOD_CALL,
+        CallKind.UNKNOWN_CALL,
+        CallKind.FUNCTION_CALL,
+    }:
+        return None
+    if reference.target_symbol_id or reference.target_module_id:
+        return None
+    method = _call_method_basename(reference)
+    if method is None:
+        return None
+    expression = (reference.expression or reference.name or "").lower()
+    name = (reference.name or "").lower()
+
+    # Bare builtin free functions (len(...), sorted(...)) — never internal deps.
+    if (
+        "." not in name
+        and "." not in expression
+        and method in _BUILTIN_FREE_FUNCTIONS
+    ):
+        return f"external:builtin:{method}"
+
+    # Require an attribute call shape (receiver.method) for method remapping.
+    if "." not in name and "." not in expression:
+        return None
+    receiver = _receiver_basename(reference)
+    if receiver is None:
+        return None
+
+    if method in _STRING_LIKE_METHODS:
+        if (
+            receiver in _CONTAINER_RECEIVER_TOKENS
+            or any(
+                token in receiver
+                for token in (
+                    "str",
+                    "text",
+                    "name",
+                    "path",
+                    "msg",
+                    "message",
+                    "label",
+                    "key",
+                    "value",
+                    "line",
+                    "body",
+                    "content",
+                    "sql",
+                    "query",
+                    "token",
+                )
+            )
+            or receiver.endswith(
+                ("_str", "_text", "_name", "_path", "_msg", "_key", "_sql")
+            )
+        ):
+            return f"external:builtin:{method}"
+
+    if method in _DATETIME_LIKE_METHODS:
+        if (
+            receiver in _DATETIME_RECEIVER_TOKENS
+            or any(token in receiver for token in ("date", "time", "due", "expir", "stamp"))
+            or receiver.endswith(("_at", "_on", "_date", "_time", "_ts"))
+        ):
+            return f"external:builtin:{method}"
+        # Class-level helpers: date.today(), datetime.now()
+        if receiver in {"date", "datetime", "time", "timezone"}:
+            return f"external:builtin:{method}"
+
+    list_like = method in _CONTAINER_LIST_METHODS
+    dict_like = method in _CONTAINER_DICT_METHODS
+    set_like = method in _CONTAINER_SET_METHODS
+    if not (
+        list_like
+        or dict_like
+        or set_like
+        or method in _STRING_LIKE_METHODS
+        or method in _DATETIME_LIKE_METHODS
+    ):
+        return None
+
+    # Strong list mutators with plural/container receivers (params.append, clauses.extend).
+    if method in {"append", "extend", "insert"} and (
+        receiver in _CONTAINER_RECEIVER_TOKENS
+        or receiver.endswith("s")
+        or receiver.endswith("_list")
+        or receiver.endswith("_items")
+    ):
+        return f"external:builtin:{method}"
+
+    # Dict/map-style accessors need receiver evidence; do not suppress arbitrary .get/.pop.
+    if method in {"get", "setdefault", "popitem", "keys", "values", "items"}:
+        if receiver in _CONTAINER_RECEIVER_TOKENS or any(
+            token in receiver
+            for token in ("dict", "map", "param", "option", "config", "cache", "kwargs")
+        ):
+            return f"external:builtin:{method}"
+        return None
+
+    if method == "pop":
+        if receiver in _CONTAINER_RECEIVER_TOKENS or receiver.endswith("s"):
+            return f"external:builtin:{method}"
+        return None
+
+    if receiver in _CONTAINER_RECEIVER_TOKENS:
+        return f"external:builtin:{method}"
+    return None
+
+
+def _external_dbapi_label(reference: SymbolReference) -> str | None:
+    """Return external:dbapi:* label when this looks like a DB-API method call."""
+    if reference.kind != SymbolReferenceKind.CALL:
+        return None
+    if reference.call_kind not in {
+        CallKind.METHOD_CALL,
+        CallKind.UNKNOWN_CALL,
+    }:
+        return None
+    # Only when the callee is not resolved to a repository symbol/module.
+    if reference.target_symbol_id or reference.target_module_id:
+        return None
+    method = _call_method_basename(reference)
+    if method is None:
+        return None
+    expression = (reference.expression or reference.name or "").lower()
+    # Basename-only unresolved Name() calls are not treated as DB-API.
+    if (
+        reference.call_kind != CallKind.METHOD_CALL
+        and "." not in (reference.name or "")
+        and "(" not in expression
+    ):
+        return None
+    if method in _DB_API_CORE_METHODS:
+        return f"external:dbapi:{method}"
+    if method in _DB_API_CONTEXTUAL_METHODS:
+        if any(token in expression for token in _DB_API_CONTEXT_TOKENS):
+            return f"external:dbapi:{method}"
+    return None
+
+
 def _edge_id(
     *,
     edge_type: GraphEdgeType,
@@ -467,8 +977,65 @@ def build_dependency_graph(
             unresolved_label = reference.name
             target_id = None
 
-        # Skip pure name loads that are unresolved noise without a call? Keep them
-        # as unresolved symbol_reference edges for honesty when they were emitted.
+        # Ordinary DB-API / container builtin methods on unresolved receivers are
+        # external runtime APIs, not missing internal repository symbols.
+        if target_id is None:
+            external_label = _external_dbapi_label(reference)
+            external_kind = "dbapi"
+            if external_label is None:
+                external_label = _external_builtin_container_label(reference)
+                external_kind = "builtin"
+            if external_label is None:
+                external_label = _external_stdlib_alias_label(reference)
+                if external_label is not None:
+                    external_kind = "stdlib_alias"
+            if external_label is not None:
+                unresolved_label = external_label
+                resolution = GraphEdgeResolutionStatus.UNRESOLVED
+                confidence = ImpactConfidence.MEDIUM
+                method_name = _call_method_basename(reference) or "call"
+                if external_kind == "dbapi":
+                    explanation = (
+                        f"Database API method '{method_name}' "
+                        "(PEP 249-style); not treated as an unresolved internal "
+                        "repository dependency"
+                    )
+                elif external_kind == "stdlib_alias":
+                    explanation = (
+                        f"Standard-library name or object method '{reference.name}' "
+                        "is not treated as an unresolved internal repository dependency"
+                    )
+                else:
+                    explanation = (
+                        f"Built-in/container method '{method_name}' on a "
+                        "list/dict/set-like receiver; not treated as an unresolved "
+                        "internal repository dependency"
+                    )
+                evidence = GraphEdgeEvidence(
+                    source_file_path=evidence.source_file_path,
+                    start_line=evidence.start_line,
+                    start_col=evidence.start_col,
+                    end_line=evidence.end_line,
+                    end_col=evidence.end_col,
+                    expression=evidence.expression,
+                    explanation=explanation,
+                    method=evidence.method,
+                )
+
+        # Unresolved bare NAME loads without a module/symbol target are local
+        # bindings (parameters, assigned locals), not missing internal imports.
+        # Do not materialize them as dependency-graph edges.
+        if (
+            target_id is None
+            and reference.kind == SymbolReferenceKind.NAME
+            and reference.call_kind == CallKind.NOT_A_CALL
+            and not reference.target_module_id
+            and not reference.target_symbol_id
+            and unresolved_label is not None
+            and not str(unresolved_label).startswith(("stdlib:", "external:"))
+        ):
+            continue
+
         edge = GraphEdge(
             edge_id=_edge_id(
                 edge_type=edge_type,

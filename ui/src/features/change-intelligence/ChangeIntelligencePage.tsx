@@ -314,8 +314,9 @@ export function ChangeIntelligencePage() {
           </header>
           {visible.length === 0 ? (
             <p className="cid-empty" data-testid="empty-results">
-              No pull requests match the current organisation, team, project, employee, and
-              search filters.
+              {items.length === 0
+                ? "No open or merged pull requests are available for this repository. Closed, unmerged pull requests are excluded."
+                : "No pull requests match the current organisation, team, project, employee, and search filters."}
             </p>
           ) : (
             <div className="table-wrap">

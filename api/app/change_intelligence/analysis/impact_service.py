@@ -17,10 +17,13 @@ from app.change_intelligence.analysis.extraction_service import (
     DependencyExtractionService,
 )
 from app.change_intelligence.analysis.impact_traversal import analyze_impact
+from app.change_intelligence.analysis.import_neighbour_paths import (
+    expand_paths_with_one_hop_imports,
+)
 from app.change_intelligence.analysis.scope_comparison import (
     build_scope_result_from_phase4,
 )
-from app.change_intelligence.analysis.scope_validation_llm import explain_scope_comparison
+from app.change_intelligence.analysis.scope_validation_llm import assess_scope_fulfilment
 from app.change_intelligence.providers.contracts import RepositorySnapshotProvider
 from app.change_intelligence.schemas.analysis import CodeChangeAnalysisResponse
 from app.change_intelligence.schemas.dependency_extraction import ExtractionStatus
@@ -47,6 +50,8 @@ from app.change_intelligence.schemas.repository_snapshot import (
     SnapshotResultStatus,
 )
 from app.llm.service import LLMService
+
+_MAX_ONE_HOP_IMPORT_NEIGHBOURS = 24
 
 if TYPE_CHECKING:
     from app.change_intelligence.services.change_analysis import ChangeAnalysisService
@@ -116,6 +121,7 @@ class RepositoryImpactService:
         include_scope: bool = True,
         include_extractions: bool = False,
         code_change: CodeChangeAnalysisResponse | None = None,
+        scope_llm_enabled: bool = True,
     ) -> UnifiedImpactAnalysisResult:
         """``code_change`` reuses an existing Module 4–6 result for the scope comparison."""
         analyzed_at = datetime.now(tz=UTC)
@@ -126,15 +132,25 @@ class RepositoryImpactService:
             "Unresolved and ambiguous graph edges are never invented into findings",
         ]
 
+        analysis_paths = paths
+        if analysis_paths is not None:
+            analysis_paths, expand_notes = await self._expand_scoped_paths_with_imports(
+                repository_id=repository_id,
+                base_revision=base_revision,
+                head_revision=head_revision,
+                seed_paths=analysis_paths,
+            )
+            limitations.extend(expand_notes)
+
         base_extraction = await self._extraction.extract(
             repository_id=repository_id,
             revision=base_revision,
-            paths=paths,
+            paths=analysis_paths,
         )
         head_extraction = await self._extraction.extract(
             repository_id=repository_id,
             revision=head_revision,
-            paths=paths,
+            paths=analysis_paths,
         )
 
         if base_extraction.status in {
@@ -162,7 +178,7 @@ class RepositoryImpactService:
         # When the caller did not supply an explicit path set, reuse the capped
         # extraction path set. Never re-fetch the full recursive inventory
         # file-by-file — that hangs hybrid live analysis on large repositories.
-        content_paths = paths
+        content_paths = analysis_paths
         if content_paths is None:
             content_paths = sorted(
                 set(base_extraction.analyzed_files)
@@ -177,6 +193,8 @@ class RepositoryImpactService:
                 | set(head_extraction.coverage.binary_files)
                 | set(base_extraction.coverage.unsupported_files)
                 | set(head_extraction.coverage.unsupported_files)
+                | set(getattr(base_extraction.coverage, "metadata_files", []) or [])
+                | set(getattr(head_extraction.coverage, "metadata_files", []) or [])
             )
             if (
                 base_extraction.coverage.inventory_path_count
@@ -303,6 +321,9 @@ class RepositoryImpactService:
                     task_id=task_id,
                 )
             )
+            intel_paths, intel_completeness = self._intelligence_paths(
+                head_extraction.coverage, content_paths
+            )
             scope = await self._scope_from_phase4(
                 phase4,
                 pull_request_number=pull_request_number,
@@ -312,6 +333,13 @@ class RepositoryImpactService:
                 traversal=traversal,
                 coverage=coverage,
                 unresolved_dependencies=unresolved,
+                repository_content=content_maps["head_content"],
+                base_repository_content=content_maps["base_content"],
+                repository_revision=head_revision,
+                inventory_paths=intel_paths,
+                inventory_completeness=intel_completeness,
+                repository_id=repository_id,
+                scope_llm_enabled=scope_llm_enabled,
             )
             if scope.phase4_analysis is not None:
                 phase4_id = scope.phase4_analysis.analysis_id
@@ -320,6 +348,9 @@ class RepositoryImpactService:
                 )
             limitations.extend(scope.limitations)
         else:
+            intel_paths, intel_completeness = self._intelligence_paths(
+                head_extraction.coverage, content_paths
+            )
             scope = await self._scope_from_phase4(
                 None,
                 pull_request_number=pull_request_number,
@@ -329,6 +360,13 @@ class RepositoryImpactService:
                 traversal=traversal,
                 coverage=coverage,
                 unresolved_dependencies=unresolved,
+                repository_content=content_maps["head_content"],
+                base_repository_content=content_maps["base_content"],
+                repository_revision=head_revision,
+                inventory_paths=intel_paths,
+                inventory_completeness=intel_completeness,
+                repository_id=repository_id,
+                scope_llm_enabled=scope_llm_enabled,
             )
 
         limitations = list(dict.fromkeys(limitations))
@@ -362,6 +400,15 @@ class RepositoryImpactService:
             explanation=explanation,
         )
 
+    @staticmethod
+    def _intelligence_paths(coverage, fallback_paths: list[str] | None) -> tuple[list[str], str]:
+        """Prefer extraction inventory paths; otherwise use analysis path set as partial."""
+        inventory_paths = list(getattr(coverage, "inventory_paths", None) or [])
+        completeness = getattr(coverage, "inventory_completeness", None)
+        if inventory_paths:
+            return inventory_paths, completeness or "complete"
+        return list(fallback_paths or []), completeness or "partial"
+
     async def _scope_from_phase4(
         self,
         response: CodeChangeAnalysisResponse | None,
@@ -373,8 +420,15 @@ class RepositoryImpactService:
         traversal=None,
         coverage=None,
         unresolved_dependencies=None,
+        repository_content=None,
+        base_repository_content=None,
+        repository_revision=None,
+        inventory_paths=None,
+        inventory_completeness=None,
+        repository_id=None,
+        scope_llm_enabled=True,
     ):
-        """Deterministic scope + evidence spine, then optional grounded explanation."""
+        """Build deterministic scope/evidence, then validate optional LLM fulfilment."""
         result = build_scope_result_from_phase4(
             response,
             pull_request_number=pull_request_number,
@@ -384,8 +438,16 @@ class RepositoryImpactService:
             traversal=traversal,
             coverage=coverage,
             unresolved_dependencies=unresolved_dependencies,
+            repository_content=repository_content,
+            base_repository_content=base_repository_content,
+            repository_revision=repository_revision,
+            inventory_paths=inventory_paths,
+            inventory_completeness=inventory_completeness,
+            repository_id=repository_id,
         )
-        return await explain_scope_comparison(result, self._scope_llm)
+        return await assess_scope_fulfilment(
+            result, self._scope_llm if scope_llm_enabled else None
+        )
 
     async def _maybe_phase4(
         self,
@@ -406,6 +468,62 @@ class RepositoryImpactService:
             # Keep impact usable; encode failure in a synthetic empty response path.
             _ = exc
             return None
+
+    async def _expand_scoped_paths_with_imports(
+        self,
+        *,
+        repository_id: str,
+        base_revision: str,
+        head_revision: str,
+        seed_paths: list[str],
+    ) -> tuple[list[str], list[str]]:
+        """Fetch seed files, resolve one-hop internal imports via inventory."""
+        seeds = list(dict.fromkeys(path for path in seed_paths if path))
+        if not seeds:
+            return seeds, []
+
+        head_inv = await self._snapshots.list_paths(
+            RepositoryPathInventoryRequest(
+                repository_id=repository_id, revision=head_revision
+            )
+        )
+        base_inv = await self._snapshots.list_paths(
+            RepositoryPathInventoryRequest(
+                repository_id=repository_id, revision=base_revision
+            )
+        )
+        inventory = list(
+            dict.fromkeys([*list(head_inv.paths or []), *list(base_inv.paths or [])])
+        )
+        if not inventory:
+            return seeds, [
+                "One-hop import expansion skipped: repository path inventory "
+                "was empty or unavailable."
+            ]
+
+        seed_maps = await self._load_content_maps(
+            repository_id=repository_id,
+            base_revision=base_revision,
+            head_revision=head_revision,
+            paths=seeds,
+        )
+        # Prefer head bodies for import declarations; fall back to base.
+        seed_contents: dict[str, str | None] = {}
+        for path in seeds:
+            head_body = seed_maps["head_content"].get(path)
+            base_body = seed_maps["base_content"].get(path)
+            seed_contents[path] = (
+                head_body if isinstance(head_body, str) else base_body
+            )
+
+        expansion = expand_paths_with_one_hop_imports(
+            seed_paths=seeds,
+            seed_contents=seed_contents,
+            inventory_paths=inventory,
+            max_neighbours=_MAX_ONE_HOP_IMPORT_NEIGHBOURS,
+            revision_label=head_revision,
+        )
+        return expansion.paths, list(expansion.notes)
 
     async def _load_content_maps(
         self,
@@ -485,17 +603,31 @@ class RepositoryImpactService:
         unresolved_internal_imports: dict[str, list[str]] | None = None,
         extraction_partial: bool = False,
     ) -> ImpactCoverage:
+        metadata = sorted(
+            set(getattr(base_cov, "metadata_files", []) or [])
+            | set(getattr(head_cov, "metadata_files", []) or [])
+        )
         missing = sorted(set(base_cov.missing_files) | set(head_cov.missing_files))
         truncated = sorted(set(base_cov.truncated_files) | set(head_cov.truncated_files))
-        unsupported = sorted(set(base_cov.unsupported_files) | set(head_cov.unsupported_files))
+        # Dependency manifests / config must not appear as unsupported coverage gaps.
+        unsupported = sorted(
+            (
+                set(base_cov.unsupported_files)
+                | set(head_cov.unsupported_files)
+            )
+            - set(metadata)
+        )
         binary = sorted(set(base_cov.binary_files) | set(head_cov.binary_files))
         not_analyzed = sorted(
-            set(base_cov.syntax_error_files)
-            | set(head_cov.syntax_error_files)
-            | set(base_cov.size_limited_files)
-            | set(head_cov.size_limited_files)
-            | set(base_cov.python_files_skipped)
-            | set(head_cov.python_files_skipped)
+            (
+                set(base_cov.syntax_error_files)
+                | set(head_cov.syntax_error_files)
+                | set(base_cov.size_limited_files)
+                | set(head_cov.size_limited_files)
+                | set(base_cov.python_files_skipped)
+                | set(head_cov.python_files_skipped)
+            )
+            - set(metadata)
         )
         importers = unresolved_internal_imports or {}
         internal_imports = sorted(importers)
@@ -518,6 +650,14 @@ class RepositoryImpactService:
             gap(ImpactCoverageGapKind.BINARY_FILES, "binary files", binary)
         if not_analyzed:
             gap(ImpactCoverageGapKind.FILES_NOT_PARSED, "files not parsed", not_analyzed)
+        if metadata:
+            limitations_preface = (
+                "Dependency manifests / configuration metadata were observed but "
+                "are not Python AST sources and do not create implementation "
+                f"coverage gaps: {', '.join(metadata[:12])}."
+            )
+        else:
+            limitations_preface = None
         if unavailable_files:
             gap(
                 ImpactCoverageGapKind.UNAVAILABLE_COMPARISONS,
@@ -538,6 +678,7 @@ class RepositoryImpactService:
         limitations = list(
             dict.fromkeys(
                 [
+                    *([limitations_preface] if limitations_preface else []),
                     *base_cov.limitations[:5],
                     *head_cov.limitations[:5],
                     "complete_repository_analysis is never claimed for Phase 5.4",

@@ -442,6 +442,13 @@ class _ReferenceVisitor(ast.NodeVisitor):
             confidence = ImpactConfidence.HIGH
             target = binding.symbol_id
         else:
+            # Function parameters / self / cls and other local bindings without a
+            # resolvable symbol or module target are scope bindings, not missing
+            # repository dependencies. Do not emit NAME loads for them.
+            if binding.kind in {"self", "cls"}:
+                return
+            if binding.kind == "symbol" and not binding.module_id:
+                return
             status = SymbolReferenceResolutionStatus.UNRESOLVED
             confidence = ImpactConfidence.LOW
             target = None

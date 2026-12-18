@@ -1,7 +1,7 @@
 """OpenAI-compatible chat completions client.
 
-NVIDIA Nemotron is one configuration of this client. The API key is sent only
-as a bearer token and is removed from any error text.
+NVIDIA Nemotron, Google Gemini, and OpenAI are configurations of this client.
+The API key is sent only as a bearer token and is removed from any error text.
 """
 
 from __future__ import annotations
@@ -44,12 +44,16 @@ class OpenAICompatibleLLMProvider:
         model: str,
         timeout_seconds: float,
         transport: httpx.AsyncBaseTransport | None = None,
+        # NVIDIA Nemotron accepts reasoning_effort + chat_template_kwargs.
+        # Gemini's OpenAI-compatible API must not receive those NVIDIA-only fields.
+        include_nvidia_thinking_kwargs: bool = True,
     ) -> None:
         self._base_url = base_url.strip().rstrip("/")
         self._api_key = api_key.strip()
         self.model = model.strip()
         self._timeout_seconds = timeout_seconds
         self._transport = transport
+        self._include_nvidia_thinking_kwargs = include_nvidia_thinking_kwargs
 
     def connection_report(
         self,
@@ -83,9 +87,10 @@ class OpenAICompatibleLLMProvider:
             payload["temperature"] = request.temperature
         if request.max_tokens is not None:
             payload["max_tokens"] = request.max_tokens
-        # NVIDIA's chat endpoint defaults to streaming. This client reads one JSON body.
+        # OpenAI-compatible chat endpoints often default to streaming; this client
+        # always reads one JSON body.
         payload["stream"] = False
-        if request.disable_thinking:
+        if request.disable_thinking and self._include_nvidia_thinking_kwargs:
             payload["reasoning_effort"] = "none"
             payload["chat_template_kwargs"] = {"enable_thinking": False}
         timeout_seconds = (

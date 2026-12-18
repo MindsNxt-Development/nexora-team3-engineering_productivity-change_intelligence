@@ -11,6 +11,9 @@ import {
   impactStatusLabel,
   impactSummary,
   formatScore,
+  primaryScopeDecision,
+  primaryScopeLabel,
+  semanticFileScopeGroups,
   riskFactors,
   riskLabel,
   summarizeRecommendation,
@@ -265,5 +268,179 @@ describe("recommendation, impact and risk summaries", () => {
     expect(formatScore(24.882353)).toBe("24.88");
     expect(formatScore(40)).toBe("40");
     expect(riskLabel("ci_validation", true)).toBe("CI validation");
+  });
+
+  it("maps semantic overall to the primary scope decision without using lexical labels", () => {
+    expect(primaryScopeDecision({ available: true, overall: "fully_addressed", summary: null, requirements: [] })).toBe(
+      "in_scope",
+    );
+    expect(primaryScopeDecision({ available: true, overall: "partially_addressed", summary: null, requirements: [] })).toBe(
+      "partially_in_scope",
+    );
+    expect(primaryScopeDecision({ available: true, overall: "unsupported", summary: null, requirements: [] })).toBe(
+      "out_of_scope",
+    );
+    expect(primaryScopeDecision({ available: true, overall: "ambiguous", summary: null, requirements: [] })).toBe(
+      "insufficient_evidence",
+    );
+    expect(
+      primaryScopeDecision({ available: true, overall: "insufficient_evidence", summary: null, requirements: [] }),
+    ).toBe("insufficient_evidence");
+    expect(primaryScopeDecision(null)).toBe("insufficient_evidence");
+    expect(primaryScopeLabel("in_scope")).toBe("In Scope");
+    expect(primaryScopeLabel("out_of_scope")).toBe("Out of Scope");
+    expect(primaryScopeLabel("insufficient_evidence")).toBe("Insufficient Evidence");
+  });
+
+  it("prefers authoritative backend file groups when present", () => {
+    const groups = semanticFileScopeGroups({
+      available: true,
+      overall: "partially_addressed",
+      summary: null,
+      requirements: [
+        {
+          statement: "Ignored client-side row",
+          classification: "implements",
+          certainty: "high",
+          explanation: "Should not drive grouping when backend lists exist.",
+          source_kind: "acceptance_criterion",
+          supported_behaviours: [],
+          unsupported_behaviours: [],
+          files: ["client/derived/only.py"],
+          symbols: [],
+          direct_evidence: [],
+          indirect_evidence: [],
+          missing_evidence: [],
+        },
+      ],
+      in_scope_files: ["backend/in_scope.py"],
+      partially_in_scope_files: ["backend/partial.py"],
+      out_of_scope_files: ["backend/out.py"],
+    });
+    expect(groups.in_scope).toEqual(["backend/in_scope.py"]);
+    expect(groups.partially_in_scope).toEqual(["backend/partial.py"]);
+    expect(groups.out_of_scope).toEqual(["backend/out.py"]);
+    expect(groups.in_scope).not.toContain("client/derived/only.py");
+  });
+
+  it("groups files from semantic requirement classifications without lexical paths", () => {
+    const groups = semanticFileScopeGroups({
+      available: true,
+      overall: "unsupported",
+      summary: null,
+      requirements: [
+        {
+          statement: "Cart add",
+          classification: "not_implemented",
+          certainty: "medium",
+          explanation: "Wishlist only.",
+          source_kind: "acceptance_criterion",
+          supported_behaviours: [],
+          unsupported_behaviours: [],
+          files: ["app/api/wishlist.py", "app/services/wishlist_service.py"],
+          symbols: [],
+          direct_evidence: [],
+          indirect_evidence: [],
+          missing_evidence: [],
+        },
+        {
+          statement: "Reserve stock",
+          classification: "implements",
+          certainty: "high",
+          explanation: "Reservation present.",
+          source_kind: "acceptance_criterion",
+          supported_behaviours: [],
+          unsupported_behaviours: [],
+          files: ["shopcore/checkout.py"],
+          symbols: [],
+          direct_evidence: [],
+          indirect_evidence: [],
+          missing_evidence: [],
+        },
+        {
+          statement: "Expire reservation",
+          classification: "partially_implements",
+          certainty: "medium",
+          explanation: "Partial.",
+          source_kind: "acceptance_criterion",
+          supported_behaviours: [],
+          unsupported_behaviours: [],
+          files: ["shopcore/checkout.py", "shopcore/inventory.py"],
+          symbols: [],
+          direct_evidence: [],
+          indirect_evidence: [],
+          missing_evidence: [],
+        },
+      ],
+    });
+    expect(groups.out_of_scope).toEqual([
+      "app/api/wishlist.py",
+      "app/services/wishlist_service.py",
+    ]);
+    // Mixed implements + partially_implements on checkout → partially_in_scope.
+    expect(groups.in_scope).toEqual([]);
+    expect(groups.partially_in_scope).toEqual(["shopcore/checkout.py", "shopcore/inventory.py"]);
+  });
+
+  it("ignores title-level implements when bucketing files and mixes AC signals", () => {
+    const groups = semanticFileScopeGroups({
+      available: true,
+      overall: "partially_addressed",
+      summary: null,
+      requirements: [
+        {
+          statement: "Improve Cart Management and Product Availability",
+          classification: "implements",
+          certainty: "high",
+          explanation: "Title over-attributes every path.",
+          source_kind: "title",
+          supported_behaviours: [],
+          unsupported_behaviours: [],
+          files: [
+            "README.md",
+            "app/schemas/cart.py",
+            "app/services/cart_service.py",
+            "app/api/wishlist.py",
+          ],
+          symbols: [],
+          direct_evidence: [],
+          indirect_evidence: [],
+          missing_evidence: [],
+        },
+        {
+          statement: "Customers can view the availability status of each product in their cart.",
+          classification: "implements",
+          certainty: "medium",
+          explanation: "Availability status present.",
+          source_kind: "acceptance_criterion",
+          supported_behaviours: [],
+          unsupported_behaviours: [],
+          files: ["app/schemas/cart.py"],
+          symbols: [],
+          direct_evidence: [],
+          indirect_evidence: [],
+          missing_evidence: [],
+        },
+        {
+          statement: "Cart totals are recalculated correctly when product availability changes.",
+          classification: "not_implemented",
+          certainty: "low",
+          explanation: "No recalculation.",
+          source_kind: "acceptance_criterion",
+          supported_behaviours: [],
+          unsupported_behaviours: [],
+          files: ["app/schemas/cart.py", "app/services/cart_service.py"],
+          symbols: [],
+          direct_evidence: [],
+          indirect_evidence: [],
+          missing_evidence: [],
+        },
+      ],
+    });
+    expect(groups.in_scope).toEqual([]);
+    expect(groups.partially_in_scope).toEqual(["app/schemas/cart.py"]);
+    expect(groups.out_of_scope).toEqual(["app/services/cart_service.py"]);
+    expect(groups.in_scope).not.toContain("README.md");
+    expect(groups.in_scope).not.toContain("app/api/wishlist.py");
   });
 });

@@ -238,11 +238,14 @@ def get_repository_impact_service(
     ),
 ) -> RepositoryImpactService:
     """Internal repository impact service — no public HTTP route in Phase 5.4."""
+    from app.llm.factory import build_llm_service
+
     return RepositoryImpactService(
         snapshot_provider,
         extraction_service,
         change_analysis_service=change_analysis_service,
         traversal_limits=TraversalLimits(),
+        scope_llm=build_llm_service(),
     )
 
 

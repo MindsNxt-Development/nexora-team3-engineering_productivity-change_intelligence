@@ -6,6 +6,8 @@ associations are recorded as overlap evidence only.
 
 from __future__ import annotations
 
+import sys
+
 from app.change_intelligence.schemas.analysis import (
     CodeChangeAnalysisResult,
     FileChangeAnalysis,
@@ -21,6 +23,16 @@ from app.change_intelligence.schemas.repository_impact import (
     TraversalReport,
     UnresolvedDependencyNote,
 )
+from app.change_intelligence.analysis.repository_intelligence import (
+    build_repository_intelligence,
+)
+from app.change_intelligence.analysis.requirement_evidence_retrieval import (
+    RetrievalLimits,
+    build_requirement_evidence_packages,
+)
+from app.change_intelligence.schemas.repository_intelligence import RepositoryIntelligence
+from app.change_intelligence.schemas.repository_snapshot import InventoryCompleteness
+from app.change_intelligence.schemas.requirement_evidence import RequirementEvidencePackage
 from app.change_intelligence.schemas.scope_evidence import (
     ScopeDependencyEvidence,
     ScopeEvidenceKind,
@@ -28,6 +40,7 @@ from app.change_intelligence.schemas.scope_evidence import (
     ScopeEvidenceReference,
     ScopeEvidenceSpine,
     ScopeFileEvidence,
+    ScopeRepositoryContext,
     ScopeRequirementEvidence,
     ScopeSymbolEvidence,
     ScopeTaskEvidence,
@@ -54,6 +67,15 @@ def build_scope_evidence_spine(
     traversal: TraversalReport | None = None,
     coverage: ImpactCoverage | None = None,
     unresolved_dependencies: list[UnresolvedDependencyNote] | None = None,
+    repository_content: dict[str, str | None] | None = None,
+    base_repository_content: dict[str, str | None] | None = None,
+    repository_revision: str | None = None,
+    inventory_paths: list[str] | None = None,
+    inventory_completeness: InventoryCompleteness | str | None = None,
+    repository_id: str | None = None,
+    repository_intelligence: RepositoryIntelligence | None = None,
+    requirement_evidence_packages: list[RequirementEvidencePackage] | None = None,
+    retrieval_limits: RetrievalLimits | None = None,
 ) -> ScopeEvidenceSpine:
     """Assemble a deterministic evidence spine from already-computed results."""
     understanding = None if phase4_analysis is None else phase4_analysis.task_understanding
@@ -69,6 +91,41 @@ def build_scope_evidence_spine(
     files = [_file_evidence(item) for item in files_source]
     symbols = _symbol_evidence(change_summary)
     dependencies = _dependency_evidence(findings or [])
+    head_content = repository_content or {}
+    base_content = base_repository_content or {}
+    repository_context = _repository_context(
+        head_content,
+        revision=repository_revision,
+        changed_paths={item.path for item in files},
+        related_paths={
+            path
+            for item in dependencies
+            for path in (item.impacted_path, item.changed_path)
+            if path
+        },
+    )
+    intelligence = repository_intelligence
+    if intelligence is None:
+        intelligence = _build_spine_intelligence(
+            inventory_paths=inventory_paths,
+            inventory_completeness=inventory_completeness,
+            repository_id=repository_id,
+            repository_revision=repository_revision,
+            files=files,
+            repository_content=head_content,
+        )
+    packages = requirement_evidence_packages
+    if packages is None:
+        packages = build_requirement_evidence_packages(
+            task=task,
+            files=files,
+            symbols=symbols,
+            dependencies=dependencies,
+            base_content=base_content,
+            head_content=head_content,
+            repository_intelligence=intelligence,
+            limits=retrieval_limits,
+        )
     gaps = list(coverage.gaps) if coverage is not None else []
     unresolved = list(unresolved_dependencies or [])
 
@@ -90,13 +147,33 @@ def build_scope_evidence_spine(
         limitations.extend(traversal.limitations)
     if coverage is not None:
         limitations.extend(coverage.limitations)
+    if intelligence is not None:
+        limitations.extend(intelligence.limitations)
+    for package in packages:
+        limitations.extend(package.limitations)
+        if package.omitted_evidence:
+            missing.extend(package.omitted_evidence[:5])
+    if head_content and not any(item.kind == "test" for item in repository_context):
+        limitations.append(
+            "No test source was present in the selected repository snapshot paths; "
+            "test conclusions are limited to available changed-file diffs."
+        )
+    if not base_content:
+        limitations.append(
+            "Phase-2 evidence retrieval did not receive base-revision snapshots; "
+            "pre-existing versus PR-introduced behaviour may be unknown."
+        )
     limitations = list(dict.fromkeys(limitations))
+    missing = list(dict.fromkeys(missing))
 
     cross_links = _cross_links(files, symbols, dependencies, gaps, unresolved, traversal)
 
     return ScopeEvidenceSpine(
         task=task,
         files=files,
+        repository_context=repository_context,
+        repository_intelligence=intelligence,
+        requirement_evidence_packages=list(packages),
         symbols=symbols,
         dependencies=dependencies,
         coverage_gaps=gaps,
@@ -105,6 +182,111 @@ def build_scope_evidence_spine(
         cross_links=cross_links,
         missing_evidence=missing,
         limitations=limitations,
+    )
+
+
+def _build_spine_intelligence(
+    *,
+    inventory_paths: list[str] | None,
+    inventory_completeness: InventoryCompleteness | str | None,
+    repository_id: str | None,
+    repository_revision: str | None,
+    files: list[ScopeFileEvidence],
+    repository_content: dict[str, str | None] | None,
+) -> RepositoryIntelligence:
+    """Prefer full inventory paths; otherwise derive a partial view from known paths."""
+    if inventory_paths:
+        return build_repository_intelligence(
+            inventory_paths,
+            repository_id=repository_id,
+            revision=repository_revision,
+            # Prefer an explicit completeness signal; default to partial so we
+            # never over-claim full-tree coverage when the caller is unsure.
+            inventory_completeness=inventory_completeness
+            or InventoryCompleteness.PARTIAL,
+        )
+    derived = list(
+        dict.fromkeys(
+            [
+                *[item.path for item in files],
+                *list((repository_content or {}).keys()),
+            ]
+        )
+    )
+    return build_repository_intelligence(
+        derived,
+        repository_id=repository_id,
+        revision=repository_revision,
+        inventory_completeness=inventory_completeness
+        or InventoryCompleteness.PARTIAL,
+        inventory_limitations=[
+            "Repository intelligence was derived from changed and snapshot paths "
+            "because a full path inventory was not supplied."
+        ]
+        if derived
+        else None,
+    )
+
+
+def _repository_context(
+    content: dict[str, str | None],
+    *,
+    revision: str | None,
+    changed_paths: set[str],
+    related_paths: set[str],
+) -> list[ScopeRepositoryContext]:
+    """Attach bounded snapshot source/test context already loaded by Module 7."""
+    if not revision:
+        return []
+    available = {
+        path: body
+        for path, body in content.items()
+        if body
+        and path.lower().endswith(
+            (".py", ".js", ".jsx", ".ts", ".tsx", ".go", ".java", ".rb", ".rs")
+        )
+    }
+    tests = {path for path in available if _is_test_path(path)}
+    changed = changed_paths & available.keys()
+    related = related_paths & available.keys()
+    ordered = list(dict.fromkeys([
+        *sorted(changed),
+        *sorted(related),
+        *sorted(tests & related),
+        *sorted(tests),
+        *sorted(available),
+    ]))[:32]
+
+    remaining = 32_000
+    result: list[ScopeRepositoryContext] = []
+    for path in ordered:
+        if remaining <= 0:
+            break
+        body = (available[path] or "").strip()
+        if not body:
+            continue
+        excerpt = body[: min(3000, remaining)]
+        result.append(
+            ScopeRepositoryContext(
+                path=path,
+                revision=revision,
+                kind="test" if path in tests else "source",
+                content=excerpt,
+                truncated=len(body) > len(excerpt),
+            )
+        )
+        remaining -= len(excerpt)
+    return result
+
+
+def _is_test_path(path: str) -> bool:
+    lowered = path.lower().replace("\\", "/")
+    name = lowered.rsplit("/", 1)[-1]
+    return (
+        "/tests/" in f"/{lowered}"
+        or lowered.startswith("tests/")
+        or name.startswith("test_")
+        or name.endswith(("_test.py", ".test.ts", ".test.tsx", ".spec.ts", ".spec.tsx"))
     )
 
 
@@ -361,6 +543,104 @@ def _dependency_evidence(findings: list[ImpactFinding]) -> list[ScopeDependencyE
     return items
 
 
+# Names from ``from datetime import date, timedelta`` and similar — not modules,
+# but never internal project symbols.
+_STDLIB_TYPE_ALIASES = frozenset(
+    {
+        "date",
+        "time",
+        "datetime",
+        "timedelta",
+        "timezone",
+        "tzinfo",
+        "Path",
+        "purepath",
+        "pureposixpath",
+        "purewindowspath",
+    }
+)
+_STDLIB_OBJECT_METHODS = frozenset(
+    {
+        "isoformat",
+        "fromisoformat",
+        "fromtimestamp",
+        "today",
+        "utcnow",
+        "now",
+        "timestamp",
+        "weekday",
+        "date",
+        "time",
+        "replace",
+        "astimezone",
+        "strftime",
+        "strptime",
+        "total_seconds",
+        "hexdigest",
+        "digest",
+        "read",
+        "write",
+        "close",
+        "seek",
+        "tell",
+        "flush",
+        "encode",
+        "decode",
+        "strip",
+        "split",
+        "join",
+        "append",
+        "extend",
+        "get",
+        "items",
+        "keys",
+        "values",
+        "pop",
+        "update",
+        "match",
+        "search",
+        "compile",
+        "group",
+        "groups",
+        "startswith",
+        "endswith",
+        "lower",
+        "upper",
+        "format",
+    }
+)
+
+
+def _stdlib_top_levels() -> frozenset[str]:
+    names = getattr(sys, "stdlib_module_names", None)
+    if names:
+        return frozenset(names)
+    return frozenset({"sqlite3", "datetime", "re", "json", "os", "sys", "pathlib", "typing"})
+
+
+def _is_dependency_resolution_noise(label: str) -> bool:
+    """True for stdlib / external / ordinary object-method unresolved notes."""
+    text = (label or "").strip()
+    if not text:
+        return True
+    if text.startswith(("stdlib:", "external:", "local:")):
+        return True
+    stdlib = _stdlib_top_levels()
+    if text in stdlib or text in _STDLIB_TYPE_ALIASES:
+        return True
+    if "." in text:
+        head, _, tail = text.partition(".")
+        if head in stdlib or head in _STDLIB_TYPE_ALIASES:
+            return True
+        if tail in _STDLIB_OBJECT_METHODS:
+            return True
+        # Nested attribute chains like due.isoformat already covered by tail.
+        method = text.rsplit(".", 1)[-1]
+        if method in _STDLIB_OBJECT_METHODS:
+            return True
+    return False
+
+
 def _missing_evidence(
     *,
     understanding: TaskUnderstandingResult | None,
@@ -397,7 +677,13 @@ def _missing_evidence(
                 missing.append(f"Coverage gap ({label}).")
 
     for note in unresolved:
-        missing.append(f"Unresolved dependency: {note.label} — {note.explanation}")
+        label = note.label or ""
+        # Stdlib / third-party / DB-API / ordinary object-method notes are
+        # retained for coverage honesty but are not missing *internal*
+        # implementation evidence for requirement packages.
+        if _is_dependency_resolution_noise(label):
+            continue
+        missing.append(f"Unresolved dependency: {label} — {note.explanation}")
 
     if traversal is not None and traversal.truncated:
         missing.append(

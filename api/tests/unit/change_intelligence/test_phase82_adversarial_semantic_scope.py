@@ -181,15 +181,16 @@ async def test_partial_implementation_across_acceptance_criteria() -> None:
     )
     result = _classify(spine)
     by_id = {item.requirement_id: item for item in result.requirements}
-    assert by_id["req:call"].classification in {
-        SemanticFulfilmentClassification.IMPLEMENTS,
-        SemanticFulfilmentClassification.PARTIALLY_IMPLEMENTS,
-    }
+    assert by_id["req:call"].classification == (
+        SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE
+    )
+    assert by_id["req:call"].supported_intents
     assert by_id["req:expire"].classification != SemanticFulfilmentClassification.IMPLEMENTS
     assert result.overall_classification in {
-        OverallSemanticScopeClassification.PARTIALLY_ADDRESSED,
+        OverallSemanticScopeClassification.INSUFFICIENT_EVIDENCE,
         OverallSemanticScopeClassification.SUPPORTING_ONLY,
         OverallSemanticScopeClassification.AMBIGUOUS,
+        OverallSemanticScopeClassification.UNSUPPORTED,
     }
     assert result.overall_classification != OverallSemanticScopeClassification.FULLY_ADDRESSED
 

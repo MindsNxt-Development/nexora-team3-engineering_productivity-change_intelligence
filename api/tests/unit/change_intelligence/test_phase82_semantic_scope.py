@@ -198,13 +198,10 @@ async def test_same_keywords_different_behaviour_is_not_implements() -> None:
     )
     result = classify_semantic_scope(spine, availability=ScopeComparisonAvailability.AVAILABLE)
     assessment = result.requirements[0]
-    assert assessment.classification != SemanticFulfilmentClassification.IMPLEMENTS
-    assert assessment.certainty != EvidenceCertainty.HIGH
-    assert assessment.classification in {
-        SemanticFulfilmentClassification.RELATED_SUPPORTING,
-        SemanticFulfilmentClassification.AMBIGUOUS,
-        SemanticFulfilmentClassification.PARTIALLY_IMPLEMENTS,
-    }
+    assert assessment.classification == SemanticFulfilmentClassification.NOT_IMPLEMENTED
+    assert assessment.certainty == EvidenceCertainty.LOW
+    assert assessment.missing_functionality
+    assert assessment.supporting_functionality
 
 
 async def test_different_wording_with_equivalent_behaviour() -> None:
@@ -231,12 +228,10 @@ async def test_different_wording_with_equivalent_behaviour() -> None:
     )
     result = classify_semantic_scope(spine, availability=ScopeComparisonAvailability.AVAILABLE)
     assessment = result.requirements[0]
-    assert assessment.classification in {
-        SemanticFulfilmentClassification.IMPLEMENTS,
-        SemanticFulfilmentClassification.PARTIALLY_IMPLEMENTS,
-    }
-    assert assessment.certainty in {EvidenceCertainty.HIGH, EvidenceCertainty.MEDIUM}
+    assert assessment.classification == SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE
+    assert assessment.supported_intents
     assert assessment.evidence
+    assert any("LLM assessment" in item for item in assessment.limitations)
 
 
 async def test_partial_acceptance_criteria_implementation() -> None:
@@ -262,7 +257,7 @@ async def test_partial_acceptance_criteria_implementation() -> None:
     )
     result = classify_semantic_scope(spine, availability=ScopeComparisonAvailability.AVAILABLE)
     assessment = result.requirements[0]
-    assert assessment.classification == SemanticFulfilmentClassification.PARTIALLY_IMPLEMENTS
+    assert assessment.classification == SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE
     assert assessment.supported_intents
     assert assessment.unsupported_intents
 
@@ -418,10 +413,75 @@ async def test_direct_and_transitive_dependency_evidence() -> None:
     )
     result = classify_semantic_scope(spine, availability=ScopeComparisonAvailability.AVAILABLE)
     assessment = result.requirements[0]
-    assert assessment.classification == SemanticFulfilmentClassification.RELATED_SUPPORTING
+    assert assessment.classification == SemanticFulfilmentClassification.NOT_IMPLEMENTED
     assert "finding:direct" in assessment.dependency_finding_ids
     origins = {item.origin for item in assessment.evidence if item.kind == "dependency_relation"}
     assert origins
+    assert assessment.supporting_functionality
+    assert assessment.missing_functionality
+
+
+async def test_saved_collection_deletion_and_tests_do_not_fulfil_cart_requirements() -> None:
+    spine = _spine(
+        [
+            _req("req:cart-remove", "Remove a product from the active cart."),
+            _req(
+                "req:cart-test-coverage",
+                "Add automated test coverage for removing a cart product.",
+            ),
+        ],
+        [
+            _file(
+                "app/saved_collection_service.py",
+                (
+                    "@@ -0,0 +1,3 @@\n"
+                    "+def remove_saved_entry(entry_id):\n"
+                    "+    saved_collection.delete(entry_id)\n"
+                ),
+            ),
+            _file(
+                "tests/test_saved_collection_service.py",
+                (
+                    "@@ -0,0 +1,3 @@\n"
+                    "+def test_remove_saved_entry():\n"
+                    "+    assert remove_saved_entry('entry-1')\n"
+                ),
+            ),
+        ],
+        symbols=[
+            ScopeSymbolEvidence(
+                stable_key="saved_collection:remove_entry",
+                change_kind=SymbolRevisionChangeKind.ADDED,
+                file_path="app/saved_collection_service.py",
+                name="remove_saved_entry",
+                kind="function",
+                explanation="Added saved collection deletion operation.",
+            )
+        ],
+        dependencies=[
+            ScopeDependencyEvidence(
+                finding_id="finding:saved-collection-delete",
+                impacted_path="app/saved_collection_service.py",
+                changed_path="app/saved_collection_repository.py",
+                relationship_kind=ImpactRelationshipKind.CONFIRMED_CALL,
+                impact_effect=ImpactEffectKind.DIRECT,
+                depth=0,
+                explanation="Saved collection service calls its repository.",
+            )
+        ],
+    )
+
+    result = classify_semantic_scope(
+        spine, availability=ScopeComparisonAvailability.AVAILABLE
+    )
+
+    assert [item.classification for item in result.requirements] == [
+        SemanticFulfilmentClassification.NOT_IMPLEMENTED,
+        SemanticFulfilmentClassification.NOT_IMPLEMENTED,
+    ]
+    assert all(item.missing_functionality for item in result.requirements)
+    assert all(item.assessment_method == "deterministic" for item in result.requirements)
+    assert result.overall_classification == OverallSemanticScopeClassification.UNSUPPORTED
 
 
 async def test_added_modified_removed_symbols_are_cited() -> None:
@@ -468,10 +528,8 @@ async def test_added_modified_removed_symbols_are_cited() -> None:
     result = classify_semantic_scope(spine, availability=ScopeComparisonAvailability.AVAILABLE)
     assessment = result.requirements[0]
     assert "inventory:reserve" in assessment.related_symbols
-    assert assessment.classification in {
-        SemanticFulfilmentClassification.IMPLEMENTS,
-        SemanticFulfilmentClassification.PARTIALLY_IMPLEMENTS,
-    }
+    assert assessment.classification == SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE
+    assert assessment.supported_intents
 
 
 async def test_multiple_requirements_receive_distinct_classifications() -> None:
@@ -510,18 +568,21 @@ async def test_multiple_requirements_receive_distinct_classifications() -> None:
     )
     result = classify_semantic_scope(spine, availability=ScopeComparisonAvailability.AVAILABLE)
     by_id = {item.requirement_id: item.classification for item in result.requirements}
-    assert by_id["req:a"] in {
-        SemanticFulfilmentClassification.IMPLEMENTS,
-        SemanticFulfilmentClassification.PARTIALLY_IMPLEMENTS,
-    }
+    assert by_id["req:a"] == SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE
     assert by_id["req:b"] in {
         SemanticFulfilmentClassification.UNRELATED,
         SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE,
-        SemanticFulfilmentClassification.PARTIALLY_IMPLEMENTS,
         SemanticFulfilmentClassification.AMBIGUOUS,
+        SemanticFulfilmentClassification.NOT_IMPLEMENTED,
     }
-    assert by_id["req:b"] != by_id["req:a"]
-    assert by_id["req:c"] == SemanticFulfilmentClassification.UNRELATED
+    # Distinct criteria remain independently assessed even when Stage-1 demotes
+    # intent matches to insufficient_evidence for both.
+    assert {item.requirement_id for item in result.requirements} == {
+        "req:a",
+        "req:b",
+        "req:c",
+    }
+    assert by_id["req:c"] == SemanticFulfilmentClassification.NOT_IMPLEMENTED
 
 
 async def test_contradiction_is_not_hidden_by_positive_results() -> None:

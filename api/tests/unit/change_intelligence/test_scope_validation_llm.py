@@ -10,7 +10,22 @@ import pytest
 from app.change_intelligence.analysis.extraction_service import DependencyExtractionService
 from app.change_intelligence.analysis.impact_service import RepositoryImpactService
 from app.change_intelligence.analysis.scope_comparison import build_scope_result_from_phase4
-from app.change_intelligence.analysis.scope_validation_llm import explain_scope_comparison
+from app.change_intelligence.analysis.scope_validation_llm import (
+    _MAX_PROMPT_CHARS,
+    _SYSTEM_PROMPT,
+    _package_catalogue,
+    _package_prompt,
+    _package_requirement_batches,
+    assess_scope_fulfilment,
+    explain_scope_comparison,
+)
+from app.change_intelligence.schemas.requirement_evidence import (
+    EvidenceItemKind,
+    EvidenceNovelty,
+    EvidenceSelectionReason,
+    RequirementEvidencePackage,
+    RetrievedEvidenceItem,
+)
 from app.change_intelligence.providers.mock_repository_snapshot import (
     SNAPSHOT_BASE_REVISION,
     SNAPSHOT_HEAD_REVISION,
@@ -91,7 +106,21 @@ def _relation(explanation: str | None = None) -> dict[str, str]:
     }
 
 
-def _scope() -> TaskScopeComparisonResult:
+def _diff_evidence_id(scope: TaskScopeComparisonResult) -> str:
+    assert scope.evidence_spine is not None
+    packages = scope.evidence_spine.requirement_evidence_packages
+    assert packages
+    for item in packages[0].items:
+        if item.kind == EvidenceItemKind.DIFF and not item.supporting_only:
+            return item.evidence_id
+    raise AssertionError("No fulfilment-capable diff in package")
+
+
+def _scope(
+    repository_content: dict[str, str | None] | None = None,
+    *,
+    base_repository_content: dict[str, str | None] | None = None,
+) -> TaskScopeComparisonResult:
     understanding = TaskUnderstandingResult(
         task_id="team2:task:scope-1",
         title="Implement context assembly",
@@ -126,6 +155,7 @@ def _scope() -> TaskScopeComparisonResult:
         evidence=[
             EvidenceReference(kind="diff", reference=_PATH, detail=_EVIDENCE)
         ],
+        diff_excerpt=f"@@ -0,0 +1,2 @@\n+def assemble_context():\n+    {_EVIDENCE}",
         certainty=EvidenceCertainty.HIGH,
     )
     response = CodeChangeAnalysisResponse(
@@ -169,7 +199,14 @@ def _scope() -> TaskScopeComparisonResult:
         status=AnalysisStatus.COMPLETE,
         explanation="Analyzed one usable relationship.",
     )
-    return build_scope_result_from_phase4(response, pull_request_number=101, requested=True)
+    return build_scope_result_from_phase4(
+        response,
+        pull_request_number=101,
+        requested=True,
+        repository_content=repository_content,
+        base_repository_content=base_repository_content,
+        repository_revision="head-101" if repository_content else None,
+    )
 
 
 @pytest.mark.asyncio
@@ -260,6 +297,467 @@ async def test_scope_without_a_model_matches_module6_regression() -> None:
     assert scope.file_classifications[0].related_requirement_ids == [_REQUIREMENT_ID]
 
 
+@pytest.mark.asyncio
+async def test_llm_fulfilment_is_applied_with_valid_diff_evidence() -> None:
+    scope = _scope(
+        {
+            "api/context.py": (
+                "def existing_context_loader():\n"
+                "    return repository_architecture_context"
+            ),
+            "tests/test_context.py": (
+                "def test_existing_context_loader():\n"
+                "    assert existing_context_loader()"
+            ),
+        },
+        base_repository_content={
+            "api/context.py": "def existing_context_loader():\n    return None\n",
+            _PATH: "",
+        },
+    )
+    evidence_id = _diff_evidence_id(scope)
+    llm, model = _llm(
+        _completion(
+            {
+                "assessments": [
+                    {
+                        "requirement_id": _REQUIREMENT_ID,
+                        "classification": "implements",
+                        "rationale": "The changed function returns the required context.",
+                        "evidence_refs": [evidence_id],
+                        "direct_implementation": [
+                            {
+                                "description": "Adds the context assembly function.",
+                                "evidence_refs": [evidence_id],
+                            }
+                        ],
+                        "supporting_functionality": [],
+                        "missing_functionality": [],
+                        "unrelated_changes": [],
+                    }
+                ]
+            }
+        )
+    )
+
+    assessed = await assess_scope_fulfilment(scope, llm)
+
+    assert assessed.semantic_scope is not None
+    requirement = assessed.semantic_scope.requirements[0]
+    assert requirement.classification.value == "implements"
+    assert requirement.assessment_method == "llm"
+    assert requirement.evidence[0].evidence_id == evidence_id
+    assert requirement.evidence[0].reference == _PATH
+    assert requirement.evidence[0].excerpt
+    assert requirement.direct_implementation == ["Adds the context assembly function."]
+    assert assessed.semantic_scope.overall_classification.value == "fully_addressed"
+    request = model.requests[0].messages[1].content
+    payload = json.loads(request)
+    assert payload["requirement"]["requirement_id"] == _REQUIREMENT_ID
+    assert payload["evidence_package"]["requirement_id"] == _REQUIREMENT_ID
+    assert evidence_id in payload["requirement"]["evidence_ids"]
+    assert any(item["evidence_id"] == evidence_id for item in payload["evidence_package"]["items"])
+    assert assessed.evidence_spine is not None
+    assert assessed.evidence_spine.requirement_evidence_packages
+
+
+@pytest.mark.asyncio
+async def test_fabricated_evidence_id_keeps_deterministic_requirement_assessment() -> None:
+    scope = _scope()
+    baseline = scope.semantic_scope.requirements[0]  # type: ignore[union-attr]
+    llm, _model = _llm(
+        _completion(
+            {
+                "assessments": [
+                    {
+                        "requirement_id": _REQUIREMENT_ID,
+                        "classification": "implements",
+                        "rationale": "The changed function implements the requirement.",
+                        "evidence_refs": ["ev-fabricated"],
+                        "direct_implementation": [
+                            {
+                                "description": "Adds the implementation.",
+                                "evidence_refs": ["ev-fabricated"],
+                            }
+                        ],
+                    }
+                ]
+            }
+        )
+    )
+
+    assessed = await assess_scope_fulfilment(scope, llm)
+
+    assert assessed.semantic_scope is not None
+    assert assessed.semantic_scope.requirements[0] == baseline
+    assert any("rejected" in item for item in assessed.semantic_scope.limitations)
+
+
+@pytest.mark.asyncio
+async def test_evidence_selected_for_another_requirement_is_rejected() -> None:
+    scope = _scope(
+        base_repository_content={_PATH: ""},
+    )
+    assert scope.semantic_scope is not None
+    assert scope.evidence_spine is not None
+    first = scope.semantic_scope.requirements[0]
+    second = first.model_copy(
+        update={
+            "requirement_id": "req:invoice-credit-memo",
+            "statement": "Create invoice credit memo records for returned orders.",
+        }
+    )
+    first_package = scope.evidence_spine.requirement_evidence_packages[0]
+    evidence_id = _diff_evidence_id(scope)
+    # Second AC gets its own empty/unrelated package — must not cite first package IDs.
+    second_package = RequirementEvidencePackage(
+        requirement_id="req:invoice-credit-memo",
+        statement=second.statement,
+        source_kind="acceptance_criterion",
+        items=[
+            RetrievedEvidenceItem(
+                evidence_id="reqev-other-001",
+                kind=EvidenceItemKind.DIFF,
+                path="billing/invoice.py",
+                revision_role="diff",
+                excerpt="@@\n+def render_invoice():\n+    return total\n",
+                selection_reason=EvidenceSelectionReason.CHANGED_DIFF_MATCH,
+                selection_explanation="Unrelated invoice diff.",
+                novelty=EvidenceNovelty.INTRODUCED_BY_PR,
+                relevance_score=1,
+            )
+        ],
+        retrieval_complete=True,
+        direct_evidence_count=1,
+        explanation="Unrelated package for credit-memo criterion.",
+    )
+    scope = scope.model_copy(
+        update={
+            "evidence_spine": scope.evidence_spine.model_copy(
+                update={
+                    "task": scope.evidence_spine.task.model_copy(
+                        update={"title": None, "description": None}
+                    ),
+                    "requirement_evidence_packages": [first_package, second_package],
+                }
+            ),
+            "semantic_scope": scope.semantic_scope.model_copy(
+                update={"requirements": [first, second]}
+            ),
+        }
+    )
+    llm, _model = _llm(
+        _completion(
+            {
+                "assessments": [
+                    {
+                        "requirement_id": _REQUIREMENT_ID,
+                        "classification": "implements",
+                        "rationale": "The changed function assembles context.",
+                        "evidence_refs": [evidence_id],
+                        "direct_implementation": [
+                            {
+                                "description": "Adds the context assembly function.",
+                                "evidence_refs": [evidence_id],
+                            }
+                        ],
+                    },
+                    {
+                        "requirement_id": "req:invoice-credit-memo",
+                        "classification": "not_implemented",
+                        "rationale": "The changed function does not create credit memos.",
+                        "evidence_refs": [evidence_id],
+                        "missing_functionality": [
+                            {
+                                "description": "Credit memo creation is absent.",
+                                "evidence_refs": [evidence_id],
+                            }
+                        ],
+                    },
+                ]
+            }
+        )
+    )
+
+    assessed = await assess_scope_fulfilment(scope, llm)
+
+    assert assessed.semantic_scope is not None
+    methods = {
+        item.requirement_id: item.assessment_method
+        for item in assessed.semantic_scope.requirements
+    }
+    assert methods[_REQUIREMENT_ID] == "llm"
+    assert methods["req:invoice-credit-memo"] == "deterministic"
+    assert any("rejected" in item for item in assessed.semantic_scope.limitations)
+
+
+@pytest.mark.asyncio
+async def test_test_diff_cannot_prove_a_functional_implementation() -> None:
+    scope = _scope()
+    assert scope.evidence_spine is not None
+    test_only_package = RequirementEvidencePackage(
+        requirement_id=_REQUIREMENT_ID,
+        statement=_REQUIREMENT,
+        source_kind="description",
+        items=[
+            RetrievedEvidenceItem(
+                evidence_id="reqev-001",
+                kind=EvidenceItemKind.DIFF,
+                path="tests/test_context_assembly.py",
+                revision_role="diff",
+                excerpt=(
+                    "@@ -0,0 +1 @@\n"
+                    "+def test_context_assembly():\n"
+                    "+    assert assemble_context()"
+                ),
+                selection_reason=EvidenceSelectionReason.CHANGED_DIFF_MATCH,
+                selection_explanation="Test diff only.",
+                novelty=EvidenceNovelty.INTRODUCED_BY_PR,
+                relevance_score=10,
+            )
+        ],
+        retrieval_complete=True,
+        direct_evidence_count=1,
+        explanation="Test-only package.",
+    )
+    scope = scope.model_copy(
+        update={
+            "evidence_spine": scope.evidence_spine.model_copy(
+                update={"requirement_evidence_packages": [test_only_package]}
+            )
+        }
+    )
+    llm, _model = _llm(
+        _completion(
+            {
+                "assessments": [
+                    {
+                        "requirement_id": _REQUIREMENT_ID,
+                        "classification": "implements",
+                        "rationale": "The test calls the context assembly function.",
+                        "evidence_refs": ["reqev-001"],
+                        "direct_implementation": [
+                            {
+                                "description": "Adds the context assembly function.",
+                                "evidence_refs": ["reqev-001"],
+                            }
+                        ],
+                    }
+                ]
+            }
+        )
+    )
+
+    assessed = await assess_scope_fulfilment(scope, llm)
+
+    assert assessed.semantic_scope is not None
+    assert assessed.semantic_scope.requirements[0].assessment_method == "deterministic"
+    assert any("rejected" in item for item in assessed.semantic_scope.limitations)
+
+
+@pytest.mark.asyncio
+async def test_feature_specific_wishlist_tests_do_not_prove_cart_test_coverage() -> None:
+    scope = _scope()
+    assert scope.semantic_scope is not None and scope.evidence_spine is not None
+    requirement = scope.semantic_scope.requirements[0].model_copy(
+        update={
+            "requirement_id": "req:cart-test-coverage",
+            "statement": "Relevant unit and integration tests cover cart operations.",
+            "source_kind": "acceptance_criterion",
+        }
+    )
+    package = RequirementEvidencePackage(
+        requirement_id="req:cart-test-coverage",
+        statement=requirement.statement,
+        source_kind="acceptance_criterion",
+        items=[
+            RetrievedEvidenceItem(
+                evidence_id="reqev-001",
+                kind=EvidenceItemKind.DIFF,
+                path="tests/unit/test_wishlist_service.py",
+                revision_role="diff",
+                excerpt=(
+                    "@@ -0,0 +1,4 @@\n"
+                    "+def test_move_wishlist_item_to_cart():\n"
+                    "+    result = service.move_to_cart('saved-1')\n"
+                    "+    assert result.product_id == 'product-1'\n"
+                ),
+                selection_reason=EvidenceSelectionReason.CHANGED_DIFF_MATCH,
+                selection_explanation="Wishlist test diff.",
+                novelty=EvidenceNovelty.INTRODUCED_BY_PR,
+                assertions=["assert result.product_id == 'product-1'"],
+                relevance_score=10,
+            )
+        ],
+        retrieval_complete=True,
+        direct_evidence_count=1,
+        explanation="Wishlist-only test package.",
+    )
+    task = scope.evidence_spine.task.model_copy(
+        update={
+            "title": "Improve cart management experience",
+            "description": "Customers can add products, update quantities, remove products, and recalculate cart totals.",
+            "acceptance_criteria": [requirement.statement],
+            "requirements": [requirement],
+        }
+    )
+    scope = scope.model_copy(
+        update={
+            "evidence_spine": scope.evidence_spine.model_copy(
+                update={
+                    "task": task,
+                    "requirement_evidence_packages": [package],
+                }
+            ),
+            "semantic_scope": scope.semantic_scope.model_copy(
+                update={"requirements": [requirement]}
+            ),
+        }
+    )
+    llm, _model = _llm(
+        _completion(
+            {
+                "assessments": [
+                    {
+                        "requirement_id": "req:cart-test-coverage",
+                        "classification": "partially_implements",
+                        "rationale": "Wishlist tests exercise moving a saved product to the cart.",
+                        "evidence_refs": ["reqev-001"],
+                        "direct_implementation": [
+                            {
+                                "description": "The wishlist test exercises a move-to-cart operation.",
+                                "evidence_refs": ["reqev-001"],
+                            }
+                        ],
+                        "missing_functionality": [
+                            {
+                                "description": "Cart quantity and removal tests are absent.",
+                                "evidence_refs": ["reqev-001"],
+                            }
+                        ],
+                    }
+                ]
+            }
+        )
+    )
+
+    assessed = await assess_scope_fulfilment(scope, llm)
+
+    assert assessed.semantic_scope is not None
+    result = assessed.semantic_scope.requirements[0]
+    assert result.assessment_method == "deterministic"
+    assert result.classification.value != "partially_implements"
+    assert any("rejected" in item for item in assessed.semantic_scope.limitations)
+
+
+@pytest.mark.asyncio
+async def test_not_implemented_assessment_surfaces_missing_and_unrelated_changes() -> None:
+    scope = _scope(base_repository_content={_PATH: ""})
+    # Force a complete package so absence conclusions remain allowed.
+    package = scope.evidence_spine.requirement_evidence_packages[0].model_copy(
+        update={"retrieval_complete": True, "omitted_evidence": [], "limitations": []}
+    )
+    scope = scope.model_copy(
+        update={
+            "evidence_spine": scope.evidence_spine.model_copy(
+                update={"requirement_evidence_packages": [package]}
+            )
+        }
+    )
+    evidence_id = _diff_evidence_id(scope)
+    llm, _model = _llm(
+        _completion(
+            {
+                "assessments": [
+                    {
+                        "requirement_id": _REQUIREMENT_ID,
+                        "classification": "not_implemented",
+                        "rationale": "The cited change does not provide the requested service.",
+                        "evidence_refs": [evidence_id],
+                        "direct_implementation": [],
+                        "supporting_functionality": [],
+                        "missing_functionality": [
+                            {
+                                "description": "The required context service remains missing.",
+                                "evidence_refs": [evidence_id],
+                            }
+                        ],
+                        "unrelated_changes": [
+                            {
+                                "description": "The changed function is unrelated support code.",
+                                "evidence_refs": [evidence_id],
+                            }
+                        ],
+                    }
+                ]
+            }
+        )
+    )
+
+    assessed = await assess_scope_fulfilment(scope, llm)
+
+    assert assessed.semantic_scope is not None
+    requirement = assessed.semantic_scope.requirements[0]
+    assert requirement.classification.value == "not_implemented"
+    assert requirement.missing_functionality == [
+        "The required context service remains missing."
+    ]
+    assert requirement.unrelated_changes == [
+        "The changed function is unrelated support code."
+    ]
+    assert assessed.semantic_scope.overall_classification.value == "unsupported"
+    assert assessed.semantic_scope.summary.not_implemented_requirement_ids == [
+        _REQUIREMENT_ID
+    ]
+
+
+@pytest.mark.asyncio
+async def test_missing_claim_inherits_validated_requirement_evidence() -> None:
+    scope = _scope(base_repository_content={_PATH: ""})
+    package = scope.evidence_spine.requirement_evidence_packages[0].model_copy(
+        update={"retrieval_complete": True, "omitted_evidence": [], "limitations": []}
+    )
+    scope = scope.model_copy(
+        update={
+            "evidence_spine": scope.evidence_spine.model_copy(
+                update={"requirement_evidence_packages": [package]}
+            )
+        }
+    )
+    evidence_id = _diff_evidence_id(scope)
+    llm, _model = _llm(
+        _completion(
+            {
+                "assessments": [
+                    {
+                        "requirement_id": _REQUIREMENT_ID,
+                        "classification": "not_implemented",
+                        "rationale": "The requirement is not implemented.",
+                        "evidence_refs": [evidence_id],
+                        "direct_implementation": [],
+                        "supporting_functionality": [],
+                        "missing_functionality": [
+                            {
+                                "description": "The required context service remains missing.",
+                                "evidence_refs": [],
+                            }
+                        ],
+                        "unrelated_changes": [],
+                    }
+                ]
+            }
+        )
+    )
+
+    assessed = await assess_scope_fulfilment(scope, llm)
+
+    assert assessed.semantic_scope is not None
+    requirement = assessed.semantic_scope.requirements[0]
+    assert requirement.assessment_method == "llm"
+    assert requirement.classification.value == "not_implemented"
+    assert requirement.evidence[0].evidence_id == evidence_id
+
+
 class _FakeChangeAnalysis:
     def __init__(self, response: CodeChangeAnalysisResponse) -> None:
         self.response = response
@@ -310,6 +808,44 @@ async def test_impact_scope_caller_appends_only_a_grounded_explanation() -> None
     assert result.scope.overall_classification == deterministic.overall_classification
     assert result.scope.file_classifications == deterministic.file_classifications
     assert result.scope.availability == deterministic.availability
-    assert result.scope.explanation.startswith(deterministic.explanation)
-    assert _EVIDENCE in result.scope.explanation
+    assert result.scope.explanation == deterministic.explanation
+    assert result.scope.limitations == deterministic.limitations
+    semantic = result.scope.semantic_scope
+    assert semantic is not None
+    assert semantic.requirements[0].assessment_method == "deterministic"
+    assert any("retained deterministic fallback" in item for item in semantic.limitations)
     assert model.requests
+
+
+def test_requirement_batches_use_one_package_per_criterion_under_limit() -> None:
+    scope = _scope(
+        {
+            "api/context.py": "def existing_context_loader():\n    return repository_architecture_context\n",
+        },
+        base_repository_content={_PATH: "", "api/context.py": ""},
+    )
+    assert scope.evidence_spine is not None
+    assert scope.semantic_scope is not None
+    packages_by_id = {
+        package.requirement_id: package
+        for package in scope.evidence_spine.requirement_evidence_packages
+    }
+    batches, oversized = _package_requirement_batches(
+        scope.evidence_spine, scope.semantic_scope.requirements, packages_by_id
+    )
+
+    assert oversized == []
+    assert batches
+    assert all(len(requirements) == 1 for requirements, *_ in batches)
+    for requirements, selected, evidence_by_requirement, _notes, prompt in batches:
+        assert len(_SYSTEM_PROMPT) + len(prompt) <= _MAX_PROMPT_CHARS
+        request = json.loads(prompt)
+        requirement = requirements[0]
+        assert request["requirement"]["requirement_id"] == requirement.requirement_id
+        assert request["evidence_package"]["requirement_id"] == requirement.requirement_id
+        refs = evidence_by_requirement[requirement.requirement_id]
+        assert set(refs) == set(selected)
+        assert set(refs) == set(request["requirement"]["evidence_ids"])
+        assert {
+            item["evidence_id"] for item in request["evidence_package"]["items"]
+        } == set(refs)

@@ -205,9 +205,10 @@ class AcceptancePipelineService:
                 context=context if isinstance(context, AnalysisContext) else None,
             ),
         )
-        # Live GitHub snapshots: prefer PR changed paths. Full-inventory Contents
-        # fetches hang on large private repositories. Mock fixtures stay unscoped
-        # so Module 7 coverage matches the complete fixture inventory.
+        # Live GitHub snapshots: start from PR changed paths. Impact analysis
+        # expands one-hop internal import neighbours via inventory (not a full
+        # Contents fan-out). Mock fixtures stay unscoped so Module 7 coverage
+        # matches the complete fixture inventory.
         impact_paths: list[str] | None = None
         from app.change_intelligence.providers.github_live_snapshot import (
             LiveRepositorySnapshotProvider,
@@ -232,6 +233,10 @@ class AcceptancePipelineService:
                 pull_request_number=request.pull_request_number,
                 task_id=task_id,
                 include_scope=True,
+                scope_llm_enabled=(
+                    request.override is None
+                    or request.override.stage not in {"context", "code_change", "impact"}
+                ),
                 code_change=(
                     code_change if isinstance(code_change, CodeChangeAnalysisResponse) else None
                 ),
@@ -512,6 +517,7 @@ def create_acceptance_pipeline(
         extraction,
         change_analysis_service=change_analysis,
         traversal_limits=TraversalLimits(),
+        scope_llm=llm,
     )
     risk = ChangeRiskAssessmentService(
         impact,

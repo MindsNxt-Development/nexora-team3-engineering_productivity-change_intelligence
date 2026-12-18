@@ -37,6 +37,98 @@ def is_python_path(path: str) -> bool:
     return path.replace("\\", "/").endswith(".py")
 
 
+# Dependency manifests and common config/metadata — not Python AST sources.
+# Used for external-package classification; must not create false coverage gaps.
+_METADATA_BASENAMES = frozenset(
+    {
+        "requirements.txt",
+        "requirements.in",
+        "constraints.txt",
+        "pipfile",
+        "pipfile.lock",
+        "pyproject.toml",
+        "setup.cfg",
+        "setup.py",
+        "poetry.lock",
+        "package.json",
+        "package-lock.json",
+        "yarn.lock",
+        "pnpm-lock.yaml",
+        "tsconfig.json",
+        "jsconfig.json",
+        "go.mod",
+        "go.sum",
+        "cargo.toml",
+        "cargo.lock",
+        "pom.xml",
+        "build.gradle",
+        "build.gradle.kts",
+        "settings.gradle",
+        "gemfile",
+        "gemfile.lock",
+        "composer.json",
+        "dockerfile",
+        "docker-compose.yml",
+        "docker-compose.yaml",
+        "compose.yml",
+        "compose.yaml",
+        "makefile",
+        "cmakelists.txt",
+        "readme",
+        "readme.md",
+        "license",
+        "license.md",
+        ".gitignore",
+        ".dockerignore",
+        ".editorconfig",
+        "tox.ini",
+        "pytest.ini",
+        "mypy.ini",
+        ".flake8",
+        "ruff.toml",
+    }
+)
+def is_metadata_or_manifest_path(path: str) -> bool:
+    """True for dependency manifests and recognized config/metadata files."""
+    normalized = path.replace("\\", "/").strip()
+    basename = normalized.rsplit("/", 1)[-1].lower()
+    if basename in _METADATA_BASENAMES:
+        return True
+    # Nested requirement files: requirements-dev.txt, requirements/base.txt
+    if basename.startswith("requirements") and basename.endswith(".txt"):
+        return True
+    if basename.startswith(".") and any(
+        basename.endswith(suffix) for suffix in (".yml", ".yaml", ".toml", ".cfg", ".ini")
+    ):
+        return True
+    # Keep genuine unsupported source languages (e.g. .js/.ts/.java) out of metadata.
+    if is_python_path(normalized):
+        return False
+    if any(
+        basename.endswith(suffix)
+        for suffix in (
+            ".js",
+            ".jsx",
+            ".ts",
+            ".tsx",
+            ".java",
+            ".go",
+            ".rs",
+            ".rb",
+            ".php",
+            ".c",
+            ".cc",
+            ".cpp",
+            ".h",
+            ".hpp",
+        )
+    ):
+        return False
+    if basename.startswith("dockerfile"):
+        return True
+    return False
+
+
 def evaluate_file_eligibility(
     snapshot: RepositoryFileSnapshot,
     *,
@@ -83,6 +175,16 @@ def evaluate_file_eligibility(
             revision=revision,
         )
     if not is_python_path(path):
+        if is_metadata_or_manifest_path(path):
+            return ExtractionFileError(
+                path=path,
+                category=ExtractionFileErrorCategory.SKIPPED_METADATA,
+                message=(
+                    "Dependency manifest or configuration/metadata file — "
+                    "not a Python AST source file"
+                ),
+                revision=revision,
+            )
         return ExtractionFileError(
             path=path,
             category=ExtractionFileErrorCategory.SKIPPED_NON_PYTHON,

@@ -7,6 +7,7 @@ invent task links.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from datetime import UTC, datetime
 
@@ -32,6 +33,8 @@ from app.change_intelligence.providers.hybrid_runtime import (
     require_hybrid_github_client,
     require_hybrid_repository,
 )
+from app.change_intelligence.analysis.semantic_scope import derive_semantic_file_scope_groups
+from app.change_intelligence.schemas.context import PullRequestBundle, PullRequestContext
 from app.change_intelligence.schemas.impact import ImpactAnalysisStatus, ImpactCoverageGapKind
 from app.change_intelligence.schemas.poc_dashboard import (
     PocChangedSymbol,
@@ -56,6 +59,7 @@ from app.change_intelligence.schemas.poc_dashboard import (
     PocRiskDimension,
     PocRiskView,
     PocScopeView,
+    PocSemanticEvidenceItemView,
     PocSemanticRequirementView,
     PocSemanticScopeView,
     PocStageNote,
@@ -101,11 +105,57 @@ _HYBRID_EVIDENCE_LIMITATIONS = [
     "GitHub pull requests, repository snapshots (Contents/Trees), and Checks are live.",
     "Historical reliability and some validation-record fixtures may remain mock.",
     "Live GitHub actors are never treated as Team 1 employees.",
+    "Closed pull requests that were not merged are excluded from the hybrid dashboard. "
+    "Open pull requests are analysed normally. Merged pull requests are listed with an "
+    "explicit Merged status without running active readiness analysis.",
 ]
+
+_MERGED_PR_LIMITATION = (
+    "Merged pull request — listed for visibility only. Active Modules 1–12 readiness "
+    "analysis was not run; readiness is not an active merge decision."
+)
+
+_EMPTY_ELIGIBLE_PRS_MESSAGE = (
+    "No open or merged pull requests are available for this hybrid repository. "
+    "Closed, unmerged pull requests are excluded from the dashboard."
+)
 
 # Mode-aware cache so mock and hybrid results do not overwrite each other when
 # concurrent UI requests select different data modes.
 _cache: dict[tuple[object, ...], PocDashboardResponse] = {}
+
+
+def _normalized_pr_state(pull_request: PullRequestContext) -> str:
+    return (pull_request.state or "").strip().lower()
+
+
+def is_merged_pull_request(pull_request: PullRequestContext) -> bool:
+    """GitHub marks merges as state=closed with merged_at set (or state=merged)."""
+    state = _normalized_pr_state(pull_request)
+    if state == "merged":
+        return True
+    return state == "closed" and pull_request.merged_at is not None
+
+
+def is_open_pull_request(pull_request: PullRequestContext) -> bool:
+    return _normalized_pr_state(pull_request) == "open"
+
+
+def is_closed_unmerged_pull_request(pull_request: PullRequestContext) -> bool:
+    return _normalized_pr_state(pull_request) == "closed" and pull_request.merged_at is None
+
+
+def is_hybrid_dashboard_eligible(pull_request: PullRequestContext) -> bool:
+    """Open and merged PRs are eligible; closed-without-merge are not."""
+    return is_open_pull_request(pull_request) or is_merged_pull_request(pull_request)
+
+
+def hybrid_dashboard_display_state(pull_request: PullRequestContext) -> str:
+    if is_merged_pull_request(pull_request):
+        return "merged"
+    if is_open_pull_request(pull_request):
+        return "open"
+    return _normalized_pr_state(pull_request) or "unknown"
 
 
 def _cache_tuple(
@@ -274,13 +324,35 @@ async def _build_hybrid_dashboard(
         )
         repository_id = repository_id_for(hybrid_repo)
         listed = await providers.pull_request.list_pull_requests(repository_id)
-        available_numbers = sorted({item.number for item in listed})
+        listed_by_number = {item.number: item for item in listed}
+        eligible = [item for item in listed if is_hybrid_dashboard_eligible(item)]
+        eligible_by_number = {item.number: item for item in eligible}
+        available_numbers = sorted(eligible_by_number)
         evidence_limitations = list(_HYBRID_EVIDENCE_LIMITATIONS)
-        # Unfiltered hybrid must not run Modules 1–12 for every open PR (rate
-        # limits / long wall time). Require an explicit PR, or analyse one
-        # prefer-mapped candidate so selection UI still has a row.
+
+        # Unfiltered hybrid must not run Modules 1–12 for every eligible PR
+        # (rate limits / long wall time). Prefer an explicit PR, else one
+        # mapped/open candidate. Never fall back to a closed, unmerged PR.
+        targets: list[int] = []
         if pull_request_number is not None:
-            targets = [n for n in available_numbers if n == pull_request_number]
+            requested = listed_by_number.get(pull_request_number)
+            if requested is None:
+                evidence_limitations.append(
+                    f"Pull request #{pull_request_number} was not found in the hybrid "
+                    f"repository {hybrid_repo}."
+                )
+            elif is_closed_unmerged_pull_request(requested):
+                evidence_limitations.append(
+                    f"Pull request #{pull_request_number} is closed without being "
+                    "merged and is excluded from the hybrid dashboard."
+                )
+            elif pull_request_number in eligible_by_number:
+                targets = [pull_request_number]
+            else:
+                evidence_limitations.append(
+                    f"Pull request #{pull_request_number} is not eligible for the "
+                    "hybrid dashboard (only open and merged pull requests are shown)."
+                )
         elif available_numbers:
             mapped_numbers: list[int] = []
             project_task = providers.project_task
@@ -289,25 +361,64 @@ async def _build_hybrid_dashboard(
                     {
                         entry.pull_request_number
                         for entry in project_task.mapping.entries
-                        if entry.pull_request_number in available_numbers
+                        if entry.pull_request_number in eligible_by_number
                     }
                 )
-            chosen = mapped_numbers[0] if mapped_numbers else available_numbers[0]
-            targets = [chosen]
-            evidence_limitations.append(
-                "Unfiltered hybrid dashboard analyses one pull request only "
-                f"(#{chosen}); select a pull request filter to analyse a different PR. "
-                "Modules 1–12 are not run for every open PR."
+            open_numbers = sorted(
+                item.number for item in eligible if is_open_pull_request(item)
             )
+            if mapped_numbers:
+                chosen = mapped_numbers[0]
+            elif open_numbers:
+                chosen = open_numbers[0]
+            else:
+                chosen = available_numbers[0]
+            targets = [chosen]
+            chosen_pr = eligible_by_number[chosen]
+            if is_open_pull_request(chosen_pr):
+                evidence_limitations.append(
+                    "Unfiltered hybrid dashboard analyses one open pull request only "
+                    f"(#{chosen}); select a pull request filter to analyse a different PR. "
+                    "Modules 1–12 are not run for every eligible pull request."
+                )
+            else:
+                evidence_limitations.append(
+                    "Unfiltered hybrid dashboard selected merged pull request "
+                    f"#{chosen} for display only (no open pull requests were available). "
+                    "Active readiness analysis was not run."
+                )
         else:
-            targets = []
+            evidence_limitations.append(_EMPTY_ELIGIBLE_PRS_MESSAGE)
 
         rows: list[PocPullRequest] = []
         for number in targets:
+            summary = eligible_by_number.get(number)
             bundle = await providers.pull_request.get_pull_request_bundle(
                 repository_id, number
             )
             if bundle is None:
+                continue
+            pr = bundle.pull_request
+            if summary is not None and is_merged_pull_request(summary):
+                rows.append(
+                    _present_merged_hybrid_pull_request(
+                        bundle, repository_full_name=hybrid_repo
+                    )
+                )
+                continue
+            if is_merged_pull_request(pr):
+                rows.append(
+                    _present_merged_hybrid_pull_request(
+                        bundle, repository_full_name=hybrid_repo
+                    )
+                )
+                continue
+            if is_closed_unmerged_pull_request(pr):
+                # Bundle can disagree with the list payload; never analyse these.
+                evidence_limitations.append(
+                    f"Pull request #{number} is closed without being merged and was "
+                    "excluded from analysis."
+                )
                 continue
             result = await pipeline.run(
                 AcceptancePipelineRequest(
@@ -318,7 +429,11 @@ async def _build_hybrid_dashboard(
                     head_revision=bundle.head.commit_sha,
                 )
             )
-            rows.append(_present(result))
+            presented = _present(result)
+            # Preserve an explicit open label when the live PR is open.
+            if is_open_pull_request(pr) and presented.state != "open":
+                presented = presented.model_copy(update={"state": "open"})
+            rows.append(presented)
         return _finalize_dashboard(
             rows=rows,
             provenance=provenance,
@@ -368,6 +483,34 @@ def _assignee_team(context):
     return None
 
 
+def _present_merged_hybrid_pull_request(
+    bundle: PullRequestBundle,
+    *,
+    repository_full_name: str,
+) -> PocPullRequest:
+    """List a merged PR with an explicit Merged status; skip active readiness."""
+    pull_request = bundle.pull_request
+    return PocPullRequest(
+        id=f"{bundle.repository.repository_id}:{pull_request.number}",
+        pull_request_number=pull_request.number,
+        title=pull_request.title,
+        repository_name=repository_full_name or bundle.repository.full_name,
+        source_branch=pull_request.head_branch,
+        target_branch=pull_request.base_branch,
+        base_revision=bundle.base.commit_sha,
+        head_revision=bundle.head.commit_sha,
+        author=pull_request.creator.login if pull_request.creator else None,
+        created_at=pull_request.created_at,
+        state=hybrid_dashboard_display_state(pull_request),
+        readiness_status=None,
+        risk_level=None,
+        risk_score=None,
+        last_run_at=None,
+        report_generated_at=None,
+        limitations=[_MERGED_PR_LIMITATION],
+    )
+
+
 def _present(result: AcceptancePipelineResult) -> PocPullRequest:
     context = result.context
     pull_request = context.pull_request if context is not None else None
@@ -386,6 +529,13 @@ def _present(result: AcceptancePipelineResult) -> PocPullRequest:
     limitations = list(result.snapshot.limitations) if result.snapshot is not None else []
     if result.report_error:
         limitations.append(result.report_error)
+    display_state = None
+    if pull_request is not None:
+        display_state = (
+            hybrid_dashboard_display_state(pull_request)
+            if is_merged_pull_request(pull_request) or is_open_pull_request(pull_request)
+            else pull_request.state
+        )
     return PocPullRequest(
         id=f"{result.repository_id}:{result.pull_request_number}",
         pull_request_number=result.pull_request_number,
@@ -399,7 +549,7 @@ def _present(result: AcceptancePipelineResult) -> PocPullRequest:
         head_revision=result.head_revision,
         author=pull_request.creator.login if pull_request is not None and pull_request.creator else None,
         created_at=pull_request.created_at if pull_request is not None else None,
-        state=pull_request.state if pull_request is not None else None,
+        state=display_state,
         organization_id=organization.organization_id if organization is not None else None,
         organization_name=organization.name if organization is not None else None,
         team_id=team.team_id if team is not None else None,
@@ -572,6 +722,13 @@ def _semantic_scope(result: AcceptancePipelineResult) -> PocSemanticScopeView | 
     if impact is None or impact.scope is None or impact.scope.semantic_scope is None:
         return None
     semantic = impact.scope.semantic_scope
+    packages_by_id = {}
+    spine = impact.scope.evidence_spine
+    if spine is not None:
+        packages_by_id = {
+            package.requirement_id: package
+            for package in spine.requirement_evidence_packages or []
+        }
     symbol_names = {
         item.stable_key: item.qualname or item.name
         for item in impact.change_summary.symbol_changes
@@ -589,12 +746,70 @@ def _semantic_scope(result: AcceptancePipelineResult) -> PocSemanticScopeView | 
                 indirect.append(text)
             else:
                 direct.append(text)
+        assertion_evidence = _assertion_evidence_for_requirement(
+            item.requirement_id, packages_by_id
+        )
+        for assertion in assertion_evidence:
+            label = f"Assertion: {assertion}"
+            if label not in direct:
+                direct.append(label)
+        expected_behaviour, decision_explanation = _presentation_explanation(
+            item.explanation,
+            supported=list(item.supported_intents or item.direct_implementation),
+        )
+        if getattr(item, "expected_behaviour", None):
+            expected_behaviour = item.expected_behaviour
+        missing_behaviour = list(
+            dict.fromkeys(
+                [
+                    *list(item.missing_functionality or []),
+                    *list(item.unsupported_intents or []),
+                ]
+            )
+        )
+        evidence_items = _evidence_items_for_requirement(
+            item,
+            packages_by_id.get(item.requirement_id),
+            symbol_names,
+            assertion_evidence,
+        )
+        pr_contribution = list(
+            getattr(item, "pr_contribution", None) or item.direct_implementation or []
+        )
+        preexisting_behaviour = list(
+            getattr(item, "preexisting_behaviour", None)
+            or item.supporting_functionality
+            or []
+        )
+        already_present = list(
+            getattr(item, "already_present_before_pr", None) or preexisting_behaviour
+        )
+        actual_behaviour = getattr(item, "actual_behaviour", None)
+        if not actual_behaviour and (pr_contribution or preexisting_behaviour):
+            actual_behaviour = "; ".join([*pr_contribution, *preexisting_behaviour])[
+                :500
+            ]
+        original = getattr(item, "original_classification", None)
+        package = packages_by_id.get(item.requirement_id)
+        # D1.2: completeness + diagnostics from package only (no limitation parse).
+        retrieval_complete = None if package is None else package.retrieval_complete
+        baseline_complete = None if package is None else package.baseline_complete
+        inspection_diagnostics = (
+            None if package is None else package.inspection_diagnostics
+        )
         rows.append(
             PocSemanticRequirementView(
                 statement=item.statement,
                 classification=item.classification.value,
                 certainty=item.certainty.value,
                 explanation=item.explanation,
+                source_kind=item.source_kind,
+                requirement_origin=getattr(item, "requirement_origin", None),
+                original_classification=(
+                    None if original is None else getattr(original, "value", original)
+                ),
+                assessment_method=getattr(item, "assessment_method", None),
+                resolution_reason=getattr(item, "resolution_reason", None),
                 supported_behaviours=list(item.supported_intents),
                 unsupported_behaviours=list(item.unsupported_intents),
                 files=list(item.related_paths),
@@ -605,14 +820,218 @@ def _semantic_scope(result: AcceptancePipelineResult) -> PocSemanticScopeView | 
                 direct_evidence=list(dict.fromkeys(direct)),
                 indirect_evidence=list(dict.fromkeys(indirect)),
                 missing_evidence=list(item.missing_evidence),
+                assertion_evidence=assertion_evidence,
+                expected_behaviour=expected_behaviour,
+                actual_behaviour=actual_behaviour,
+                pr_contribution=pr_contribution,
+                preexisting_behaviour=preexisting_behaviour,
+                already_present_before_pr=already_present,
+                decision_explanation=decision_explanation,
+                missing_behaviour=missing_behaviour,
+                limitations=list(item.limitations or []),
+                evidence_items=evidence_items,
+                retrieval_complete=retrieval_complete,
+                baseline_complete=baseline_complete,
+                inspection_diagnostics=inspection_diagnostics,
             )
         )
+    file_groups = derive_semantic_file_scope_groups(list(semantic.requirements))
     return PocSemanticScopeView(
         available=bool(rows) or semantic.evaluated_requirement_count >= 0,
         overall=semantic.overall_classification.value,
         summary=semantic.summary.explanation,
         requirements=rows,
+        in_scope_files=list(file_groups.get("in_scope", [])),
+        partially_in_scope_files=list(file_groups.get("partially_in_scope", [])),
+        out_of_scope_files=list(file_groups.get("out_of_scope", [])),
+        limitations=list(semantic.limitations or []),
     )
+
+
+def _assertion_evidence_for_requirement(
+    requirement_id: str, packages_by_id: dict
+) -> list[str]:
+    """Surface AC-associated assertion lines from the Phase-2 package."""
+    package = packages_by_id.get(requirement_id)
+    if package is None:
+        return []
+    lines: list[str] = []
+    for item in package.items:
+        kind = _value(getattr(item, "kind", None))
+        if kind != "test":
+            continue
+        if getattr(item, "supporting_only", False):
+            continue
+        reason = _value(getattr(item, "selection_reason", None))
+        # Discovery-only path matches never contribute assertion proof.
+        if reason == "test_path_match":
+            continue
+        assertions = getattr(item, "assertions", None) or []
+        if not assertions:
+            continue
+        for assertion in assertions:
+            text = " ".join(str(assertion).split())
+            if text and text not in lines:
+                lines.append(text)
+    return lines
+
+
+def _presentation_explanation(
+    explanation: str,
+    *,
+    supported: list[str],
+) -> tuple[str | None, str]:
+    """Split Stage-2 interpretation preamble from the concise decision rationale."""
+    text = " ".join((explanation or "").split())
+    expected: str | None = None
+    match = re.search(
+        r"Interpreted expected behaviour:\s*(.+?)(?:\.\s+(?:Inputs/outputs|Preconditions|"
+        r"State changes|Success/failure|Error handling|Observable evidence sought|"
+        r"Evidence:)|$)",
+        text,
+        re.I,
+    )
+    if match:
+        expected = match.group(1).strip(" .")
+    if not expected and supported:
+        expected = supported[0]
+
+    concise = text
+    # Drop structured interpretation fields and trailing evidence ID lists.
+    concise = re.sub(
+        r"Interpreted expected behaviour:\s*.+?(?=\.\s+(?:Inputs/outputs|Preconditions|"
+        r"State changes|Success/failure|Error handling|Observable evidence sought|"
+        r"Evidence:)|$)",
+        "",
+        concise,
+        flags=re.I,
+    )
+    concise = re.sub(
+        r"\b(?:Inputs/outputs|Preconditions|State changes|Success/failure|"
+        r"Error handling|Observable evidence sought):\s*.+?(?=\.\s+[A-Z]|\.\s+Evidence:|$)",
+        "",
+        concise,
+        flags=re.I,
+    )
+    concise = re.sub(r"\bEvidence:\s*[\w\-.,\s]+$", "", concise, flags=re.I)
+    concise = " ".join(concise.split()).strip(" .")
+    if not concise:
+        concise = text
+    return expected, concise
+
+
+def _evidence_items_for_requirement(
+    assessment,
+    package,
+    symbol_names: dict[str, str],
+    assertion_evidence: list[str],
+) -> list[PocSemanticEvidenceItemView]:
+    """Build expandable evidence rows from citations and the Phase-2 package."""
+    items: list[PocSemanticEvidenceItemView] = []
+    seen: set[tuple[str | None, str | None, str | None]] = set()
+
+    package_by_id = {}
+    if package is not None:
+        package_by_id = {item.evidence_id: item for item in package.items}
+
+    for citation in assessment.evidence or []:
+        kind = _value(citation.kind)
+        if kind == "lexical_overlap":
+            continue
+        origin = _value(citation.origin)
+        role = "supporting" if origin == "indirect" or kind == "dependency_relation" else "direct"
+        note = None
+        if kind == "dependency_relation":
+            note = "Supporting dependency — not fulfilment proof."
+            role = "supporting"
+        package_item = package_by_id.get(getattr(citation, "evidence_id", None))
+        # C3: expose canonical package novelty only — never invent from citation kind.
+        novelty = None if package_item is None else _value(package_item.novelty)
+        provenance = None
+        if package_item is not None:
+            provenance = _value(getattr(package_item, "selection_reason", None))
+        elif origin:
+            provenance = origin
+        symbol = None
+        if citation.symbol_stable_key:
+            symbol = symbol_names.get(
+                citation.symbol_stable_key,
+                citation.symbol_stable_key.split(":")[-1],
+            )
+        excerpt = (citation.excerpt or "").strip() or None
+        if excerpt and len(excerpt) > 420:
+            excerpt = excerpt[:417] + "…"
+        key = (kind, citation.path, excerpt)
+        if key in seen:
+            continue
+        seen.add(key)
+        items.append(
+            PocSemanticEvidenceItemView(
+                kind=kind or "evidence",
+                role=role,
+                path=citation.path,
+                symbol=symbol,
+                excerpt=excerpt,
+                novelty=novelty,
+                provenance=provenance,
+                evidence_id=getattr(citation, "evidence_id", None),
+                note=note,
+            )
+        )
+
+    if package is not None:
+        for package_item in package.items:
+            kind = _value(package_item.kind)
+            evidence_id = package_item.evidence_id
+            if any(row.evidence_id == evidence_id for row in items):
+                continue
+            supporting = bool(package_item.supporting_only) or kind in {
+                "dependency",
+                "neighbour_context",
+                "changed_symbol",
+            }
+            if kind == "test" and not package_item.assertions:
+                supporting = True
+            role = "supporting" if supporting else "direct"
+            note = None
+            if kind == "dependency":
+                note = "Supporting dependency — not fulfilment proof."
+            elif kind == "test" and not package_item.assertions:
+                note = "Test discovery only — filenames and test names are not fulfilment proof."
+            elif kind == "test" and package_item.assertions:
+                note = "Assertion-backed test evidence associated with this criterion."
+            excerpt = (package_item.excerpt or "").strip() or None
+            if excerpt and len(excerpt) > 420:
+                excerpt = excerpt[:417] + "…"
+            items.append(
+                PocSemanticEvidenceItemView(
+                    kind=kind or "evidence",
+                    role=role,
+                    path=package_item.path,
+                    symbol=package_item.symbol_name,
+                    excerpt=excerpt,
+                    # Canonical RetrievedEvidenceItem.novelty (C3 pass-through).
+                    novelty=_value(package_item.novelty),
+                    provenance=_value(package_item.selection_reason),
+                    evidence_id=evidence_id,
+                    note=note,
+                )
+            )
+
+    for assertion in assertion_evidence:
+        key = ("assertion", None, assertion)
+        if key in seen:
+            continue
+        seen.add(key)
+        items.append(
+            PocSemanticEvidenceItemView(
+                kind="assertion",
+                role="direct",
+                excerpt=assertion,
+                note="Assertion associated with this acceptance criterion.",
+            )
+        )
+    return items
 
 
 def _semantic_citation_text(citation, symbol_names: dict[str, str]) -> str | None:

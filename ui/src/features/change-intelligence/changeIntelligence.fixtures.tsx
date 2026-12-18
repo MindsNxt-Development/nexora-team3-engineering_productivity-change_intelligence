@@ -223,6 +223,10 @@ const pr88 = pullRequest({
       overall: "fully_addressed",
       summary:
         "Evaluated 5 functional requirement(s). Overall semantic scope: fully_addressed. Counts of matched requirements are not treated as implementation completeness.",
+      in_scope_files: ["shopcore/checkout.py", "shopcore/inventory.py"],
+      partially_in_scope_files: [],
+      out_of_scope_files: [],
+      limitations: [],
       requirements: [
         {
           statement: "Implement inventory reservation during checkout",
@@ -230,11 +234,16 @@ const pr88 = pullRequest({
           certainty: "high",
           explanation:
             "Diff evidence demonstrates the required behaviour (reserve inventory / create reservation, checkout calls inventory reservation).",
+          source_kind: "acceptance_criterion",
+          expected_behaviour: "Reserve inventory during checkout",
+          decision_explanation:
+            "Diff evidence demonstrates the required behaviour (reserve inventory / create reservation, checkout calls inventory reservation).",
           supported_behaviours: [
             "reserve inventory / create reservation",
             "checkout calls inventory reservation",
           ],
           unsupported_behaviours: [],
+          missing_behaviour: [],
           files: ["shopcore/checkout.py", "shopcore/inventory.py"],
           symbols: ["checkout", "reserve"],
           direct_evidence: [
@@ -243,6 +252,26 @@ const pr88 = pullRequest({
           ],
           indirect_evidence: [],
           missing_evidence: [],
+          assertion_evidence: [],
+          limitations: [],
+          evidence_items: [
+            {
+              kind: "diff",
+              role: "direct",
+              path: "shopcore/checkout.py",
+              excerpt: "from shopcore.inventory import reserve",
+              novelty: "introduced_by_pr",
+              provenance: "changed_diff_match",
+            },
+            {
+              kind: "diff",
+              role: "direct",
+              path: "shopcore/inventory.py",
+              excerpt: "def reserve(order_id, lines)",
+              novelty: "introduced_by_pr",
+              provenance: "changed_diff_match",
+            },
+          ],
         },
         {
           statement: "Checkout calls inventory reservation for each order line.",
@@ -250,11 +279,16 @@ const pr88 = pullRequest({
           certainty: "high",
           explanation:
             "Diff evidence demonstrates the required behaviour (reserve inventory / create reservation, checkout calls inventory reservation).",
+          source_kind: "acceptance_criterion",
+          expected_behaviour: "Call inventory reservation for each order line",
+          decision_explanation:
+            "Diff evidence demonstrates the required behaviour (reserve inventory / create reservation, checkout calls inventory reservation).",
           supported_behaviours: [
             "reserve inventory / create reservation",
             "checkout calls inventory reservation",
           ],
           unsupported_behaviours: [],
+          missing_behaviour: [],
           files: ["shopcore/checkout.py", "shopcore/inventory.py"],
           symbols: ["checkout", "reserve"],
           direct_evidence: [
@@ -262,6 +296,9 @@ const pr88 = pullRequest({
           ],
           indirect_evidence: [],
           missing_evidence: [],
+          assertion_evidence: [],
+          limitations: [],
+          evidence_items: [],
         },
         {
           statement: "Reservation fails with a clear error when stock is insufficient.",
@@ -269,11 +306,16 @@ const pr88 = pullRequest({
           certainty: "high",
           explanation:
             "Diff evidence demonstrates the required behaviour (reserve inventory / create reservation, reject or fail when stock is insufficient).",
+          source_kind: "acceptance_criterion",
+          expected_behaviour: "Fail clearly when stock is insufficient",
+          decision_explanation:
+            "Diff evidence demonstrates the required behaviour (reserve inventory / create reservation, reject or fail when stock is insufficient).",
           supported_behaviours: [
             "reserve inventory / create reservation",
             "reject or fail when stock is insufficient",
           ],
           unsupported_behaviours: [],
+          missing_behaviour: [],
           files: ["shopcore/inventory.py"],
           symbols: ["reserve", "ReservationError"],
           direct_evidence: [
@@ -281,6 +323,9 @@ const pr88 = pullRequest({
           ],
           indirect_evidence: [],
           missing_evidence: [],
+          assertion_evidence: [],
+          limitations: [],
+          evidence_items: [],
         },
         {
           statement: "A successful reservation decrements available stock.",
@@ -288,11 +333,16 @@ const pr88 = pullRequest({
           certainty: "high",
           explanation:
             "Diff evidence demonstrates the required behaviour (reserve inventory / create reservation, decrement available stock on success).",
+          source_kind: "acceptance_criterion",
+          expected_behaviour: "Decrement available stock on successful reservation",
+          decision_explanation:
+            "Diff evidence demonstrates the required behaviour (reserve inventory / create reservation, decrement available stock on success).",
           supported_behaviours: [
             "reserve inventory / create reservation",
             "decrement available stock on success",
           ],
           unsupported_behaviours: [],
+          missing_behaviour: [],
           files: ["shopcore/inventory.py"],
           symbols: ["reserve"],
           direct_evidence: [
@@ -300,6 +350,9 @@ const pr88 = pullRequest({
           ],
           indirect_evidence: [],
           missing_evidence: [],
+          assertion_evidence: [],
+          limitations: [],
+          evidence_items: [],
         },
       ],
     },
@@ -693,19 +746,31 @@ const pr91 = pullRequest({
       available: true,
       overall: "unsupported",
       summary: "Evaluated functional requirements against changed-code behaviour.",
+      in_scope_files: [],
+      partially_in_scope_files: [],
+      out_of_scope_files: [],
+      limitations: [],
       requirements: [
         {
           statement: "Checkout reserves seller inventory quantities.",
           classification: "unrelated",
           certainty: "medium",
           explanation: "Available diffs and symbols do not evidence a relationship to this requirement.",
+          source_kind: "acceptance_criterion",
+          expected_behaviour: "Reserve seller inventory quantities at checkout",
+          decision_explanation:
+            "Available diffs and symbols do not evidence a relationship to this requirement.",
           supported_behaviours: [],
           unsupported_behaviours: ["marketplace seller inventory quantities"],
+          missing_behaviour: ["marketplace seller inventory quantities"],
           files: [],
           symbols: [],
           direct_evidence: [],
           indirect_evidence: [],
           missing_evidence: [],
+          assertion_evidence: [],
+          limitations: [],
+          evidence_items: [],
         },
       ],
     },

@@ -46,7 +46,7 @@ describe("PullRequestReportPage", () => {
       "Reserve inventory when checkout starts",
     );
     expect(screen.getByTestId("report-section-overview")).toHaveTextContent("Shopcore commerce");
-    expect(screen.getByTestId("report-section-scope")).toHaveTextContent("In scope");
+    expect(screen.getByTestId("report-section-scope")).toHaveTextContent("In Scope");
     expect(screen.getByTestId("report-section-risk")).toHaveTextContent("Change complexity");
     expect(screen.getByTestId("report-section-tests")).toHaveTextContent(
       "test_checkout_reserves_inventory",
@@ -97,52 +97,109 @@ describe("PullRequestReportPage", () => {
     expect(code).not.toHaveTextContent("overlap");
   });
 
-  it("shows scope status, counts, and grouped file paths only", async () => {
+  it("shows overall decision, per-criterion assessments, and backend file groups", async () => {
     await openReport(88);
     const scope = screen.getByTestId("report-section-scope");
-    expect(scope).toHaveTextContent("In scope");
-    expect(scope).toHaveTextContent("shopcore/orders.py");
-    expect(scope).toHaveTextContent("shopcore/checkout.py");
-    expect(scope).not.toHaveTextContent("Requirement coverage");
-    expect(scope).not.toHaveTextContent("Requirement fulfilment");
-    expect(scope).not.toHaveTextContent("Direct evidence");
-    expect(scope).not.toHaveTextContent("Missing scope evidence");
-    expect(screen.queryByTestId("semantic-scope")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("file-scope-reasons")).not.toBeInTheDocument();
+    expect(scope).toHaveTextContent("In Scope");
+    expect(screen.getByTestId("scope-overall")).toHaveTextContent("Overall decision");
+    expect(screen.getByTestId("scope-criterion-counts")).toHaveTextContent("Acceptance criteria");
+    expect(screen.getByTestId("scope-criteria")).toHaveTextContent(
+      "Checkout calls inventory reservation for each order line.",
+    );
+    expect(screen.getAllByTestId("scope-criterion").length).toBeGreaterThan(0);
+    expect(screen.getByTestId("in-scope-files")).toHaveTextContent("shopcore/checkout.py");
+    expect(screen.getByTestId("in-scope-files")).toHaveTextContent("shopcore/inventory.py");
+    expect(screen.getByTestId("out-of-scope-files-empty")).toHaveTextContent("No files in this category.");
+    expect(screen.getByTestId("partially-in-scope-files-empty")).toHaveTextContent(
+      "No files in this category.",
+    );
+    expect(scope).not.toHaveTextContent("Lexical scope");
+    expect(screen.getByTestId("scope-file-classification")).toBeInTheDocument();
   });
 
-  it("does not render semantic requirement diagnostics even when present in the payload", async () => {
+  it("classifies files from semantic assessments, not lexical path lists", async () => {
     const enriched = structuredClone(dashboard);
     const target = enriched.pull_requests.find((item) => item.pull_request_number === 88);
     expect(target).toBeTruthy();
+    target!.scope.within_scope = "in_scope";
+    target!.scope.in_scope_paths = ["app/api/wishlist.py"];
     target!.scope.semantic = {
       available: true,
-      overall: "partially_addressed",
-      summary: "Mixed evidence quality across requirements.",
+      overall: "unsupported",
+      summary: "Wishlist changes do not fulfil cart requirements.",
+      in_scope_files: [],
+      partially_in_scope_files: [],
+      out_of_scope_files: ["app/api/wishlist.py", "app/services/wishlist_service.py"],
       requirements: [
         {
-          statement: "Checkout reserves inventory for each line.",
-          classification: "partially_implements",
+          statement: "Customers can add active products to their cart.",
+          classification: "not_implemented",
           certainty: "medium",
-          explanation: "Reservation call is present; expiry behaviour is not.",
-          supported_behaviours: ["checkout calls inventory reservation"],
-          unsupported_behaviours: ["expire unconfirmed reservations on a timer"],
-          files: ["shopcore/checkout.py"],
-          symbols: ["checkout"],
-          direct_evidence: ["Behaviour in shopcore/checkout.py: reserve(order_id, lines)"],
-          indirect_evidence: ["Indirect dependency involving shopcore/orders.py: imports checkout"],
-          missing_evidence: ["No diff evidence for reservation expiry timer."],
+          explanation: "Wishlist implementation only.",
+          source_kind: "acceptance_criterion",
+          decision_explanation: "Wishlist implementation only.",
+          supported_behaviours: [],
+          unsupported_behaviours: ["add active products to cart"],
+          missing_behaviour: ["add active products to cart"],
+          files: ["app/api/wishlist.py", "app/services/wishlist_service.py"],
+          symbols: ["add_wishlist_item"],
+          direct_evidence: [],
+          indirect_evidence: [],
+          missing_evidence: [],
+          evidence_items: [],
         },
       ],
     };
     vi.mocked(getChangeIntelligenceDashboard).mockResolvedValue(enriched);
     await openReport(88);
     const scope = screen.getByTestId("report-section-scope");
-    expect(screen.queryByTestId("semantic-scope")).not.toBeInTheDocument();
-    expect(scope).not.toHaveTextContent("Partially implements");
-    expect(scope).not.toHaveTextContent("Direct evidence");
-    expect(scope).not.toHaveTextContent("No diff evidence for reservation expiry timer.");
-    expect(scope).toHaveTextContent("shopcore/checkout.py");
+    expect(scope).toHaveTextContent("Out of Scope");
+    expect(screen.getByTestId("out-of-scope-files")).toHaveTextContent("app/api/wishlist.py");
+    expect(screen.getByTestId("out-of-scope-files")).toHaveTextContent(
+      "app/services/wishlist_service.py",
+    );
+    expect(screen.getByTestId("in-scope-files-empty")).toBeInTheDocument();
+    expect(screen.getByTestId("scope-criteria")).toHaveTextContent(
+      "Customers can add active products to their cart.",
+    );
+    expect(screen.getByTestId("report-section-overview")).toHaveTextContent("Out of Scope");
+  });
+
+  it("maps ambiguous semantic scope to Insufficient Evidence and partial file bucket", async () => {
+    const enriched = structuredClone(dashboard);
+    const target = enriched.pull_requests.find((item) => item.pull_request_number === 88);
+    expect(target).toBeTruthy();
+    target!.scope.semantic = {
+      available: true,
+      overall: "ambiguous",
+      summary: "Ambiguous fulfilment.",
+      in_scope_files: [],
+      partially_in_scope_files: ["app/api/wishlist.py"],
+      out_of_scope_files: [],
+      requirements: [
+        {
+          statement: "Customers can update product quantities.",
+          classification: "related_supporting",
+          certainty: "low",
+          explanation: "Only adjacent evidence.",
+          source_kind: "acceptance_criterion",
+          decision_explanation: "Only adjacent evidence.",
+          supported_behaviours: [],
+          unsupported_behaviours: [],
+          files: ["app/api/wishlist.py"],
+          symbols: [],
+          direct_evidence: [],
+          indirect_evidence: [],
+          missing_evidence: [],
+        },
+      ],
+    };
+    vi.mocked(getChangeIntelligenceDashboard).mockResolvedValue(enriched);
+    await openReport(88);
+    expect(screen.getByTestId("report-section-scope")).toHaveTextContent("Insufficient Evidence");
+    expect(screen.getByTestId("partially-in-scope-files")).toHaveTextContent("app/api/wishlist.py");
+    expect(screen.getByTestId("report-section-overview")).toHaveTextContent("Insufficient Evidence");
+    expect(screen.getByTestId("scope-criteria")).toHaveTextContent("Already implemented");
   });
 
   it("shows a short impact summary without dependency lists or coverage diagnostics", async () => {
@@ -245,8 +302,8 @@ describe("PullRequestReportPage", () => {
     await openReport(91);
     expect(screen.getByTestId("report-section-overview")).toHaveTextContent("Arjun Engineer");
     expect(screen.getByTestId("report-section-overview")).toHaveTextContent("Checkout Experience");
-    expect(screen.getByTestId("report-section-scope")).toHaveTextContent("Out of scope");
-    expect(screen.getByTestId("report-section-scope")).toHaveTextContent("shopcore/payments/gateway.py");
+    expect(screen.getByTestId("report-section-scope")).toHaveTextContent("Out of Scope");
+    expect(screen.getByTestId("out-of-scope-files-empty")).toBeInTheDocument();
     expect(screen.queryByTestId("file-scope-reasons")).not.toBeInTheDocument();
     expect(screen.getByTestId("readiness-decision")).toHaveTextContent(
       "Change is out of scope for the linked task",
@@ -364,12 +421,11 @@ describe("PullRequestReportPage", () => {
   it("lists out-of-scope paths without per-file reason diagnostics", async () => {
     await openReport(91);
     const scope = screen.getByTestId("report-section-scope");
-    expect(scope).toHaveTextContent("Out of scope");
-    expect(scope).toHaveTextContent("shopcore/customers/profile.py");
-    expect(scope).toHaveTextContent("shopcore/payments/gateway.py");
+    expect(scope).toHaveTextContent("Out of Scope");
+    // Fixture requirement files are empty; file buckets stay empty without inventing lexical paths.
+    expect(screen.getByTestId("out-of-scope-files-empty")).toBeInTheDocument();
     expect(screen.queryByTestId("file-scope-reasons")).not.toBeInTheDocument();
     expect(scope).not.toHaveTextContent("What the task asks for");
-    expect(scope).not.toHaveTextContent("Medium certainty");
     expect(scope).not.toHaveTextContent("normalize_phone");
   });
 
@@ -451,7 +507,7 @@ describe("PullRequestReportPage", () => {
     expect(screen.queryByTestId("file-scope-reasons")).not.toBeInTheDocument();
   });
 
-  it("groups partially related paths without per-file proof diagnostics", async () => {
+  it("groups partially in-scope files from semantic assessments", async () => {
     const [pr88, ...rest] = dashboard.pull_requests;
     vi.mocked(getChangeIntelligenceDashboard).mockResolvedValue({
       ...dashboard,
@@ -461,10 +517,26 @@ describe("PullRequestReportPage", () => {
           scope: {
             ...pr88.scope,
             within_scope: "partially_in_scope",
-            in_scope_paths: [],
-            partially_related_paths: ["shopcore/checkout.py"],
-            out_of_scope_paths: [],
-            uncertain_paths: [],
+            semantic: {
+              available: true,
+              overall: "partially_addressed",
+              summary: "Some requirements are only partially evidenced.",
+              requirements: [
+                {
+                  statement: "Checkout reserves inventory for each line.",
+                  classification: "partially_implements",
+                  certainty: "medium",
+                  explanation: "Partial fulfilment only.",
+                  supported_behaviours: [],
+                  unsupported_behaviours: [],
+                  files: ["shopcore/checkout.py"],
+                  symbols: [],
+                  direct_evidence: [],
+                  indirect_evidence: [],
+                  missing_evidence: [],
+                },
+              ],
+            },
           },
         },
         ...rest,
@@ -472,9 +544,8 @@ describe("PullRequestReportPage", () => {
     });
     await openReport(88);
     const scope = screen.getByTestId("report-section-scope");
-    expect(scope).toHaveTextContent("Partially in scope");
-    expect(scope).toHaveTextContent("Partially related");
-    expect(scope).toHaveTextContent("shopcore/checkout.py");
+    expect(scope).toHaveTextContent("Partially In Scope");
+    expect(screen.getByTestId("partially-in-scope-files")).toHaveTextContent("shopcore/checkout.py");
     expect(screen.queryByTestId("file-scope-reasons")).not.toBeInTheDocument();
     expect(scope).not.toHaveTextContent("Shared words alone do not show");
   });
@@ -505,9 +576,11 @@ describe("PullRequestReportPage", () => {
     expect(task).toHaveTextContent("No task is linked to this pull request");
     expect(task).toHaveTextContent("No explicit task mapping was supplied.");
     expect(screen.queryByTestId("task-details")).not.toBeInTheDocument();
-    expect(screen.getByTestId("scope-empty")).toHaveTextContent(
-      "No files were classified for this pull request.",
+    expect(screen.getByTestId("out-of-scope-files-empty")).toHaveTextContent(
+      "No files in this category.",
     );
+    expect(screen.getByTestId("in-scope-files-empty")).toBeInTheDocument();
+    expect(screen.getByTestId("partially-in-scope-files-empty")).toBeInTheDocument();
     expect(screen.getByTestId("report-section-impact")).toHaveTextContent("Impact analysis is unavailable.");
     expect(screen.getByTestId("report-section-overview")).toHaveTextContent("Not supplied");
     expect(screen.getByTestId("readiness-summary")).toHaveTextContent("Task mapping unavailable.");
@@ -533,6 +606,61 @@ describe("PullRequestReportPage", () => {
       "Pull request #999 was not found",
     );
     expect(screen.queryByTestId("pr-report")).not.toBeInTheDocument();
+  });
+
+  describe("hybrid mode", () => {
+    const [template] = dashboard.pull_requests;
+    const hybridRow = (number: number, title: string) => ({
+      ...template,
+      id: `live:${number}`,
+      pull_request_number: number,
+      title,
+    });
+    const hybridRows = [
+      hybridRow(1, "Consume reserved inventory after successful payment"),
+      hybridRow(2, "Feature/order payment status handling stacked"),
+    ];
+
+    beforeEach(() => {
+      // Mirrors the hybrid backend: an explicit PR returns that PR only; an
+      // unfiltered request analyses only the lowest mapped PR (#1).
+      vi.mocked(getChangeIntelligenceDashboard).mockImplementation(async (params) => {
+        const requested =
+          typeof params === "object" ? (params.pullRequest ?? null) : null;
+        const number = requested ?? 1;
+        return {
+          ...dashboard,
+          pull_requests: hybridRows.filter((row) => row.pull_request_number === number),
+        };
+      });
+    });
+
+    it.each([
+      [2, "Feature/order payment status handling stacked"],
+      [1, "Consume reserved inventory after successful payment"],
+    ])("requests and renders pull request #%i explicitly", async (number, title) => {
+      renderAt(`/change-intelligence/pull-requests/${number}?mode=hybrid`);
+      expect(await screen.findByTestId("pr-report-title")).toHaveTextContent(title);
+      expect(screen.queryByTestId("pr-not-found")).not.toBeInTheDocument();
+      expect(getChangeIntelligenceDashboard).toHaveBeenCalledWith({
+        refresh: false,
+        repository: null,
+        pullRequest: number,
+        dataMode: "hybrid",
+      });
+    });
+  });
+
+  it("loads the full mock analysis without a pull request filter", async () => {
+    renderAt("/change-intelligence/pull-requests/89?mode=mock");
+    await screen.findByTestId("pr-report");
+    expect(getChangeIntelligenceDashboard).toHaveBeenCalledTimes(1);
+    expect(getChangeIntelligenceDashboard).toHaveBeenCalledWith({
+      refresh: false,
+      repository: null,
+      pullRequest: null,
+      dataMode: "mock",
+    });
   });
 
   it("shows the loading state and recovers from a failed request", async () => {

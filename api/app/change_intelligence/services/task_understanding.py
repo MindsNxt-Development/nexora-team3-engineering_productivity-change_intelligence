@@ -6,6 +6,7 @@ Explicit task identity, mappings, and provenance stay on the deterministic resul
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from hashlib import sha1
 from uuid import uuid4
@@ -26,6 +27,75 @@ from app.change_intelligence.schemas.context import (
 )
 from app.change_intelligence.services.task_understanding_llm import enrich_task_understanding
 from app.llm.service import LLMService
+
+# Verbs that look like actionable functional asks (domain-agnostic).
+_INFER_ACTION_HINT = re.compile(
+    r"\b(add|allow|apply|block|calculate|check|create|disable|enable|enforce|"
+    r"ensure|fix|guard|handle|implement|improve|limit|prevent|provide|"
+    r"reject|require|restore|return|support|update|validate|verify)\b",
+    re.I,
+)
+_INFER_MAX_REQUIREMENTS = 6
+_INFER_MIN_CHARS = 24
+
+
+def _infer_functional_requirements_from_task(
+    *,
+    task_id: str,
+    title: str | None,
+    description: str | None,
+) -> list[StructuredRequirement]:
+    """Derive concise functional requirements when acceptance criteria are absent.
+
+    Deterministic only — does not invent security, notifications, or integrations
+    beyond behaviour reasonably stated in the title/description.
+    """
+    blobs: list[str] = []
+    if isinstance(title, str) and title.strip():
+        blobs.append(title.strip())
+    if isinstance(description, str) and description.strip():
+        blobs.append(description.strip())
+    if not blobs:
+        return []
+
+    candidates: list[str] = []
+    for blob in blobs:
+        for chunk in re.split(r"[\n\r]+|(?<=[.!;])\s+", blob):
+            text = " ".join(chunk.split()).strip(" -\t")
+            if len(text) < _INFER_MIN_CHARS:
+                continue
+            # Prefer actionable sentences; keep a strong title as a last resort.
+            if _INFER_ACTION_HINT.search(text) or blob is blobs[0]:
+                if text not in candidates:
+                    candidates.append(text)
+            if len(candidates) >= _INFER_MAX_REQUIREMENTS:
+                break
+        if len(candidates) >= _INFER_MAX_REQUIREMENTS:
+            break
+
+    # Title alone is not enough unless it clearly states functional behaviour.
+    if len(candidates) == 1 and blobs and candidates[0] == blobs[0].strip():
+        if not _INFER_ACTION_HINT.search(candidates[0]):
+            return []
+
+    results: list[StructuredRequirement] = []
+    for index, statement in enumerate(candidates[:_INFER_MAX_REQUIREMENTS], start=1):
+        results.append(
+            StructuredRequirement(
+                requirement_id=f"req:inferred:{task_id}:{index}",
+                statement=statement,
+                kind=RequirementKind.DERIVED,
+                source_kind=RequirementSourceKind.INFERRED_FROM_TASK,
+                provenance=AnalysisFactProvenance(
+                    source_system=SourceSystem.TEAM2,
+                    source_record_ids=[task_id],
+                    field_name="title_description",
+                    method="deterministic_task_requirement_inference",
+                ),
+                related_task_ids=[task_id],
+            )
+        )
+    return results
 
 
 class TaskUnderstandingService:
@@ -119,6 +189,25 @@ class TaskUnderstandingService:
                     field_name="acceptance_criteria",
                 )
             )
+            inferred = _infer_functional_requirements_from_task(
+                task_id=task.task_id,
+                title=task.title,
+                description=task.description,
+            )
+            if inferred:
+                requirements.extend(inferred)
+            else:
+                missing.append(
+                    TaskInformationGap(
+                        code="insufficient_requirement_context",
+                        message=(
+                            "No acceptance criteria were supplied and the task "
+                            "title/description are too vague to derive reliable "
+                            "functional requirements. Clarification is required."
+                        ),
+                        field_name="description",
+                    )
+                )
 
         for subtask in subtasks:
             requirements.append(
@@ -234,7 +323,11 @@ class TaskUnderstandingService:
                 )
             )
 
-        if not task.description and not task.acceptance_criteria:
+        has_inferred = any(
+            item.source_kind == RequirementSourceKind.INFERRED_FROM_TASK
+            for item in requirements
+        )
+        if not task.description and not task.acceptance_criteria and not has_inferred:
             completeness: str = "insufficient"
             summary = (
                 "Task understanding is insufficient for confident scope analysis because "
@@ -245,6 +338,12 @@ class TaskUnderstandingService:
             summary = (
                 "Task understanding is partial: some explicit Team 2 fields are present, "
                 "but important information is still missing."
+                + (
+                    " Functional requirements were inferred from the task title/"
+                    "description for Scope Validation."
+                    if has_inferred
+                    else ""
+                )
             )
         else:
             completeness = "complete"

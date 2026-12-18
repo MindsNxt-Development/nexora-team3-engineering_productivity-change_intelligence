@@ -17,6 +17,13 @@ class LLMNotConfiguredError(LLMError):
         super().__init__(message, code="llm_not_configured")
 
 
+class LLMConfigurationError(LLMError):
+    """Invalid LLM provider selection or other non-secret configuration problems."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, code="llm_configuration_error")
+
+
 class LLMAuthError(LLMError):
     def __init__(self, message: str = "Language model API rejected the credentials.") -> None:
         super().__init__(message, code="llm_auth_error")

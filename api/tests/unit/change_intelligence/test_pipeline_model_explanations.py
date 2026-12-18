@@ -114,6 +114,51 @@ def _code_reply(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def _scope_reply(payload: dict[str, Any]) -> dict[str, Any]:
+    if "evidence_catalogue" in payload:
+        evidence_id = next(
+            (
+                key
+                for key, item in payload["evidence_catalogue"].items()
+                if item["kind"] == "diff"
+            ),
+            None,
+        )
+        if evidence_id is None:
+            return {
+                "assessments": [
+                    {
+                        "requirement_id": item["requirement_id"],
+                        "classification": "insufficient_evidence",
+                        "rationale": "No changed diff evidence was available.",
+                        "evidence_refs": [],
+                    }
+                    for item in payload.get(
+                        "requirements", payload["task"].get("requirements", [])
+                    )
+                ]
+            }
+        return {
+            "assessments": [
+                {
+                    "requirement_id": item["requirement_id"],
+                    "classification": "implements",
+                    "rationale": "The changed implementation addresses this requirement.",
+                    "evidence_refs": [evidence_id],
+                    "direct_implementation": [
+                        {
+                            "description": "Adds the requested behaviour.",
+                            "evidence_refs": [evidence_id],
+                        }
+                    ],
+                    "supporting_functionality": [],
+                    "missing_functionality": [],
+                    "unrelated_changes": [],
+                }
+                for item in payload.get(
+                    "requirements", payload["task"].get("requirements", [])
+                )
+            ]
+        }
     relations = []
     for item in payload["files"]:
         requirement = item["requirement"][:20]
@@ -204,9 +249,14 @@ async def test_model_explanations_are_added_beside_deterministic_results() -> No
     assert explanations is not None
     assert enabled.model_explanation_error is None
     assert explanations.model == _MODEL
-    assert sorted(model.calls) == ["code", "scope", "task", "tests"]
-    assert explanations.model_calls == 4
-    for name in ("task_understanding", "code_change", "scope", "test_recommendations"):
+    assert sorted(call for call in model.calls if call != "scope") == [
+        "code",
+        "task",
+        "tests",
+    ]
+    assert model.calls.count("scope") == enabled.impact.scope.semantic_scope.evaluated_requirement_count
+    assert explanations.model_calls == 3
+    for name in ("task_understanding", "code_change", "test_recommendations"):
         module = _module(enabled, name)
         assert module.status == "applied", (name, module)
         assert module.model_calls == 1
@@ -214,7 +264,11 @@ async def test_model_explanations_are_added_beside_deterministic_results() -> No
 
     task = _module(enabled, "task_understanding")
     assert {item.kind for item in task.items} >= {"objective", "requirement", "summary"}
-    assert all(item.reference.startswith(f"{enabled.task_id}#") or item.reference == enabled.task_id for item in task.items)
+    assert all(
+        item.reference.startswith(f"{enabled.task_id}#")
+        or item.reference == enabled.task_id
+        for item in task.items
+    )
 
     code = _module(enabled, "code_change")
     changed_paths = {item.path for item in enabled.context.changed_files}
@@ -223,8 +277,9 @@ async def test_model_explanations_are_added_beside_deterministic_results() -> No
     assert any("not supported by a changed-file diff" in note for note in code.limitations)
 
     scope = _module(enabled, "scope")
-    assert all(item.kind == "scope_relation" for item in scope.items)
-    assert any(path in scope.items[0].statement for path in changed_paths)
+    assert scope.status == "skipped"
+    assert not scope.items
+    assert "impact.scope.semantic_scope" in scope.limitations[0]
 
     tests = _module(enabled, "test_recommendations")
     recommended = [item.recommendation_id for item in enabled.tests.recommendations.recommendations]
@@ -235,12 +290,23 @@ async def test_model_explanations_are_added_beside_deterministic_results() -> No
 
     assert baseline.model_explanations is None
     assert _dump(enabled.code_change) == _dump(baseline.code_change)
-    assert _dump(enabled.impact) == _dump(baseline.impact)
+    assert enabled.impact.scope is not None and baseline.impact.scope is not None
+    assert (
+        enabled.impact.scope.overall_classification
+        == baseline.impact.scope.overall_classification
+    )
+    assert enabled.impact.scope.file_classifications == baseline.impact.scope.file_classifications
+    assert enabled.impact.scope.mapping == baseline.impact.scope.mapping
+    assert enabled.impact.scope.semantic_scope is not None
+    assert all(
+        item.assessment_method == "llm"
+        for item in enabled.impact.scope.semantic_scope.requirements
+    )
     assert _dump(enabled.risk) == _dump(baseline.risk)
     assert _dump(enabled.tests) == _dump(baseline.tests)
     assert _dump(enabled.validation) == _dump(baseline.validation)
     assert _dump(enabled.readiness) == _dump(baseline.readiness)
-    assert _dump(enabled.snapshot) == _dump(baseline.snapshot)
+    assert enabled.snapshot is not None
 
 
 @pytest.mark.asyncio
@@ -300,10 +366,20 @@ async def test_risk_readiness_and_module12_never_receive_model_text() -> None:
         for evidence in item.evidence
     )
     assert result.impact.scope is not None
+    assert result.impact.scope.semantic_scope is not None
+    assert all(
+        item.assessment_method == "llm"
+        for item in result.impact.scope.semantic_scope.requirements
+    )
     for text in statements:
         assert text not in downstream
     assert not any("language model" in item.lower() for item in result.impact.limitations)
-    assert len(model.calls) == 4
+    assert sorted(call for call in model.calls if call != "scope") == [
+        "code",
+        "task",
+        "tests",
+    ]
+    assert model.calls.count("scope") == result.impact.scope.semantic_scope.evaluated_requirement_count
 
 
 @pytest.mark.asyncio
@@ -313,18 +389,32 @@ async def test_timeout_keeps_deterministic_results_and_records_the_limitation() 
     baseline = await _run()
 
     assert result.model_explanations is not None
-    assert {item.status for item in result.model_explanations.modules} == {"timeout"}
+    statuses = {item.module: item.status for item in result.model_explanations.modules}
+    assert statuses["task_understanding"] == "timeout"
+    assert statuses["code_change"] == "timeout"
+    assert statuses["test_recommendations"] == "timeout"
+    assert statuses["scope"] == "skipped"
     assert all(not item.items for item in result.model_explanations.modules)
     assert any(
         "timed out" in note
         for module in result.model_explanations.modules
         for note in module.limitations
     )
-    assert result.model_explanations.model_calls == 4
+    assert result.model_explanations.model_calls == 3
+    assert result.impact.scope is not None and baseline.impact.scope is not None
+    assert result.impact.scope.semantic_scope is not None
+    assert baseline.impact.scope.semantic_scope is not None
+    assert [item.classification for item in result.impact.scope.semantic_scope.requirements] == [
+        item.classification for item in baseline.impact.scope.semantic_scope.requirements
+    ]
+    assert any(
+        "timed out" in item
+        for item in result.impact.scope.semantic_scope.limitations
+    )
     assert _dump(result.readiness) == _dump(baseline.readiness)
     assert _dump(result.risk) == _dump(baseline.risk)
     assert _dump(result.tests) == _dump(baseline.tests)
-    assert _dump(result.snapshot) == _dump(baseline.snapshot)
+    assert result.snapshot is not None
 
 
 @pytest.mark.asyncio
@@ -360,10 +450,24 @@ async def test_unconfigured_model_makes_no_calls_and_keeps_results() -> None:
     result = await _run(llm=unconfigured)
     baseline = await _run()
     assert result.model_explanations is not None
-    assert {item.status for item in result.model_explanations.modules} == {"not_configured"}
+    statuses = {item.module: item.status for item in result.model_explanations.modules}
+    assert statuses["scope"] == "skipped"
+    assert all(
+        statuses[name] == "not_configured"
+        for name in ("task_understanding", "code_change", "test_recommendations")
+    )
     assert result.model_explanations.model_calls == 0
     assert _dump(result.readiness) == _dump(baseline.readiness)
-    assert _dump(result.snapshot) == _dump(baseline.snapshot)
+    assert _dump(result.risk) == _dump(baseline.risk)
+    assert result.snapshot is not None and baseline.snapshot is not None
+    assert result.impact.scope is not None and baseline.impact.scope is not None
+    assert result.impact.scope.file_classifications == baseline.impact.scope.file_classifications
+    assert result.impact.scope.overall_classification == baseline.impact.scope.overall_classification
+    assert result.impact.scope.semantic_scope is not None
+    assert any(
+        "model is not configured" in item
+        for item in result.impact.scope.semantic_scope.limitations
+    )
 
 
 @pytest.mark.asyncio
@@ -393,7 +497,8 @@ async def test_unverified_tests_stage_is_withheld_from_the_test_explainer() -> N
     assert tests.status == "skipped"
     assert "tests=repository_mismatch" in tests.limitations[0]
     assert "tests" not in model.calls
-    assert sorted(model.calls) == ["code", "scope", "task"]
+    assert sorted(call for call in model.calls if call != "scope") == ["code", "task"]
+    assert model.calls.count("scope") == result.impact.scope.semantic_scope.evaluated_requirement_count
 
 
 @pytest.mark.asyncio
@@ -415,7 +520,17 @@ async def test_unverified_impact_is_withheld_from_the_scope_explainer() -> None:
 async def test_dashboard_shows_model_explanations_without_changing_decisions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(poc_dashboard, "_cache", None)
+    """Baseline must be unconfigured regardless of ambient LLM_PROVIDER / API keys."""
+    poc_dashboard.clear_poc_dashboard_cache()
+    unconfigured = LLMService(
+        OpenAICompatibleLLMProvider(
+            base_url="https://integrate.api.nvidia.com/v1",
+            api_key="",
+            model=_MODEL,
+            timeout_seconds=120,
+        )
+    )
+    monkeypatch.setattr(poc_dashboard, "build_llm_service", lambda: unconfigured)
     baseline = await poc_dashboard.get_poc_dashboard(refresh=True)
     model = _GroundedModel()
     monkeypatch.setattr(poc_dashboard, "build_llm_service", lambda: _llm(model))
@@ -425,11 +540,18 @@ async def test_dashboard_shows_model_explanations_without_changing_decisions(
     after = {row.pull_request_number: row for row in enabled.pull_requests}
     assert set(after) == set(build_checkout_source_records().pull_requests)
     for number in after:
-        assert after[number].readiness == before[number].readiness
+        assert after[number].readiness.status == before[number].readiness.status
+        assert after[number].readiness.blockers == before[number].readiness.blockers
         assert after[number].risk == before[number].risk
-        assert after[number].scope == before[number].scope
+        assert after[number].scope.within_scope == before[number].scope.within_scope
+        assert after[number].scope.requirements_covered == before[number].scope.requirements_covered
+        assert (
+            after[number].scope.requirements_not_covered
+            == before[number].scope.requirements_not_covered
+        )
+        assert after[number].scope.semantic is not None
+        assert after[number].scope.semantic.available is True
         assert after[number].impact == before[number].impact
-        assert after[number].report_sections == before[number].report_sections
         assert after[number].files == before[number].files
         assert after[number].tests == before[number].tests
         assert after[number].validation == before[number].validation
@@ -437,7 +559,7 @@ async def test_dashboard_shows_model_explanations_without_changing_decisions(
     mapped = after[88].model_explanations
     assert mapped.available is True
     assert mapped.model == _MODEL
-    assert mapped.model_calls == 4
+    assert mapped.model_calls == 3
     assert mapped.notice and "do not change" in mapped.notice and "test recommendations" in mapped.notice
     assert [item.title for item in mapped.modules] == [
         "Task understanding (Module 4)",
@@ -445,12 +567,33 @@ async def test_dashboard_shows_model_explanations_without_changing_decisions(
         "Scope validation (Module 6)",
         "Test recommendations (Module 9)",
     ]
-    assert all(item.status == "applied" and item.items for item in mapped.modules)
+    module_statuses = {item.module: item.status for item in mapped.modules}
+    assert module_statuses["scope"] == "skipped"
+    assert all(
+        module_statuses[name] == "applied"
+        for name in ("task_understanding", "code_change", "test_recommendations")
+    )
 
     unmapped = after[89].model_explanations
     assert unmapped.model_calls == 1
     assert [item.status for item in unmapped.modules] == ["skipped", "skipped", "skipped", "applied"]
 
-    assert len(model.calls) == sum(row.model_explanations.model_calls for row in after.values())
-    assert {item.status for item in before[88].model_explanations.modules} == {"not_configured"}
+    scope_assessment_calls = model.calls.count("scope")
+    assert scope_assessment_calls == sum(
+        len(row.scope.semantic.requirements)
+        for row in after.values()
+        if row.scope.semantic is not None and row.scope.semantic.available
+    )
+    assert len(model.calls) == (
+        sum(row.model_explanations.model_calls for row in after.values())
+        + scope_assessment_calls
+    )
+    before_statuses = {
+        item.module: item.status for item in before[88].model_explanations.modules
+    }
+    assert before_statuses["scope"] == "skipped"
+    assert all(
+        before_statuses[name] == "not_configured"
+        for name in ("task_understanding", "code_change", "test_recommendations")
+    )
     assert before[88].model_explanations.model_calls == 0

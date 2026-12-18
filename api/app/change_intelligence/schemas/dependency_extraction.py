@@ -48,6 +48,8 @@ class ExtractionFileErrorCategory(StrEnum):
     SKIPPED_BINARY = "skipped_binary"
     SKIPPED_UNSUPPORTED = "skipped_unsupported"
     SKIPPED_NON_PYTHON = "skipped_non_python"
+    # Dependency manifests / config / metadata — not AST source, not a coverage gap.
+    SKIPPED_METADATA = "skipped_metadata"
     SKIPPED_EMPTY = "skipped_empty"
     PARSE_FAILED = "parse_failed"
 
@@ -89,6 +91,10 @@ class ExtractionCoverage(CanonicalContext):
     repository_id: str = Field(min_length=1)
     revision: str = Field(min_length=1)
     inventory_path_count: int = Field(ge=0, default=0)
+    # Full inventory paths when the provider returned them (may be empty when
+    # unavailable). Used for repository intelligence without re-listing.
+    inventory_paths: list[str] = Field(default_factory=list)
+    inventory_completeness: str | None = None
     python_files_discovered: list[str] = Field(default_factory=list)
     python_files_parsed: list[str] = Field(default_factory=list)
     python_files_skipped: list[str] = Field(default_factory=list)
@@ -97,6 +103,8 @@ class ExtractionCoverage(CanonicalContext):
     truncated_files: list[str] = Field(default_factory=list)
     binary_files: list[str] = Field(default_factory=list)
     unsupported_files: list[str] = Field(default_factory=list)
+    # Dependency manifests and recognized config/metadata (not Python AST source).
+    metadata_files: list[str] = Field(default_factory=list)
     size_limited_files: list[str] = Field(default_factory=list)
     complete_repository_analysis: bool = False
     limitations: list[str] = Field(default_factory=list)

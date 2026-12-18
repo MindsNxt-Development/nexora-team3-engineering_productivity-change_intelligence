@@ -37,6 +37,8 @@ class RequirementSourceKind(StrEnum):
     TITLE = "title"
     DESCRIPTION = "description"
     ACCEPTANCE_CRITERION = "acceptance_criterion"
+    # Deterministic inference from title/description when AC list is empty.
+    INFERRED_FROM_TASK = "inferred_from_task"
     SUBTASK = "subtask"
     PROJECT = "project"
     DEPENDENCY = "dependency"

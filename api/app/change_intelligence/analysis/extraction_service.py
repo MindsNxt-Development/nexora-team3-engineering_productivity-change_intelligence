@@ -199,6 +199,7 @@ class DependencyExtractionService:
         truncated_files: list[str] = []
         binary_files: list[str] = []
         unsupported_files: list[str] = []
+        metadata_files: list[str] = []
         size_limited: list[str] = []
 
         # Parse each snapshot file at most once.
@@ -207,8 +208,14 @@ class DependencyExtractionService:
                 file_snap, max_source_bytes=self._max_source_bytes
             )
             if isinstance(result, ParseSkip):
-                skipped.append(file_snap.path)
                 file_errors.append(result.error)
+                # Metadata/manifests are intentionally not AST-parsed; do not treat
+                # them as python_files_skipped / unsupported coverage gaps.
+                if (
+                    result.error.category
+                    != ExtractionFileErrorCategory.SKIPPED_METADATA
+                ):
+                    skipped.append(file_snap.path)
                 self._bucket_skip(
                     result.error,
                     syntax_errors=syntax_errors,
@@ -216,6 +223,7 @@ class DependencyExtractionService:
                     truncated_files=truncated_files,
                     binary_files=binary_files,
                     unsupported_files=unsupported_files,
+                    metadata_files=metadata_files,
                     size_limited=size_limited,
                 )
                 continue
@@ -319,15 +327,24 @@ class DependencyExtractionService:
         )
 
         status = ExtractionStatus.COMPLETE
-        if file_errors or snapshot.status == SnapshotResultStatus.PARTIAL:
+        # Metadata/manifest skips (requirements.txt, lockfiles, etc.) are expected
+        # non-AST inputs — they must not mark dependency extraction partial.
+        actionable_file_errors = [
+            error
+            for error in file_errors
+            if error.category != ExtractionFileErrorCategory.SKIPPED_METADATA
+        ]
+        if actionable_file_errors or snapshot.status == SnapshotResultStatus.PARTIAL:
             status = ExtractionStatus.PARTIAL
-        if not analyzed and file_errors and not module_index.modules:
+        if not analyzed and actionable_file_errors and not module_index.modules:
             status = ExtractionStatus.PARTIAL
 
         coverage = ExtractionCoverage(
             repository_id=repository_id,
             revision=revision,
             inventory_path_count=len(inventory.paths),
+            inventory_paths=list(inventory.paths),
+            inventory_completeness=inventory.completeness.value,
             python_files_discovered=python_discovered,
             python_files_parsed=sorted(analyzed),
             python_files_skipped=sorted(set(skipped)),
@@ -336,6 +353,7 @@ class DependencyExtractionService:
             truncated_files=sorted(set(truncated_files)),
             binary_files=sorted(set(binary_files)),
             unsupported_files=sorted(set(unsupported_files)),
+            metadata_files=sorted(set(metadata_files)),
             size_limited_files=sorted(set(size_limited)),
             complete_repository_analysis=False,
             limitations=list(dict.fromkeys(limitations)),
@@ -423,6 +441,7 @@ class DependencyExtractionService:
         truncated_files: list[str],
         binary_files: list[str],
         unsupported_files: list[str],
+        metadata_files: list[str],
         size_limited: list[str],
     ) -> None:
         if error.category == ExtractionFileErrorCategory.SYNTAX_ERROR:
@@ -433,6 +452,8 @@ class DependencyExtractionService:
             truncated_files.append(error.path)
         elif error.category == ExtractionFileErrorCategory.SKIPPED_BINARY:
             binary_files.append(error.path)
+        elif error.category == ExtractionFileErrorCategory.SKIPPED_METADATA:
+            metadata_files.append(error.path)
         elif error.category in {
             ExtractionFileErrorCategory.SKIPPED_UNSUPPORTED,
             ExtractionFileErrorCategory.SKIPPED_NON_PYTHON,

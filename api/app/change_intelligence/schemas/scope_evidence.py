@@ -33,6 +33,8 @@ from app.change_intelligence.schemas.repository_impact import (
     TraversalReport,
     UnresolvedDependencyNote,
 )
+from app.change_intelligence.schemas.repository_intelligence import RepositoryIntelligence
+from app.change_intelligence.schemas.requirement_evidence import RequirementEvidencePackage
 
 
 class ScopeEvidenceOrigin(StrEnum):
@@ -117,6 +119,16 @@ class ScopeFileEvidence(CanonicalContext):
     provenance_refs: list[ScopeEvidenceReference] = Field(default_factory=list)
 
 
+class ScopeRepositoryContext(CanonicalContext):
+    """Bounded source snapshot supplied to semantic analysis, never a finding."""
+
+    path: str = Field(min_length=1)
+    revision: str = Field(min_length=1)
+    kind: Literal["source", "test"]
+    content: str = Field(min_length=1)
+    truncated: bool = False
+
+
 class ScopeSymbolEvidence(CanonicalContext):
     stable_key: str = Field(min_length=1)
     change_kind: SymbolRevisionChangeKind
@@ -153,6 +165,16 @@ class ScopeEvidenceSpine(CanonicalContext):
     schema_version: Literal["8.1"] = "8.1"
     task: ScopeTaskEvidence | None = None
     files: list[ScopeFileEvidence] = Field(default_factory=list)
+    # Ephemeral input for Phase 8.2. Excluded from serialized API/report payloads.
+    repository_context: list[ScopeRepositoryContext] = Field(
+        default_factory=list, exclude=True
+    )
+    # Additive repository intelligence (languages, frameworks, capabilities).
+    repository_intelligence: RepositoryIntelligence | None = None
+    # Phase-2 requirement-driven evidence packages (one per functional requirement).
+    requirement_evidence_packages: list[RequirementEvidencePackage] = Field(
+        default_factory=list
+    )
     symbols: list[ScopeSymbolEvidence] = Field(default_factory=list)
     dependencies: list[ScopeDependencyEvidence] = Field(default_factory=list)
     coverage_gaps: list[ImpactCoverageGap] = Field(default_factory=list)

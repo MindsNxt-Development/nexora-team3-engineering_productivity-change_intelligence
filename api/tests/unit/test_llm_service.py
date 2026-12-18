@@ -171,6 +171,7 @@ async def test_connection_failure_and_empty_request() -> None:
 
 def test_inference_timeout_is_separate_from_the_health_probe() -> None:
     settings = Settings(
+        llm_provider="nvidia",
         nvidia_api_key="configured-for-wiring-only",
         nvidia_model=_MODEL,
         nvidia_base_url=_BASE,
@@ -182,6 +183,7 @@ def test_inference_timeout_is_separate_from_the_health_probe() -> None:
     provider = service._provider
     assert isinstance(provider, OpenAICompatibleLLMProvider)
     assert provider._timeout_seconds == 120
+    assert provider._include_nvidia_thinking_kwargs is True
     assert probe.timeout_seconds == 20
     assert probe.max_tokens == 8
     assert probe.disable_thinking is True

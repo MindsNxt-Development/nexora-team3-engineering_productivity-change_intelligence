@@ -404,7 +404,8 @@ async def test_poc_dashboard_hybrid_unfiltered_analyses_one_pr_only(
     assert dashboard.pull_requests[0].pull_request_number == 7
     pipeline.run.assert_awaited_once()
     assert any(
-        "one pull request only" in item.lower() for item in dashboard.evidence_limitations
+        "one open pull request only" in item.lower()
+        for item in dashboard.evidence_limitations
     )
 
 

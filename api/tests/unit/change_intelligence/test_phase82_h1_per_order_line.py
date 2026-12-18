@@ -158,7 +158,7 @@ async def test_loose_lines_token_alone_does_not_satisfy_per_order_line() -> None
     )
     result = classify_semantic_scope(spine, availability=ScopeComparisonAvailability.AVAILABLE)
     assessment = result.requirements[0]
-    assert assessment.classification == SemanticFulfilmentClassification.PARTIALLY_IMPLEMENTS
+    assert assessment.classification == SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE
     assert "process every order line" in assessment.unsupported_intents
 
 
@@ -191,12 +191,13 @@ async def test_single_sku_reserve_line_is_partial_not_implements() -> None:
     )
     result = classify_semantic_scope(spine, availability=ScopeComparisonAvailability.AVAILABLE)
     assessment = result.requirements[0]
-    assert assessment.classification == SemanticFulfilmentClassification.PARTIALLY_IMPLEMENTS
+    assert assessment.classification == SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE
     assert "process every order line" in assessment.unsupported_intents
     assert assessment.supported_intents  # generic reservation may still match
+    assert assessment.classification != SemanticFulfilmentClassification.IMPLEMENTS
     assert (
         result.overall_classification
-        == OverallSemanticScopeClassification.PARTIALLY_ADDRESSED
+        == OverallSemanticScopeClassification.INSUFFICIENT_EVIDENCE
     )
 
 
@@ -233,12 +234,13 @@ async def test_line_iteration_and_bulk_reserve_implements_each_line() -> None:
     )
     result = classify_semantic_scope(spine, availability=ScopeComparisonAvailability.AVAILABLE)
     by_id = {item.requirement_id: item for item in result.requirements}
-    assert by_id["req:each"].classification == SemanticFulfilmentClassification.IMPLEMENTS
+    # Stage 1: deterministic intents record signals but do not award implements.
+    assert by_id["req:each"].classification == SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE
     assert "process every order line" in by_id["req:each"].supported_intents
-    assert by_id["req:every"].classification == SemanticFulfilmentClassification.IMPLEMENTS
+    assert by_id["req:every"].classification == SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE
     assert (
         result.overall_classification
-        == OverallSemanticScopeClassification.FULLY_ADDRESSED
+        == OverallSemanticScopeClassification.INSUFFICIENT_EVIDENCE
     )
 
 
@@ -276,7 +278,7 @@ async def test_partial_when_expiry_missing_alongside_per_line() -> None:
     )
     result = classify_semantic_scope(spine, availability=ScopeComparisonAvailability.AVAILABLE)
     assessment = result.requirements[0]
-    assert assessment.classification == SemanticFulfilmentClassification.PARTIALLY_IMPLEMENTS
+    assert assessment.classification == SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE
     assert "expire unconfirmed reservations on a timer" in assessment.unsupported_intents
     assert "process every order line" in assessment.supported_intents
 

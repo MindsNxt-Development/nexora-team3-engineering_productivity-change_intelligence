@@ -217,9 +217,9 @@ async def test_validate_repository_access_reports_missing_checks(
         if path == "/user":
             response.json.return_value = {"login": "Nishty-00"}
             return response
-        if path == "/repos/Nishty-00/nexora-change-intelligence-demo":
+        if path == "/repos/Nishty-00/personal-test-repo":
             response.json.return_value = {
-                "full_name": "Nishty-00/nexora-change-intelligence-demo",
+                "full_name": "Nishty-00/personal-test-repo",
                 "private": True,
                 "default_branch": "main",
             }
@@ -241,7 +241,7 @@ async def test_validate_repository_access_reports_missing_checks(
             "get_repository",
             new=AsyncMock(
                 return_value={
-                    "full_name": "Nishty-00/nexora-change-intelligence-demo",
+                    "full_name": "Nishty-00/personal-test-repo",
                     "private": True,
                     "default_branch": "main",
                 }
@@ -250,7 +250,7 @@ async def test_validate_repository_access_reports_missing_checks(
         patch.object(client, "request", new=AsyncMock(side_effect=fake_request)),
     ):
         result = await client.validate_repository_access(
-            "Nishty-00", "nexora-change-intelligence-demo"
+            "Nishty-00", "personal-test-repo"
         )
     assert result.can_read_metadata is True
     assert result.can_read_checks is False
@@ -301,10 +301,9 @@ def test_hybrid_resolves_personal_account_connection(settings: Settings) -> None
     hybrid = settings.model_copy(
         update={
             "ci_data_mode": "hybrid",
-            "ci_hybrid_repository": "Nishty-00/nexora-change-intelligence-demo",
+            "ci_hybrid_repository": "Nishty-00/personal-test-repo",
             "ci_hybrid_pr_task_map": (
-                '{"Nishty-00/nexora-change-intelligence-demo#1":'
-                '"team2:task:consume-reserved-inventory-after-payment"}'
+                '{"Nishty-00/personal-test-repo#1":"team2:task:ci-fixture"}'
             ),
         }
     )
@@ -353,7 +352,7 @@ def test_hybrid_fail_closed_without_matching_owner(settings: Settings) -> None:
     hybrid = settings.model_copy(
         update={
             "ci_data_mode": "hybrid",
-            "ci_hybrid_repository": "Nishty-00/nexora-change-intelligence-demo",
+            "ci_hybrid_repository": "Nishty-00/personal-test-repo",
             "ci_hybrid_pr_task_map": "{}",
         }
     )

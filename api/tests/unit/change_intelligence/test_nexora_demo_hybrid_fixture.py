@@ -1,23 +1,30 @@
-"""Focused tests for Nexora Demo Technologies mock identity and consume task."""
+"""Focused tests for Nexora Demo Technologies mock identity (shared hybrid identity)."""
 
 from __future__ import annotations
 
 import pytest
 
 from app.change_intelligence.providers.e2e_checkout_fixture import (
-    CONSUME_INVENTORY_TASK_ID,
+    CART_AVAILABILITY_TASK_ID,
+    CART_MANAGEMENT_TASK_ID,
+    CATALOG_PULL_REQUEST_NUMBERS,
+    EMPLOYEE_B_PULL_REQUEST_NUMBER,
+    FAILED_CHECK_PULL_REQUEST_NUMBER,
     GITHUB_EMPLOYEE_IDENTITY_LINKS,
     NEXORA_DEMO_BACKEND_TEAM_ID,
     NEXORA_DEMO_DEPARTMENT,
     NEXORA_DEMO_ORGANIZATION_ID,
     ORGANIZATION_ID,
     PROJECT_ID,
+    PULL_REQUEST_NUMBER,
+    REPOSITORY_ID,
     SRUSHTI_EMPLOYEE_ID,
     SRUSHTI_GITHUB_LOGIN,
     SRUSHTI_ROLE,
     TASK_B_ID,
     TASK_CREATOR_ID,
     TASK_ID,
+    UNMAPPED_PULL_REQUEST_NUMBER,
     build_checkout_source_records,
     create_e2e_checkout_providers,
 )
@@ -71,7 +78,8 @@ def test_explicit_github_identity_link_is_configuration_owned() -> None:
 
 
 @pytest.mark.asyncio
-async def test_consume_inventory_task_added_without_replacing_existing_tasks() -> None:
+async def test_shopcore_checkout_tasks_remain_without_retired_demo_pr_tasks() -> None:
+    """Shopcore POC tasks stay; retired demo PR #1/#2 task fixtures are gone."""
     records = build_checkout_source_records()
     providers = create_e2e_checkout_providers(records=records)
 
@@ -79,51 +87,175 @@ async def test_consume_inventory_task_added_without_replacing_existing_tasks() -
     task_ids = {task.task_id for task in tasks}
     assert TASK_ID in task_ids
     assert TASK_B_ID in task_ids
-    assert CONSUME_INVENTORY_TASK_ID in task_ids
+    assert CART_MANAGEMENT_TASK_ID in task_ids
+    assert CART_AVAILABILITY_TASK_ID in task_ids
+    assert "team2:task:consume-reserved-inventory-after-payment" not in task_ids
+    assert "team2:task:improve-order-payment-status" not in task_ids
 
-    consume = await providers.project_task.get_task(CONSUME_INVENTORY_TASK_ID)
-    assert consume is not None
-    assert consume.project_id == PROJECT_ID
-    assert consume.title == "Consume reserved inventory after successful payment"
-    assert consume.assignee_employee_id == SRUSHTI_EMPLOYEE_ID
-    assert consume.created_by_employee_id == TASK_CREATOR_ID
-    assert consume.assignee_employee_id != consume.created_by_employee_id
-    assert (
-        "Successful payment consumes reserved inventory for every order line."
-        in consume.acceptance_criteria
+
+@pytest.mark.asyncio
+async def test_cart_management_task_is_cart_specific_and_assigned_to_srushti() -> None:
+    """POC e2e Team 2 cart task describes cart work (not wishlist) for live PR #3 demos."""
+    records = build_checkout_source_records()
+    providers = create_e2e_checkout_providers(records=records)
+
+    task = await providers.project_task.get_task(CART_MANAGEMENT_TASK_ID)
+    assert task is not None
+    assert task.task_id == CART_MANAGEMENT_TASK_ID
+    assert task.project_id == PROJECT_ID
+    assert task.title == "Improve cart management experience"
+    assert task.assignee_employee_id == SRUSHTI_EMPLOYEE_ID
+    assert task.created_by_employee_id == TASK_CREATOR_ID
+    assert REPOSITORY_ID in task.repository_ids
+
+    description = (task.description or "").lower()
+    assert "cart" in description
+    assert "wishlist" not in description
+    assert "saved product" not in description
+
+    criteria_blob = " ".join(task.acceptance_criteria).lower()
+    assert "wishlist" not in criteria_blob
+    for required in (
+        "add active products",
+        "update product quantities",
+        "remove products",
+        "cart totals",
+        "invalid product or quantity",
+        "remain consistent",
+        "unit and integration tests",
+    ):
+        assert required in criteria_blob
+
+    assignee = await providers.organization.get_employee(SRUSHTI_EMPLOYEE_ID)
+    creator = await providers.organization.get_employee(TASK_CREATOR_ID)
+    assert assignee is not None and assignee.display_name == "Srushti"
+    assert creator is not None and creator.display_name == "Ravi Menon"
+
+    project = await providers.project_task.get_project(PROJECT_ID)
+    assert project is not None
+    assert project.name == "Shopcore Commerce"
+
+    activities = await providers.project_task.list_task_activity(CART_MANAGEMENT_TASK_ID)
+    assert any(
+        activity.activity_id == "team2:activity:cart-management-assigned"
+        for activity in activities
     )
-    assert "Failed payment releases all reservations." in consume.acceptance_criteria
-    assert (
-        "Partial inventory consumption failures roll back the transaction."
-        in consume.acceptance_criteria
-    )
-    assert (
-        "The order is marked PAID only after successful inventory consumption."
-        in consume.acceptance_criteria
+
+
+def test_shopcore_pull_request_task_map_unchanged_for_pr_88_through_91() -> None:
+    """Cart task is hybrid-mapped only; Shopcore PR 88–91 associations stay as before."""
+    records = build_checkout_source_records()
+    assert set(CATALOG_PULL_REQUEST_NUMBERS) == {
+        PULL_REQUEST_NUMBER,
+        UNMAPPED_PULL_REQUEST_NUMBER,
+        FAILED_CHECK_PULL_REQUEST_NUMBER,
+        EMPLOYEE_B_PULL_REQUEST_NUMBER,
+    }
+    assert records.pull_request_tasks == {
+        PULL_REQUEST_NUMBER: TASK_ID,
+        FAILED_CHECK_PULL_REQUEST_NUMBER: TASK_ID,
+        EMPLOYEE_B_PULL_REQUEST_NUMBER: TASK_B_ID,
+    }
+    assert UNMAPPED_PULL_REQUEST_NUMBER not in records.pull_request_tasks
+    assert CART_MANAGEMENT_TASK_ID not in records.pull_request_tasks.values()
+    assert CART_AVAILABILITY_TASK_ID not in records.pull_request_tasks.values()
+    assert 3 not in records.pull_request_tasks
+    assert 4 not in records.pull_request_tasks
+
+
+@pytest.mark.asyncio
+async def test_cart_availability_task_loads_with_seven_acceptance_criteria() -> None:
+    """POC e2e Team 2 availability task for live hybrid demo PR #4."""
+    records = build_checkout_source_records()
+    providers = create_e2e_checkout_providers(records=records)
+
+    task = await providers.project_task.get_task(CART_AVAILABILITY_TASK_ID)
+    assert task is not None
+    assert task.task_id == CART_AVAILABILITY_TASK_ID
+    assert task.project_id == PROJECT_ID
+    assert task.title == "Improve Cart Management and Product Availability"
+    assert task.assignee_employee_id == SRUSHTI_EMPLOYEE_ID
+    assert task.created_by_employee_id == TASK_CREATOR_ID
+    assert REPOSITORY_ID in task.repository_ids
+
+    description = (task.description or "").lower()
+    assert "availability" in description
+    assert "catalogue" in description or "catalog" in description
+    assert "inventory" in description
+    assert "wishlist" not in description
+
+    assert len(task.acceptance_criteria) == 7
+    criteria_blob = " ".join(task.acceptance_criteria).lower()
+    for required in (
+        "availability status of each product",
+        "inactive or unavailable",
+        "no longer available for purchase",
+        "cart totals are recalculated",
+        "validated against current available inventory",
+        "remains consistent when product availability changes",
+        "unit and integration tests cover product availability",
+    ):
+        assert required in criteria_blob
+
+    activities = await providers.project_task.list_task_activity(CART_AVAILABILITY_TASK_ID)
+    assert any(
+        activity.activity_id == "team2:activity:cart-availability-assigned"
+        for activity in activities
     )
 
 
 @pytest.mark.asyncio
-async def test_hybrid_map_associates_demo_pr_one_to_consume_task() -> None:
+async def test_hybrid_map_resolves_live_demo_pr_3_to_cart_management_task() -> None:
     records = build_checkout_source_records()
     providers = create_e2e_checkout_providers(records=records)
     mapping = parse_hybrid_pr_task_mapping(
-        f'{{"Nishty-00/nexora-change-intelligence-demo#1":"{CONSUME_INVENTORY_TASK_ID}"}}'
+        '{"Nishty-00/nexora-change-intelligence-demo#3":'
+        f'"{CART_MANAGEMENT_TASK_ID}",'
+        '"Nishty-00/nexora-change-intelligence-demo#4":'
+        f'"{CART_AVAILABILITY_TASK_ID}"}}'
     )
-    hybrid_tasks = HybridMappedProjectTaskProvider(providers.project_task, mapping)
+    hybrid_team2 = HybridMappedProjectTaskProvider(providers.project_task, mapping)
+    live_repo_id = "github:repository:Nishty-00/nexora-change-intelligence-demo"
 
-    resolved = await hybrid_tasks.resolve_task_for_pull_request(
-        "github:repository:Nishty-00/nexora-change-intelligence-demo",
-        1,
-    )
+    resolved = await hybrid_team2.resolve_task_for_pull_request(live_repo_id, 3)
     assert resolved.status == ResolutionStatus.RESOLVED
-    assert resolved.source_id == CONSUME_INVENTORY_TASK_ID
+    assert resolved.source_id == CART_MANAGEMENT_TASK_ID
     assert resolved.value is not None
-    assert resolved.value.assignee_employee_id == SRUSHTI_EMPLOYEE_ID
-    assert "explicit" in (resolved.message or "").lower()
+    assert resolved.value.task_id == CART_MANAGEMENT_TASK_ID
+    assert resolved.value.title == "Improve cart management experience"
 
-    unmapped = await hybrid_tasks.resolve_task_for_pull_request(
-        "github:repository:Nishty-00/nexora-change-intelligence-demo",
-        2,
+
+@pytest.mark.asyncio
+async def test_hybrid_map_resolves_live_demo_pr_4_to_cart_availability_task() -> None:
+    records = build_checkout_source_records()
+    providers = create_e2e_checkout_providers(records=records)
+    mapping = parse_hybrid_pr_task_mapping(
+        '{"Nishty-00/nexora-change-intelligence-demo#3":'
+        f'"{CART_MANAGEMENT_TASK_ID}",'
+        '"Nishty-00/nexora-change-intelligence-demo#4":'
+        f'"{CART_AVAILABILITY_TASK_ID}"}}'
     )
-    assert unmapped.status == ResolutionStatus.MISSING
+    hybrid_team2 = HybridMappedProjectTaskProvider(providers.project_task, mapping)
+    live_repo_id = "github:repository:Nishty-00/nexora-change-intelligence-demo"
+
+    resolved = await hybrid_team2.resolve_task_for_pull_request(live_repo_id, 4)
+    assert resolved.status == ResolutionStatus.RESOLVED
+    assert resolved.source_id == CART_AVAILABILITY_TASK_ID
+    assert resolved.value is not None
+    assert resolved.value.task_id == CART_AVAILABILITY_TASK_ID
+    assert resolved.value.title == "Improve Cart Management and Product Availability"
+
+
+@pytest.mark.asyncio
+async def test_live_demo_pr_3_remains_missing_without_hybrid_map() -> None:
+    records = build_checkout_source_records()
+    providers = create_e2e_checkout_providers(records=records)
+    hybrid_team2 = HybridMappedProjectTaskProvider(
+        providers.project_task,
+        parse_hybrid_pr_task_mapping("{}"),
+    )
+    live_repo_id = "github:repository:Nishty-00/nexora-change-intelligence-demo"
+
+    missing = await hybrid_team2.resolve_task_for_pull_request(live_repo_id, 3)
+    assert missing.status == ResolutionStatus.MISSING
+    assert missing.value is None

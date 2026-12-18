@@ -99,11 +99,29 @@ export function sentence(value: string | null | undefined): string {
 }
 
 export function scopeTone(status: string | null): Tone {
-  if (status === "in_scope") {
+  if (
+    status === "in_scope" ||
+    status === "fully_addressed" ||
+    status === "supporting_only"
+  ) {
+    // supporting_only legacy overall maps to IN SCOPE (already implemented).
     return "good";
   }
-  if (status === "out_of_scope") {
+  if (
+    status === "out_of_scope" ||
+    status === "unsupported" ||
+    status === "contradicted"
+  ) {
     return "bad";
+  }
+  if (
+    status === "insufficient_evidence" ||
+    status === "ambiguous" ||
+    status === "not_evaluated" ||
+    status === "partially_in_scope" ||
+    status === "partially_addressed"
+  ) {
+    return "warn";
   }
   return status ? "warn" : "neutral";
 }
@@ -111,22 +129,38 @@ export function scopeTone(status: string | null): Tone {
 export function semanticFulfilmentTone(classification: string | null | undefined): Tone {
   switch (classification) {
     case "implements":
+    case "modified":
     case "fully_addressed":
       return "good";
     case "contradicts":
     case "contradicted":
     case "unrelated":
     case "unsupported":
+    case "not_implemented":
       return "bad";
-    case "partially_implements":
-    case "partially_addressed":
     case "related_supporting":
     case "supporting_only":
+      // Already-implemented is a valid completed state for the PoC report.
+      return "good";
+    case "partially_implements":
+    case "partially_addressed":
     case "ambiguous":
+    case "insufficient_evidence":
       return "warn";
     default:
       return "neutral";
   }
+}
+
+/** Manager-facing tone for D1 completeness flags (null = unavailable). */
+export function completenessTone(value: boolean | null | undefined): Tone {
+  if (value === true) {
+    return "good";
+  }
+  if (value === false) {
+    return "warn";
+  }
+  return "neutral";
 }
 
 export function executionTone(label: string): Tone {

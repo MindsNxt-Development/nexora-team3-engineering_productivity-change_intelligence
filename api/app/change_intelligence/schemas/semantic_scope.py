@@ -19,8 +19,21 @@ from app.change_intelligence.schemas.scope_evidence import ScopeEvidenceOrigin
 
 
 class SemanticFulfilmentClassification(StrEnum):
+    """Internal wire values (backward compatible) with user-facing mapping:
+
+    - implements → In Scope — Implemented
+    - modified → In Scope — Modified
+    - related_supporting → Already Implemented
+    - partially_implements → Partially Completed
+    - not_implemented → Not Completed
+    - unrelated → Out of Scope
+    - insufficient_evidence / ambiguous → Insufficient Evidence
+    """
+
     IMPLEMENTS = "implements"
+    MODIFIED = "modified"
     PARTIALLY_IMPLEMENTS = "partially_implements"
+    NOT_IMPLEMENTED = "not_implemented"
     RELATED_SUPPORTING = "related_supporting"
     UNRELATED = "unrelated"
     CONTRADICTS = "contradicts"
@@ -48,6 +61,7 @@ class SemanticEvidenceCitation(CanonicalContext):
     """Traceable excerpt or pointer used by a semantic assessment."""
 
     kind: str = Field(min_length=1)
+    evidence_id: str | None = None
     reference: str = Field(min_length=1)
     origin: ScopeEvidenceOrigin
     excerpt: str | None = None
@@ -70,13 +84,34 @@ class RequirementSemanticAssessment(CanonicalContext):
     unsupported_intents: list[str] = Field(default_factory=list)
     dependency_finding_ids: list[str] = Field(default_factory=list)
     evidence: list[SemanticEvidenceCitation] = Field(default_factory=list)
+    assessment_method: Literal["deterministic", "llm", "llm_coerced"] = "deterministic"
+    # LLM proposal before explicit preexisting-policy resolution (LLM path only).
+    original_classification: SemanticFulfilmentClassification | None = None
+    # Why classification changed under preexisting policy; set only when coerced.
+    resolution_reason: str | None = None
+    direct_implementation: list[str] = Field(default_factory=list)
+    supporting_functionality: list[str] = Field(default_factory=list)
+    missing_functionality: list[str] = Field(default_factory=list)
+    unrelated_changes: list[str] = Field(default_factory=list)
     missing_evidence: list[str] = Field(default_factory=list)
     limitations: list[str] = Field(default_factory=list)
+    # Presentation / report contract (optional; filled by LLM path or recovery).
+    requirement_origin: (
+        Literal["explicit_acceptance_criterion", "inferred_from_task"] | None
+    ) = None
+    expected_behaviour: str | None = None
+    actual_behaviour: str | None = None
+    pr_contribution: list[str] = Field(default_factory=list)
+    preexisting_behaviour: list[str] = Field(default_factory=list)
+    # Alias of preexisting_behaviour for report wording ("already present before PR").
+    already_present_before_pr: list[str] = Field(default_factory=list)
 
 
 class SemanticScopeSummary(CanonicalContext):
     implemented_requirement_ids: list[str] = Field(default_factory=list)
+    modified_requirement_ids: list[str] = Field(default_factory=list)
     partially_implemented_requirement_ids: list[str] = Field(default_factory=list)
+    not_implemented_requirement_ids: list[str] = Field(default_factory=list)
     related_supporting_requirement_ids: list[str] = Field(default_factory=list)
     unrelated_requirement_ids: list[str] = Field(default_factory=list)
     contradicted_requirement_ids: list[str] = Field(default_factory=list)

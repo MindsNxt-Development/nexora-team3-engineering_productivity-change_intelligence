@@ -208,6 +208,31 @@ class ModelExplanationService:
         scope = None if impact is None else impact.scope
         if scope is None:
             return _skipped("scope", "No scope comparison was available for the model.")
+        semantic = scope.semantic_scope
+        if semantic is not None:
+            llm_assessments = [
+                item
+                for item in semantic.requirements
+                if item.assessment_method in {"llm", "llm_coerced"}
+            ]
+            assessment_notes = [
+                item
+                for item in semantic.limitations
+                if item.startswith("Phase 8.2 ")
+                or item.startswith("LLM requirement assessment")
+                or item.startswith("LLM requirement fulfilment")
+                or item.startswith("LLM response omitted requirement assessments")
+            ]
+            if llm_assessments or assessment_notes:
+                return ModuleModelExplanation(
+                    module="scope",
+                    status="skipped",
+                    limitations=[
+                        "Phase 8.2 requirement fulfilment is attached to "
+                        "impact.scope.semantic_scope; the explanation sidecar did not "
+                        "make a duplicate scope model call."
+                    ],
+                )
         llm, recorder = self._recorder()
         explained = await explain_scope_comparison(scope, llm)
         if not recorder.outcomes:

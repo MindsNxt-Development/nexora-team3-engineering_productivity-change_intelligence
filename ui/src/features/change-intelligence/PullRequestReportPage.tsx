@@ -13,33 +13,59 @@ import {
 } from "@/features/change-intelligence/mappingReviewUtils";
 import {
   changeSummaryParts,
+  completenessIndicatorLabel,
+  criterionDecisionExplanation,
+  criterionEvidenceGuidance,
+  criterionExpectedBehaviour,
+  criterionMissingBehaviour,
+  criterionPreexistingBehaviour,
+  criterionPrContribution,
+  criterionShowsActualBehaviour,
+  evidenceNoveltyLabel,
   fileChangeNotes,
   fileCount,
   impactStatusLabel,
   impactSummary,
+  primaryScopeDecision,
+  primaryScopeLabel,
   readableFor,
   formatScore,
   riskFactors,
   riskLabel,
+  scopeAcceptanceCriteria,
+  scopeAnswerBanner,
+  semanticCriterionCounts,
+  semanticFileScopeGroups,
+  semanticFulfilmentLabel,
+  sortScopeRequirements,
   symbolChangeSummary,
   summarizeRecommendation,
   type FileChangeNote,
   type Readable,
 } from "@/features/change-intelligence/reportText";
 import {
+  Bullet,
   Callout,
   Chip,
+  Expand,
   Facts,
   Stat,
   StatusBadge,
+  completenessTone,
   executionTone,
   priorityTone,
   scopeTone,
+  semanticFulfilmentTone,
   sentence,
   text,
 } from "@/features/change-intelligence/reportUi";
 import { useChangeIntelligenceDashboard } from "@/features/change-intelligence/useChangeIntelligenceDashboard";
-import type { PocPullRequest } from "@/types/changeIntelligence";
+import type {
+  PocPullRequest,
+  PocSemanticEvidenceItemView,
+  PocSemanticRequirementView,
+  RequirementInspectionDiagnostics,
+} from "@/types/changeIntelligence";
 
 const MAX_READINESS_HIGHLIGHTS = 3;
 
@@ -65,8 +91,12 @@ export function PullRequestReportPage() {
   const [searchParams] = useSearchParams();
   const urlMode = searchParams.get("mode");
   const dataMode = urlMode === "hybrid" ? "hybrid" : "mock";
+  const routePullRequest = prNumber && /^\d+$/.test(prNumber) ? Number(prNumber) : null;
+  // Unfiltered hybrid analyses a single default PR, so request the routed PR
+  // explicitly. Mock mode keeps loading the full list (shared list cache).
   const { dashboard, loading, error, load } = useChangeIntelligenceDashboard({
     dataMode,
+    pullRequest: dataMode === "hybrid" ? routePullRequest : null,
   });
   const pullRequest = dashboard ? findPullRequest(dashboard.pull_requests, prNumber) : null;
 
@@ -252,8 +282,8 @@ function Overview({ pullRequest }: SectionProps) {
         />
         <Stat
           label="Scope"
-          value={sentence(pullRequest.scope.within_scope)}
-          tone={scopeTone(pullRequest.scope.within_scope)}
+          value={primaryScopeLabel(primaryScopeDecision(pullRequest.scope.semantic))}
+          tone={scopeTone(primaryScopeDecision(pullRequest.scope.semantic))}
         />
         <Stat label="Recommended tests" value={pullRequest.tests.length} />
         <Stat
@@ -426,51 +456,514 @@ function FileNote({
   );
 }
 
-function ScopeSection({ pullRequest, readable }: SectionProps) {
-  const scope = pullRequest.scope;
-  const groups: Array<[string, string[], "good" | "warn" | "bad" | "neutral"]> = [
-    ["In scope", scope.in_scope_paths, "good"],
-    ["Partially related", scope.partially_related_paths, "warn"],
-    ["Out of scope", scope.out_of_scope_paths, "bad"],
-    ["Uncertain", scope.uncertain_paths, "neutral"],
+function ScopeSection({ pullRequest }: SectionProps) {
+  const semantic = pullRequest.scope.semantic;
+  const decision = primaryScopeDecision(semantic);
+  const decisionLabel = primaryScopeLabel(decision);
+  const counts = semanticCriterionCounts(semantic);
+  const criteria = sortScopeRequirements(scopeAcceptanceCriteria(semantic));
+  const banner = scopeAnswerBanner(semantic, counts);
+  // Stage 3/4: authoritative backend file groups only (presentation helper).
+  const files = semanticFileScopeGroups(semantic);
+  const fileGroups: Array<[string, string[], "good" | "warn" | "bad", string]> = [
+    ["In-scope files", files.in_scope, "good", "in-scope-files"],
+    ["Partially in-scope files", files.partially_in_scope, "warn", "partially-in-scope-files"],
+    ["Out-of-scope files", files.out_of_scope, "bad", "out-of-scope-files"],
   ];
-  const classified = groups.some(([, paths]) => paths.length > 0);
+  const fileCountTotal =
+    files.in_scope.length + files.partially_in_scope.length + files.out_of_scope.length;
+  const limitations = semantic?.limitations ?? [];
+
   return (
     <ReportSection
       id="scope"
       title="Scope Validation"
-      status={<Chip tone={scopeTone(scope.within_scope)}>{sentence(scope.within_scope)}</Chip>}
+      status={<Chip tone={scopeTone(decision)}>{decisionLabel}</Chip>}
     >
-      {classified ? (
-        <>
-          <div className="cid-stats">
-            {groups.map(([label, paths, tone]) => (
-              <Stat key={label} label={label} value={paths.length} tone={paths.length > 0 ? tone : undefined} />
-            ))}
+      <div className="cid-scope-validation" data-testid="semantic-scope">
+        <div className="cid-scope-overall" data-testid="scope-overall">
+          <div className="cid-semantic-scope-head">
+            <h3>Overall decision</h3>
+            <Chip tone={scopeTone(decision)}>{decisionLabel}</Chip>
           </div>
-          <div className="cid-path-groups">
-            {groups
-              .filter(([, paths]) => paths.length > 0)
-              .map(([label, paths, tone]) => (
-                <div key={label}>
-                  <span className="cid-path-label">{label}</span>
-                  <div className="cid-chips">
-                    {paths.map((path) => (
-                      <Chip key={path} tone={tone}>
-                        {path}
-                      </Chip>
-                    ))}
+          <div className="cid-scope-answer-banner" data-testid="scope-answer-banner">
+            <p className="cid-scope-answer-headline">{banner.headline}</p>
+            <p className="cid-scope-answer-detail">{banner.detail}</p>
+          </div>
+          <div className="cid-stats" data-testid="scope-criterion-counts">
+            <Stat label="Requirements" value={counts.total} />
+            <Stat
+              label="Implemented"
+              value={counts.implemented}
+              tone={counts.implemented > 0 ? "good" : undefined}
+            />
+            <Stat
+              label="Modified"
+              value={counts.modified}
+              tone={counts.modified > 0 ? "good" : undefined}
+            />
+            <Stat
+              label="Already implemented"
+              value={counts.alreadyImplemented}
+              tone={counts.alreadyImplemented > 0 ? "good" : undefined}
+            />
+            <Stat
+              label="Partially completed"
+              value={counts.partiallyImplemented}
+              tone={counts.partiallyImplemented > 0 ? "warn" : undefined}
+            />
+            <Stat
+              label="Not completed"
+              value={counts.notImplemented}
+              tone={counts.notImplemented > 0 ? "bad" : undefined}
+            />
+            <Stat
+              label="Out of scope"
+              value={counts.outOfScope}
+              tone={counts.outOfScope > 0 ? "bad" : undefined}
+            />
+            <Stat
+              label="Insufficient evidence"
+              value={counts.insufficientEvidence}
+              tone={counts.insufficientEvidence > 0 ? "warn" : undefined}
+            />
+          </div>
+          {counts.contradicts > 0 ? (
+            <div className="cid-chips cid-scope-extra-counts" data-testid="scope-extra-counts">
+              <Chip tone="bad">Contradicts: {counts.contradicts}</Chip>
+            </div>
+          ) : null}
+        </div>
+
+        <div className="cid-scope-criteria" data-testid="scope-criteria">
+          <div className="cid-semantic-scope-head">
+            <h3>Requirements</h3>
+          </div>
+          {criteria.length === 0 ? (
+            <p className="cid-note" data-testid="scope-criteria-empty">
+              No acceptance criteria or inferred requirements were available for
+              semantic fulfilment assessment.
+            </p>
+          ) : (
+            <ul className="cid-semantic-list">
+              {criteria.map((requirement, index) => (
+                <ScopeCriterionCard
+                  key={`${requirement.statement}-${index}`}
+                  requirement={requirement}
+                  index={index}
+                />
+              ))}
+            </ul>
+          )}
+        </div>
+
+        <div data-testid="scope-file-classification">
+          <Expand
+            summary="Where the changes landed"
+            count={fileCountTotal}
+            testId="scope-file-classification-expand"
+          >
+            <div className="cid-scope-file-groups">
+              <p className="cid-note">
+                Files grouped from requirement evidence. Unlisted files were not classified from
+                acceptance-criterion evidence and are not treated as out of scope by default.
+              </p>
+              {fileGroups.map(([label, paths, tone, testId]) => (
+                <div key={testId} className="cid-scope-file-group" data-testid={testId}>
+                  <div className="cid-semantic-scope-head">
+                    <h4>{label}</h4>
+                    <Chip tone={paths.length > 0 ? tone : "neutral"}>{paths.length}</Chip>
                   </div>
+                  {paths.length > 0 ? (
+                    <div className="cid-chips">
+                      {paths.map((path) => (
+                        <Chip key={path} tone={tone}>
+                          {path}
+                        </Chip>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="cid-note" data-testid={`${testId}-empty`}>
+                      No files in this category.
+                    </p>
+                  )}
                 </div>
               ))}
+            </div>
+          </Expand>
+        </div>
+
+        {limitations.length > 0 ? (
+          <Expand summary="Analysis limitations" count={limitations.length} testId="scope-limitations">
+            <Bullet items={limitations} />
+          </Expand>
+        ) : null}
+      </div>
+    </ReportSection>
+  );
+}
+
+function requirementOriginLabel(requirement: PocSemanticRequirementView): string {
+  const origin = (requirement.requirement_origin ?? "").trim().toLowerCase();
+  if (origin === "inferred_from_task") {
+    return "AI-inferred";
+  }
+  const source = (requirement.source_kind ?? "").trim().toLowerCase();
+  if (source === "inferred_from_task") {
+    return "AI-inferred";
+  }
+  if (source === "acceptance_criterion" || origin === "explicit_acceptance_criterion") {
+    return "Explicit AC";
+  }
+  return "Requirement";
+}
+
+function ScopeCriterionCard({
+  requirement,
+  index,
+}: {
+  requirement: PocSemanticRequirementView;
+  index: number;
+}) {
+  const expected = criterionExpectedBehaviour(requirement);
+  const decisionText = criterionDecisionExplanation(requirement);
+  const guidance = criterionEvidenceGuidance(requirement);
+  const missingBehaviour = criterionMissingBehaviour(requirement);
+  const evidenceItems = requirement.evidence_items ?? [];
+  const assertions = requirement.assertion_evidence ?? [];
+  const prContribution = criterionPrContribution(requirement);
+  const preexisting = criterionPreexistingBehaviour(requirement);
+  const showActual = criterionShowsActualBehaviour(requirement);
+  const diagnostics = requirement.inspection_diagnostics ?? null;
+  const evidenceCount =
+    evidenceItems.length ||
+    requirement.direct_evidence.length +
+      requirement.indirect_evidence.length +
+      assertions.length;
+  // Avoid repeating guidance content inside a second limitations list.
+  const limitationItems = uniqueLimitationItems(requirement, guidance);
+
+  return (
+    <li className="cid-scope-criterion" data-testid="scope-criterion">
+      <div className="cid-semantic-row-head">
+        <Chip tone="neutral">
+          {requirementOriginLabel(requirement)} {index + 1}
+        </Chip>
+        <Chip tone={semanticFulfilmentTone(requirement.classification)}>
+          {semanticFulfilmentLabel(requirement.classification)}
+        </Chip>
+        {requirement.certainty ? (
+          <Chip tone="neutral">{sentence(requirement.certainty)} certainty</Chip>
+        ) : null}
+      </div>
+      <p className="cid-semantic-statement">{requirement.statement}</p>
+      {decisionText ? <p className="cid-scope-decision">{decisionText}</p> : null}
+      {guidance ? (
+        <p className="cid-scope-guidance" data-testid="scope-criterion-guidance">
+          {guidance}
+        </p>
+      ) : null}
+      <div className="cid-scope-confidence" data-testid="scope-criterion-confidence">
+        <span className="cid-scope-confidence-label">Evidence availability</span>
+        <Chip tone={completenessTone(requirement.retrieval_complete)}>
+          Repository retrieval: {completenessIndicatorLabel(requirement.retrieval_complete)}
+        </Chip>
+        <Chip tone={completenessTone(requirement.baseline_complete)}>
+          Baseline comparison: {completenessIndicatorLabel(requirement.baseline_complete)}
+        </Chip>
+      </div>
+      {requirement.retrieval_complete !== true || requirement.baseline_complete !== true ? (
+        <p className="cid-note cid-scope-confidence-note">
+          Incomplete retrieval or baseline comparison means we could not fully inspect evidence — it
+          is not proof that functionality is absent.
+        </p>
+      ) : null}
+      <dl className="cid-rows cid-scope-criterion-facts">
+        {expected ? (
+          <div>
+            <dt>Expected behaviour</dt>
+            <dd>{expected}</dd>
           </div>
+        ) : null}
+        {showActual ? (
+          <div>
+            <dt>Actual behaviour found</dt>
+            <dd>{(requirement.actual_behaviour ?? "").trim()}</dd>
+          </div>
+        ) : null}
+        {prContribution.length > 0 ? (
+          <div>
+            <dt>What this PR changed</dt>
+            <dd>
+              <Bullet items={prContribution} />
+            </dd>
+          </div>
+        ) : null}
+        {preexisting.length > 0 ? (
+          <div>
+            <dt>Already present before the PR</dt>
+            <dd>
+              <Bullet items={preexisting} />
+            </dd>
+          </div>
+        ) : null}
+        {missingBehaviour.length > 0 &&
+        requirement.classification !== "not_implemented" ? (
+          <div>
+            <dt>Missing or incomplete</dt>
+            <dd>
+              <Bullet items={missingBehaviour} />
+            </dd>
+          </div>
+        ) : null}
+        {limitationItems.length > 0 ? (
+          <div>
+            <dt>Evidence notes</dt>
+            <dd>
+              <Bullet items={limitationItems} />
+            </dd>
+          </div>
+        ) : null}
+      </dl>
+      <Expand
+        summary="Evidence details"
+        count={evidenceCount}
+        testId={`scope-criterion-evidence-${index}`}
+      >
+        <ScopeEvidenceDetails
+          requirement={requirement}
+          evidenceItems={evidenceItems}
+          assertions={assertions}
+        />
+      </Expand>
+      {diagnostics ? (
+        <Expand
+          summary="Inspection diagnostics"
+          testId={`scope-criterion-diagnostics-${index}`}
+        >
+          <ScopeInspectionDiagnostics diagnostics={diagnostics} />
+        </Expand>
+      ) : null}
+    </li>
+  );
+}
+
+function uniqueLimitationItems(
+  requirement: PocSemanticRequirementView,
+  guidance: string | null,
+): string[] {
+  const guidanceLower = (guidance ?? "").toLowerCase();
+  const missingBehaviour = new Set(
+    criterionMissingBehaviour(requirement).map((item) => item.toLowerCase()),
+  );
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of [
+    ...(requirement.limitations ?? []),
+    ...(requirement.missing_evidence ?? []),
+  ]) {
+    const trimmed = item.trim();
+    if (!trimmed) {
+      continue;
+    }
+    const key = trimmed.toLowerCase();
+    if (seen.has(key) || missingBehaviour.has(key)) {
+      continue;
+    }
+    if (guidanceLower && guidanceLower.includes(key)) {
+      continue;
+    }
+    seen.add(key);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+function ScopeInspectionDiagnostics({
+  diagnostics,
+}: {
+  diagnostics: RequirementInspectionDiagnostics;
+}) {
+  return (
+    <div className="cid-scope-diagnostics" data-testid="scope-inspection-diagnostics">
+      <p className="cid-note">
+        Packaging inspection signals only — not proof that required behaviour is missing.
+      </p>
+      <dl className="cid-rows">
+        <div>
+          <dt>Inadequate changed paths</dt>
+          <dd>
+            {diagnostics.inadequate_changed_path_count}
+            {diagnostics.inadequate_changed_paths.length > 0 ? (
+              <>
+                {" "}
+                (showing {diagnostics.inadequate_changed_paths.length}
+                {diagnostics.inadequate_changed_path_count >
+                diagnostics.inadequate_changed_paths.length
+                  ? " of total"
+                  : ""}
+                )
+                <div className="cid-chips" style={{ marginTop: "0.4rem" }}>
+                  {diagnostics.inadequate_changed_paths.map((path) => (
+                    <Chip key={path}>{path}</Chip>
+                  ))}
+                </div>
+              </>
+            ) : null}
+          </dd>
+        </div>
+        <div>
+          <dt>Definition selection (event counts)</dt>
+          <dd>
+            Discovered {diagnostics.definitions_discovered}; term-matching{" "}
+            {diagnostics.definitions_term_matching}; selected {diagnostics.definitions_selected};{" "}
+            term-matching unselected {diagnostics.definitions_term_matching_unselected}
+          </dd>
+        </div>
+        <div>
+          <dt>Window / excerpt omissions (event counts)</dt>
+          <dd>
+            Window regions omitted {diagnostics.window_regions_omitted}; changed-region compression{" "}
+            {diagnostics.changed_regions_compressed}; relevant excerpt omission passes{" "}
+            {diagnostics.relevant_excerpt_omissions}; final item clips {diagnostics.to_item_clips}
+          </dd>
+        </div>
+      </dl>
+    </div>
+  );
+}
+
+function ScopeEvidenceDetails({
+  requirement,
+  evidenceItems,
+  assertions,
+}: {
+  requirement: PocSemanticRequirementView;
+  evidenceItems: PocSemanticEvidenceItemView[];
+  assertions: string[];
+}) {
+  const directItems = evidenceItems.filter((item) => item.role !== "supporting");
+  const supportingItems = evidenceItems.filter((item) => item.role === "supporting");
+  const hasStructured = evidenceItems.length > 0;
+  const fallbackDirect = requirement.direct_evidence;
+  const fallbackSupporting = requirement.indirect_evidence;
+
+  if (
+    !hasStructured &&
+    fallbackDirect.length === 0 &&
+    fallbackSupporting.length === 0 &&
+    assertions.length === 0 &&
+    requirement.files.length === 0 &&
+    requirement.symbols.length === 0
+  ) {
+    return <p className="cid-note">No evidence was returned for this criterion.</p>;
+  }
+
+  return (
+    <div className="cid-scope-evidence">
+      {requirement.files.length > 0 ? (
+        <div>
+          <h5>Repository paths</h5>
+          <div className="cid-chips">
+            {requirement.files.map((path) => (
+              <Chip key={path}>{path}</Chip>
+            ))}
+          </div>
+        </div>
+      ) : null}
+      {requirement.symbols.length > 0 ? (
+        <div>
+          <h5>Symbols</h5>
+          <div className="cid-chips">
+            {requirement.symbols.map((symbol) => (
+              <Chip key={symbol}>{symbol}</Chip>
+            ))}
+          </div>
+        </div>
+      ) : null}
+      {assertions.length > 0 ? (
+        <div>
+          <h5>Test assertions</h5>
+          <p className="cid-note">Assertions associated with this criterion (not test names alone).</p>
+          <Bullet items={assertions} />
+        </div>
+      ) : null}
+      {hasStructured ? (
+        <>
+          <EvidenceItemList title="Direct evidence" items={directItems} empty="No direct evidence." />
+          <EvidenceItemList
+            title="Supporting context"
+            items={supportingItems}
+            empty="No supporting context."
+            supporting
+          />
         </>
       ) : (
-        <p className="cid-note" data-testid="scope-empty">
-          {text(readable(scope.summary) || "No files were classified for this pull request.")}
-        </p>
+        <>
+          {fallbackDirect.length > 0 ? (
+            <div>
+              <h5>Direct evidence</h5>
+              <Bullet items={fallbackDirect} />
+            </div>
+          ) : null}
+          {fallbackSupporting.length > 0 ? (
+            <div>
+              <h5>Supporting context</h5>
+              <p className="cid-note">Supporting only — not fulfilment proof.</p>
+              <Bullet items={fallbackSupporting} />
+            </div>
+          ) : null}
+        </>
       )}
-    </ReportSection>
+    </div>
+  );
+}
+
+function EvidenceItemList({
+  title,
+  items,
+  empty,
+  supporting = false,
+}: {
+  title: string;
+  items: PocSemanticEvidenceItemView[];
+  empty: string;
+  supporting?: boolean;
+}) {
+  return (
+    <div>
+      <h5>{title}</h5>
+      {supporting ? (
+        <p className="cid-note">Dependencies and discovery context are not fulfilment proof.</p>
+      ) : null}
+      {items.length === 0 ? (
+        <p className="cid-note">{empty}</p>
+      ) : (
+        <ul className="cid-scope-evidence-items">
+          {items.map((item, index) => (
+            <li key={`${item.evidence_id ?? item.path ?? item.kind}-${index}`}>
+              <div className="cid-chips">
+                <Chip tone={supporting ? "warn" : "neutral"}>{sentence(item.kind)}</Chip>
+                {item.novelty ? (
+                  <Chip tone="neutral">{evidenceNoveltyLabel(item.novelty)}</Chip>
+                ) : null}
+                {item.provenance ? <Chip tone="neutral">{sentence(item.provenance)}</Chip> : null}
+              </div>
+              {item.path ? (
+                <p>
+                  <code>{item.path}</code>
+                  {item.symbol ? <> · {item.symbol}</> : null}
+                </p>
+              ) : item.symbol ? (
+                <p>{item.symbol}</p>
+              ) : null}
+              {item.excerpt ? <pre className="cid-scope-excerpt">{item.excerpt}</pre> : null}
+              {item.note ? <p className="cid-note">{item.note}</p> : null}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   );
 }
 

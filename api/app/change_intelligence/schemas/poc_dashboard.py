@@ -10,6 +10,10 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from app.change_intelligence.schemas.requirement_evidence import (
+    RequirementInspectionDiagnostics,
+)
+
 ImpactStatus = Literal["complete", "partial", "insufficient_evidence", "unavailable"]
 
 
@@ -66,6 +70,20 @@ class PocFileScope(BaseModel):
     uncertainty_reasons: list[str] = Field(default_factory=list)
 
 
+class PocSemanticEvidenceItemView(BaseModel):
+    """One presentation-ready evidence fragment for expandable Scope Validation details."""
+
+    kind: str
+    role: str  # direct | supporting
+    path: str | None = None
+    symbol: str | None = None
+    excerpt: str | None = None
+    novelty: str | None = None
+    provenance: str | None = None
+    evidence_id: str | None = None
+    note: str | None = None
+
+
 class PocSemanticRequirementView(BaseModel):
     """Human-readable Phase 8.2/8.3 requirement fulfilment row for the PR report."""
 
@@ -73,6 +91,14 @@ class PocSemanticRequirementView(BaseModel):
     classification: str
     certainty: str
     explanation: str
+    source_kind: str | None = None
+    # explicit_acceptance_criterion | inferred_from_task
+    requirement_origin: str | None = None
+    # B1.2: assessment observability (optional; absent on older/deterministic rows).
+    # classification remains the final wire value shown to consumers.
+    original_classification: str | None = None
+    assessment_method: str | None = None
+    resolution_reason: str | None = None
     supported_behaviours: list[str] = Field(default_factory=list)
     unsupported_behaviours: list[str] = Field(default_factory=list)
     files: list[str] = Field(default_factory=list)
@@ -80,6 +106,23 @@ class PocSemanticRequirementView(BaseModel):
     direct_evidence: list[str] = Field(default_factory=list)
     indirect_evidence: list[str] = Field(default_factory=list)
     missing_evidence: list[str] = Field(default_factory=list)
+    # Stage 3: assertion lines associated with this AC (not test discovery alone).
+    assertion_evidence: list[str] = Field(default_factory=list)
+    # Stage 4: presentation fields derived from existing assessments/packages.
+    expected_behaviour: str | None = None
+    actual_behaviour: str | None = None
+    pr_contribution: list[str] = Field(default_factory=list)
+    preexisting_behaviour: list[str] = Field(default_factory=list)
+    already_present_before_pr: list[str] = Field(default_factory=list)
+    decision_explanation: str | None = None
+    missing_behaviour: list[str] = Field(default_factory=list)
+    limitations: list[str] = Field(default_factory=list)
+    evidence_items: list[PocSemanticEvidenceItemView] = Field(default_factory=list)
+    # D1.2: pass-through from RequirementEvidencePackage (None = no package).
+    retrieval_complete: bool | None = None
+    baseline_complete: bool | None = None
+    # None = legacy package / diagnostics not observed; zeros mean observed none.
+    inspection_diagnostics: RequirementInspectionDiagnostics | None = None
 
 
 class PocSemanticScopeView(BaseModel):
@@ -89,6 +132,12 @@ class PocSemanticScopeView(BaseModel):
     overall: str | None = None
     summary: str | None = None
     requirements: list[PocSemanticRequirementView] = Field(default_factory=list)
+    # Authoritative backend file groups from derive_semantic_file_scope_groups().
+    # Frontend must present these; do not re-derive Module 5 lexical lists here.
+    in_scope_files: list[str] = Field(default_factory=list)
+    partially_in_scope_files: list[str] = Field(default_factory=list)
+    out_of_scope_files: list[str] = Field(default_factory=list)
+    limitations: list[str] = Field(default_factory=list)
 
 
 class PocScopeView(BaseModel):
