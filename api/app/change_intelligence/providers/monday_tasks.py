@@ -6,7 +6,6 @@ repository-specific rules. The adapter never guesses a task from a pull request.
 
 from __future__ import annotations
 
-import os
 import re
 from typing import Any
 
@@ -73,12 +72,19 @@ class MondayProjectTaskProvider:
         api_url: str | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
-        self._token = (api_token if api_token is not None else os.environ.get("MONDAY_API_TOKEN") or "").strip()
-        self._board_id = (board_id if board_id is not None else os.environ.get("MONDAY_BOARD_ID") or "").strip()
+        from app.core.config import get_settings
+
+        settings = get_settings()
+        self._token = (
+            api_token if api_token is not None else settings.monday_api_token or ""
+        ).strip()
+        self._board_id = (
+            board_id if board_id is not None else settings.monday_board_id or ""
+        ).strip()
         self._api_url = (
             api_url
             if api_url is not None
-            else (os.environ.get("MONDAY_API_URL") or _DEFAULT_API_URL)
+            else (settings.monday_api_url or _DEFAULT_API_URL)
         ).strip()
         self._transport = transport
         self._cache: list[TaskContext] | None = None

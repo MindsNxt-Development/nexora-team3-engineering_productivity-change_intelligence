@@ -9,7 +9,6 @@ GitHub fallback.
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Literal
 
@@ -105,7 +104,12 @@ def describe_data_mode(
             return DataModeProvenance(
                 data_mode="hybrid",
                 team1="mock",
-                team2="mock",
+                team2=(
+                    "live"
+                    if (get_settings().ci_task_provider or "mock").strip().lower()
+                    == "monday"
+                    else "mock"
+                ),
                 github="live",
                 github_live_ready=True,
                 provider_world=world,
@@ -114,8 +118,9 @@ def describe_data_mode(
                     "Hybrid mode. Team 1 remains mock; Team 2 is mock unless "
                     "CI_TASK_PROVIDER=monday. GitHub uses live PR, snapshot "
                     "(Contents/Trees), and Checks adapters. PR→task links use "
-                    "an explicit task id in the pull request, then the configured "
-                    "map as a fallback. History/test fixtures may remain mock."
+                    "an explicit task id in the pull request, then a requested "
+                    "task id, then the configured map as a fallback. "
+                    "History/test fixtures may remain mock."
                 ),
             )
         return DataModeProvenance(
@@ -161,7 +166,7 @@ def create_mock_mode_providers(
         )
 
         return create_e2e_checkout_providers(options, records=records)
-    if (os.environ.get("CI_TASK_PROVIDER") or "mock").strip().lower() == "monday":
+    if (get_settings().ci_task_provider or "mock").strip().lower() == "monday":
         from app.change_intelligence.providers.monday_tasks import (
             MondayProjectTaskProvider,
         )
@@ -196,7 +201,7 @@ def create_hybrid_providers(
     if mapping is None:
         mapping = require_hybrid_pr_task_mapping(resolved_settings)
     task_source = base.project_task
-    if (os.environ.get("CI_TASK_PROVIDER") or "mock").strip().lower() == "monday":
+    if (resolved_settings.ci_task_provider or "mock").strip().lower() == "monday":
         from app.change_intelligence.providers.monday_tasks import (
             MondayProjectTaskProvider,
         )

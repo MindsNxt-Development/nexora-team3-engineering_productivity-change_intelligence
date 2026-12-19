@@ -159,6 +159,25 @@ class Settings(BaseSettings):
             "deterministic pipeline. Default false."
         ),
     )
+    ci_task_provider: str = Field(
+        default="mock",
+        description=(
+            "Task source for Change Intelligence: 'mock' or 'monday'. "
+            "Monday loads the configured board."
+        ),
+    )
+    monday_api_token: str = Field(
+        default="",
+        description="Monday.com API token. Never log or return it.",
+    )
+    monday_board_id: str = Field(
+        default="",
+        description="Monday.com board id used when CI_TASK_PROVIDER=monday.",
+    )
+    monday_api_url: str = Field(
+        default="https://api.monday.com/v2",
+        description="Monday.com GraphQL endpoint.",
+    )
     # Phase 2 — persist live catalogue discoveries into SQLite (write-through).
     catalogue_persist_enabled: bool = Field(
         default=True,
