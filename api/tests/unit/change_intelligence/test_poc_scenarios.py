@@ -453,7 +453,7 @@ async def test_analysis_is_complete_without_nemotron(number: int) -> None:
     not_configured = await _analyse(build_checkout_source_records(), number, llm=unconfigured)
 
     assert disabled.model_explanations is None
-    assert not_configured.model_explanations.model_calls == 0
+    assert not_configured.model_explanations is None
     assert disabled.readiness is not None and disabled.snapshot is not None
     if number == EMPLOYEE_B_PULL_REQUEST_NUMBER:
         # An unconfigured judge publishes insufficient evidence, not the deterministic prior.

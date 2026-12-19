@@ -148,6 +148,7 @@ class AcceptancePipelineResult(CanonicalContext):
     # Built after the snapshot from deterministic results; never an input to them.
     model_explanations: PipelineModelExplanations | None = None
     model_explanation_error: str | None = None
+    model_usage: dict | None = None
 
 
 class AcceptancePipelineService:
@@ -165,6 +166,7 @@ class AcceptancePipelineService:
         report_service: AnalysisReportService,
         model_explanations: ModelExplanationService | None = None,
         clock: Callable[[], datetime] | None = None,
+        usage_recorder: object | None = None,
     ) -> None:
         self._clock = clock or (lambda: datetime.now(UTC))
         self._context = context_service
@@ -176,6 +178,7 @@ class AcceptancePipelineService:
         self._readiness = readiness_service
         self._reports = report_service
         self._explanations = model_explanations
+        self._usage_recorder = usage_recorder
 
     async def run(self, request: AcceptancePipelineRequest) -> AcceptancePipelineResult:
         run_started_at = self._clock()
@@ -407,6 +410,11 @@ class AcceptancePipelineService:
             run_completed_at=self._clock(),
             model_explanations=explanations,
             model_explanation_error=explanation_error,
+            model_usage=(
+                None
+                if self._usage_recorder is None
+                else self._usage_recorder.summary()  # type: ignore[union-attr]
+            ),
         )
 
     async def _stage(self, executions: dict[str, StageExecutionRecord], name: str, call):
@@ -515,12 +523,15 @@ def create_acceptance_pipeline(
         memoize=True,
         max_files=120 if live_snapshot else DEFAULT_MAX_FILES_PER_EXTRACTION,
     )
+    from app.llm.usage import UsageRecordingLLM
+
+    recorded_llm = None if llm is None else UsageRecordingLLM(llm)
     impact = RepositoryImpactService(
         snapshot,
         extraction,
         change_analysis_service=change_analysis,
         traversal_limits=TraversalLimits(),
-        scope_llm=llm,
+        scope_llm=recorded_llm,  # type: ignore[arg-type]
     )
     risk = ChangeRiskAssessmentService(
         impact,
@@ -550,8 +561,11 @@ def create_acceptance_pipeline(
         validation,
         readiness,
         create_analysis_report_service(store if store is not None else get_analysis_report_store()),
-        None if llm is None else ModelExplanationService(llm),
+        None
+        if recorded_llm is None or not get_settings().ci_model_explanations
+        else ModelExplanationService(recorded_llm),  # type: ignore[arg-type]
         clock=clock,
+        usage_recorder=recorded_llm,
     )
 
 

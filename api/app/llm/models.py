@@ -37,6 +37,8 @@ class LLMCompletionRequest:
     response_format: dict | None = None
     # Overrides the provider model for this call only.
     model: str | None = None
+    # Optional pipeline label used only for token/latency accounting.
+    call_kind: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

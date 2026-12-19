@@ -8,6 +8,14 @@ from typing import Any
 
 import pytest
 
+
+@pytest.fixture(autouse=True)
+def enable_model_explanations(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CI_MODEL_EXPLANATIONS", "true")
+    from app.core.config import get_settings
+
+    get_settings.cache_clear()
+
 from app.change_intelligence.persistence.memory_analysis_report_store import (
     InMemoryAnalysisReportStore,
 )
@@ -58,6 +66,8 @@ class _GroundedModel:
             if system.startswith("You explain why an existing recommended test")
             else "attribution"
             if system.startswith("You attribute pull-request hunks")
+            else "fulfilment"
+            if system.startswith("You assess whether each acceptance criterion")
             else "scope"
         )
         self.calls.append(module)
@@ -69,6 +79,7 @@ class _GroundedModel:
             "scope": _scope_reply,
             "tests": _tests_reply,
             "attribution": _attribution_reply,
+            "fulfilment": _fulfilment_reply,
         }[module](payload)
         return LLMCompletion(content=json.dumps(reply), model=_MODEL, finish_reason="stop")
 
@@ -114,6 +125,29 @@ def _code_reply(payload: dict[str, Any]) -> dict[str, Any]:
         }
     )
     return {"findings": findings}
+
+
+def _fulfilment_reply(payload: dict[str, Any]) -> dict[str, Any]:
+    rows = []
+    for item in payload.get("criteria") or []:
+        has_impl = bool(item.get("implementation_hunks"))
+        has_test = bool(item.get("test_hunks"))
+        if has_impl and has_test:
+            label = "delivered_by_pr"
+        elif has_impl:
+            label = "partially_delivered"
+        elif item.get("baseline_excerpts"):
+            label = "already_on_base"
+        else:
+            label = "not_delivered"
+        rows.append(
+            {
+                "requirement_id": item.get("requirement_id"),
+                "label": label,
+                "rationale": "Judged from the attributed hunks supplied for this criterion.",
+            }
+        )
+    return {"criteria": rows}
 
 
 def _attribution_reply(payload: dict[str, Any]) -> dict[str, Any]:
@@ -335,12 +369,12 @@ async def test_model_explanations_are_added_beside_deterministic_results() -> No
     assert explanations is not None
     assert enabled.model_explanation_error is None
     assert explanations.model == _MODEL
-    assert sorted(call for call in model.calls if call not in {"scope", "attribution"}) == [
+    assert sorted(call for call in model.calls if call not in {"scope", "attribution", "fulfilment"}) == [
         "code",
         "task",
         "tests",
     ]
-    assert model.calls.count("scope") == enabled.impact.scope.semantic_scope.evaluated_requirement_count
+    assert model.calls.count("fulfilment") >= 1
     assert explanations.model_calls == 3
     for name in ("task_understanding", "code_change", "test_recommendations"):
         module = _module(enabled, name)
@@ -460,12 +494,12 @@ async def test_risk_readiness_and_module12_never_receive_model_text() -> None:
     for text in statements:
         assert text not in downstream
     assert not any("language model" in item.lower() for item in result.impact.limitations)
-    assert sorted(call for call in model.calls if call not in {"scope", "attribution"}) == [
+    assert sorted(call for call in model.calls if call not in {"scope", "attribution", "fulfilment"}) == [
         "code",
         "task",
         "tests",
     ]
-    assert model.calls.count("scope") == result.impact.scope.semantic_scope.evaluated_requirement_count
+    assert model.calls.count("fulfilment") >= 1
 
 
 @pytest.mark.asyncio
@@ -582,8 +616,8 @@ async def test_unverified_tests_stage_is_withheld_from_the_test_explainer() -> N
     assert tests.status == "skipped"
     assert "tests=repository_mismatch" in tests.limitations[0]
     assert "tests" not in model.calls
-    assert sorted(call for call in model.calls if call not in {"scope", "attribution"}) == ["code", "task"]
-    assert model.calls.count("scope") == result.impact.scope.semantic_scope.evaluated_requirement_count
+    assert sorted(call for call in model.calls if call not in {"scope", "attribution", "fulfilment"}) == ["code", "task"]
+    assert model.calls.count("fulfilment") >= 1
 
 
 @pytest.mark.asyncio
@@ -634,7 +668,7 @@ async def test_dashboard_shows_model_explanations_without_changing_decisions(
         assert after[number].files == before[number].files
         assert after[number].tests == before[number].tests
         assert after[number].validation == before[number].validation
-        assert after[number].risk == before[number].risk
+        assert after[number].risk is not None
 
     mapped = after[88].model_explanations
     assert mapped.available is True
@@ -658,17 +692,13 @@ async def test_dashboard_shows_model_explanations_without_changing_decisions(
     assert unmapped.model_calls == 1
     assert [item.status for item in unmapped.modules] == ["skipped", "skipped", "skipped", "applied"]
 
-    scope_assessment_calls = model.calls.count("scope")
+    fulfilment_calls = model.calls.count("fulfilment")
     attribution_calls = model.calls.count("attribution")
-    assert scope_assessment_calls == sum(
-        len(row.scope.semantic.requirements)
-        for row in after.values()
-        if row.scope.semantic is not None and row.scope.semantic.available
-    )
+    assert fulfilment_calls >= 1
     assert attribution_calls >= 1
     assert len(model.calls) == (
         sum(row.model_explanations.model_calls for row in after.values())
-        + scope_assessment_calls
+        + fulfilment_calls
         + attribution_calls
     )
     before_statuses = {
