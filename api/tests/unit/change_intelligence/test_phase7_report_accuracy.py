@@ -215,7 +215,7 @@ async def test_out_of_scope_files_carry_their_own_evidence() -> None:
     scope = rows[EMPLOYEE_B_PULL_REQUEST_NUMBER].scope
     module5 = {item.path: item for item in result.code_change.analyses[0].file_analyses}
 
-    assert scope.within_scope == "out_of_scope"
+    assert scope.scope_verdict == "insufficient_evidence"
     assert {item.path for item in scope.files} == set(module5)
     assert len(scope.task_requirements) == 4
     by_path = {item.path: item for item in scope.files}
@@ -367,8 +367,8 @@ async def test_symbol_change_fix_keeps_scenario_decisions() -> None:
     assert rows[PULL_REQUEST_NUMBER].readiness_status == "conditionally_ready"
     assert rows[UNMAPPED_PULL_REQUEST_NUMBER].readiness_status == "insufficient_evidence"
     assert rows[FAILED_CHECK_PULL_REQUEST_NUMBER].readiness_status == "not_ready"
-    assert rows[EMPLOYEE_B_PULL_REQUEST_NUMBER].readiness_status == "not_ready"
-    assert rows[EMPLOYEE_B_PULL_REQUEST_NUMBER].scope.within_scope == "out_of_scope"
+    assert rows[EMPLOYEE_B_PULL_REQUEST_NUMBER].readiness_status == "conditionally_ready"
+    assert rows[EMPLOYEE_B_PULL_REQUEST_NUMBER].scope.scope_verdict == "insufficient_evidence"
 
 
 # 6. Readable wording ------------------------------------------------------------
@@ -409,6 +409,7 @@ async def test_readiness_items_use_readable_wording() -> None:
     titles = [item.title for item in rows[UNMAPPED_PULL_REQUEST_NUMBER].readiness.conditions]
     assert "The pull request's project mapping is unresolved" in titles
     other = rows[EMPLOYEE_B_PULL_REQUEST_NUMBER]
-    [blocker] = [item.title for item in other.readiness.blockers if "out of scope" in item.title]
-    assert blocker.endswith(other.task.title)
-    assert "team2:" not in blocker
+    assert other.scope.scope_verdict == "insufficient_evidence"
+    assert any(
+        "could not be judged" in item.title for item in other.readiness.conditions
+    )

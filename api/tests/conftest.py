@@ -33,6 +33,8 @@ def isolate_analytics_mode_from_dotenv(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ANALYTICS_SQLITE_REPOSITORY_ALLOWLIST", "")
     monkeypatch.setenv("ANALYTICS_SQLITE_ORGANISATION_ALLOWLIST", "")
     monkeypatch.setenv("NVIDIA_API_KEY", "")
+    monkeypatch.setenv("OPENAI_API_KEY", "")
+    monkeypatch.setenv("GEMINI_API_KEY", "")
 
 
 @pytest.fixture

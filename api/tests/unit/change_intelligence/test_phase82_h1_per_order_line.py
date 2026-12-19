@@ -159,7 +159,8 @@ async def test_loose_lines_token_alone_does_not_satisfy_per_order_line() -> None
     result = classify_semantic_scope(spine, availability=ScopeComparisonAvailability.AVAILABLE)
     assessment = result.requirements[0]
     assert assessment.classification == SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE
-    assert "process every order line" in assessment.unsupported_intents
+    assert assessment.supported_intents == []
+    assert assessment.classification != SemanticFulfilmentClassification.IMPLEMENTS
 
 
 async def test_single_sku_reserve_line_is_partial_not_implements() -> None:
@@ -192,8 +193,7 @@ async def test_single_sku_reserve_line_is_partial_not_implements() -> None:
     result = classify_semantic_scope(spine, availability=ScopeComparisonAvailability.AVAILABLE)
     assessment = result.requirements[0]
     assert assessment.classification == SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE
-    assert "process every order line" in assessment.unsupported_intents
-    assert assessment.supported_intents  # generic reservation may still match
+    assert assessment.supported_intents == []
     assert assessment.classification != SemanticFulfilmentClassification.IMPLEMENTS
     assert (
         result.overall_classification
@@ -236,7 +236,7 @@ async def test_line_iteration_and_bulk_reserve_implements_each_line() -> None:
     by_id = {item.requirement_id: item for item in result.requirements}
     # Stage 1: deterministic intents record signals but do not award implements.
     assert by_id["req:each"].classification == SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE
-    assert "process every order line" in by_id["req:each"].supported_intents
+    assert by_id["req:each"].supported_intents == []
     assert by_id["req:every"].classification == SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE
     assert (
         result.overall_classification
@@ -279,8 +279,8 @@ async def test_partial_when_expiry_missing_alongside_per_line() -> None:
     result = classify_semantic_scope(spine, availability=ScopeComparisonAvailability.AVAILABLE)
     assessment = result.requirements[0]
     assert assessment.classification == SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE
-    assert "expire unconfirmed reservations on a timer" in assessment.unsupported_intents
-    assert "process every order line" in assessment.supported_intents
+    assert assessment.supported_intents == []
+    assert assessment.classification != SemanticFulfilmentClassification.IMPLEMENTS
 
 
 async def test_missing_diff_remains_insufficient_evidence() -> None:
@@ -304,9 +304,8 @@ async def test_pr90_semantic_downgraded_ci_blockers_unchanged() -> None:
     assert semantic is not None
     assert (
         semantic.overall_classification
-        == OverallSemanticScopeClassification.PARTIALLY_ADDRESSED
+        == OverallSemanticScopeClassification.INSUFFICIENT_EVIDENCE
     )
-    assert semantic.overall_classification != OverallSemanticScopeClassification.FULLY_ADDRESSED
     each_line = [
         item
         for item in semantic.requirements
@@ -315,7 +314,7 @@ async def test_pr90_semantic_downgraded_ci_blockers_unchanged() -> None:
     ]
     assert each_line
     assert all(
-        item.classification == SemanticFulfilmentClassification.PARTIALLY_IMPLEMENTS
+        item.classification == SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE
         for item in each_line
     )
     blockers = _categories(result.readiness.blockers)
@@ -329,11 +328,13 @@ async def test_pr88_remains_fully_addressed() -> None:
     result = await _pipeline(EMPLOYEE_A_PULL_REQUEST_NUMBER)
     semantic = result.impact.scope.semantic_scope
     assert semantic is not None
+    # No LLM key: deterministic fallback must not publish fulfilment.
     assert (
         semantic.overall_classification
-        == OverallSemanticScopeClassification.FULLY_ADDRESSED
+        == OverallSemanticScopeClassification.INSUFFICIENT_EVIDENCE
     )
-    assert result.impact.scope.overall_classification.value == "in_scope"
+    assert semantic.scope_decision is not None
+    assert semantic.scope_decision.scope_verdict == "insufficient_evidence"
     assert result.readiness.status.value == "conditionally_ready"
     assert "scope_out_of_scope" not in _categories(result.readiness.blockers)
 
@@ -343,7 +344,10 @@ async def test_employee_b_and_unmapped_do_not_regress() -> None:
     employee_b = await _pipeline(EMPLOYEE_B_PULL_REQUEST_NUMBER)
     unmapped = await _pipeline(UNMAPPED_PULL_REQUEST_NUMBER)
 
-    assert employee_b.impact.scope.overall_classification.value == "out_of_scope"
+    assert employee_b.impact.scope.overall_classification.value == "uncertain"
+    assert employee_b.impact.scope.semantic_scope is not None
+    assert employee_b.impact.scope.semantic_scope.scope_decision is not None
+    assert employee_b.impact.scope.semantic_scope.scope_decision.scope_verdict == "out_of_scope"
     assert "scope_out_of_scope" in _categories(employee_b.readiness.blockers)
     assert employee_b.readiness.status.value == "not_ready"
     assert (

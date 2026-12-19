@@ -11,6 +11,9 @@ from app.change_intelligence.providers.e2e_checkout_fixture import (
     EMPLOYEE_B_PULL_REQUEST_NUMBER,
     FAILED_CHECK_PULL_REQUEST_NUMBER,
     GITHUB_EMPLOYEE_IDENTITY_LINKS,
+    LIBRARY_PROJECT_ID,
+    LIBRARY_REPOSITORY_ID,
+    LIBRARY_TASK_ID,
     NEXORA_DEMO_BACKEND_TEAM_ID,
     NEXORA_DEMO_DEPARTMENT,
     NEXORA_DEMO_ORGANIZATION_ID,
@@ -159,6 +162,9 @@ def test_shopcore_pull_request_task_map_unchanged_for_pr_88_through_91() -> None
     assert UNMAPPED_PULL_REQUEST_NUMBER not in records.pull_request_tasks
     assert CART_MANAGEMENT_TASK_ID not in records.pull_request_tasks.values()
     assert CART_AVAILABILITY_TASK_ID not in records.pull_request_tasks.values()
+    assert LIBRARY_TASK_ID not in records.pull_request_tasks.values()
+    assert 1 not in records.pull_requests
+    assert 2 not in records.pull_requests
     assert 3 not in records.pull_request_tasks
     assert 4 not in records.pull_request_tasks
 
@@ -259,3 +265,124 @@ async def test_live_demo_pr_3_remains_missing_without_hybrid_map() -> None:
     missing = await hybrid_team2.resolve_task_for_pull_request(live_repo_id, 3)
     assert missing.status == ResolutionStatus.MISSING
     assert missing.value is None
+
+
+_LIBRARY_HYBRID_MAP = (
+    '{"Nishty-00/library-manament-demo#1":'
+    f'"{LIBRARY_TASK_ID}",'
+    '"Nishty-00/library-manament-demo#2":'
+    f'"{LIBRARY_TASK_ID}"}}'
+)
+_LIBRARY_LIVE_REPO_ID = "github:repository:Nishty-00/library-manament-demo"
+
+
+@pytest.mark.asyncio
+async def test_library_management_task_is_available_with_four_acceptance_criteria() -> None:
+    """Library borrowing-limits task is the shared Team 2 fixture for live PRs #1 and #2."""
+    records = build_checkout_source_records()
+    providers = create_e2e_checkout_providers(records=records)
+
+    task = await providers.project_task.get_task(LIBRARY_TASK_ID)
+    assert task is not None
+    assert task.task_id == "team2:task:enforce-member-borrowing-limits"
+    assert task.project_id == LIBRARY_PROJECT_ID
+    assert task.title == "Enforce Member Borrowing Limits"
+    assert task.description == (
+        "Implement borrowing limits so that members cannot borrow more than "
+        "three books simultaneously."
+    )
+    assert task.assignee_employee_id == SRUSHTI_EMPLOYEE_ID
+    assert task.created_by_employee_id == TASK_CREATOR_ID
+    assert LIBRARY_REPOSITORY_ID in task.repository_ids
+    assert task.acceptance_criteria == [
+        "A member can borrow a maximum of 3 active books.",
+        "Borrowing a fourth book must be rejected.",
+        "Returning a book should restore borrowing capacity.",
+        "Inactive members must not borrow books.",
+    ]
+
+    project = await providers.project_task.get_project(LIBRARY_PROJECT_ID)
+    assert project is not None
+    assert project.name == "Library Management"
+
+    library_tasks = await providers.project_task.list_tasks(LIBRARY_PROJECT_ID)
+    assert [item.task_id for item in library_tasks] == [LIBRARY_TASK_ID]
+
+    shopcore_tasks = await providers.project_task.list_tasks(PROJECT_ID)
+    shopcore_ids = {item.task_id for item in shopcore_tasks}
+    assert TASK_ID in shopcore_ids
+    assert TASK_B_ID in shopcore_ids
+    assert CART_MANAGEMENT_TASK_ID in shopcore_ids
+    assert CART_AVAILABILITY_TASK_ID in shopcore_ids
+    assert LIBRARY_TASK_ID not in shopcore_ids
+
+    activities = await providers.project_task.list_task_activity(LIBRARY_TASK_ID)
+    assert any(
+        activity.activity_id == "team2:activity:library-borrowing-limits-assigned"
+        for activity in activities
+    )
+
+
+@pytest.mark.asyncio
+async def test_hybrid_map_resolves_live_library_pr_1_and_pr_2_to_same_task() -> None:
+    records = build_checkout_source_records()
+    providers = create_e2e_checkout_providers(records=records)
+    mapping = parse_hybrid_pr_task_mapping(_LIBRARY_HYBRID_MAP)
+    hybrid_team2 = HybridMappedProjectTaskProvider(providers.project_task, mapping)
+
+    for pull_request_number in (1, 2):
+        resolved = await hybrid_team2.resolve_task_for_pull_request(
+            _LIBRARY_LIVE_REPO_ID, pull_request_number
+        )
+        assert resolved.status == ResolutionStatus.RESOLVED
+        assert resolved.source_id == LIBRARY_TASK_ID
+        assert resolved.value is not None
+        assert resolved.value.task_id == LIBRARY_TASK_ID
+        assert resolved.value.title == "Enforce Member Borrowing Limits"
+        assert len(resolved.value.acceptance_criteria) == 4
+
+
+@pytest.mark.asyncio
+async def test_live_library_prs_remain_missing_without_hybrid_map() -> None:
+    records = build_checkout_source_records()
+    providers = create_e2e_checkout_providers(records=records)
+    hybrid_team2 = HybridMappedProjectTaskProvider(
+        providers.project_task,
+        parse_hybrid_pr_task_mapping("{}"),
+    )
+
+    for pull_request_number in (1, 2):
+        missing = await hybrid_team2.resolve_task_for_pull_request(
+            _LIBRARY_LIVE_REPO_ID, pull_request_number
+        )
+        assert missing.status == ResolutionStatus.MISSING
+        assert missing.value is None
+
+
+def test_library_hybrid_map_preserves_unrelated_demo_mappings() -> None:
+    mapping = parse_hybrid_pr_task_mapping(
+        "{"
+        '"Nishty-00/library-manament-demo#1":'
+        f'"{LIBRARY_TASK_ID}",'
+        '"Nishty-00/library-manament-demo#2":'
+        f'"{LIBRARY_TASK_ID}",'
+        '"Nishty-00/nexora-change-intelligence-demo#3":'
+        f'"{CART_MANAGEMENT_TASK_ID}",'
+        '"Nishty-00/nexora-change-intelligence-demo#4":'
+        f'"{CART_AVAILABILITY_TASK_ID}"'
+        "}"
+    )
+    library_one = mapping.lookup(_LIBRARY_LIVE_REPO_ID, 1)
+    library_two = mapping.lookup(_LIBRARY_LIVE_REPO_ID, 2)
+    cart = mapping.lookup(
+        "github:repository:Nishty-00/nexora-change-intelligence-demo", 3
+    )
+    availability = mapping.lookup(
+        "github:repository:Nishty-00/nexora-change-intelligence-demo", 4
+    )
+    assert library_one is not None and library_one.task_ids == (LIBRARY_TASK_ID,)
+    assert library_two is not None and library_two.task_ids == (LIBRARY_TASK_ID,)
+    assert cart is not None and cart.task_ids == (CART_MANAGEMENT_TASK_ID,)
+    assert availability is not None and availability.task_ids == (
+        CART_AVAILABILITY_TASK_ID,
+    )

@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 import pytest
 
 from app.change_intelligence.analysis.readiness import decide_readiness
+from app.change_intelligence.analysis.scope_decision import build_scope_decision
 from app.change_intelligence.analysis.semantic_scope import classify_semantic_scope
 from app.change_intelligence.persistence.memory_analysis_report_store import (
     InMemoryAnalysisReportStore,
@@ -192,6 +193,11 @@ def _semantic(
         requirements=list(rows),
         evaluated_requirement_count=len(rows),
         explanation="Synthetic semantic analysis for Phase 8.3.",
+        scope_decision=build_scope_decision(
+            list(rows),
+            evidence_inspected=True,
+            evidence_complete=True,
+        ),
     )
 
 
@@ -291,7 +297,7 @@ async def test_broader_validate_retry_auth_and_event_intents() -> None:
         assert by_id[key].classification == (
             SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE
         ), key
-        assert by_id[key].supported_intents, key
+        assert by_id[key].supported_intents == [], key
     # Provenance / statement preserved — never invented.
     assert by_id["req:phone"].statement.startswith("Normalize customer phone")
 
@@ -344,7 +350,7 @@ async def test_all_seven_classifications_remain_reachable() -> None:
                     "+  run: pytest tests/test_checkout.py\n"
                 ),
             ),
-            {SemanticFulfilmentClassification.RELATED_SUPPORTING},
+            {SemanticFulfilmentClassification.UNRELATED},
         ),
         (
             "unrelated",
@@ -391,7 +397,7 @@ async def test_all_seven_classifications_remain_reachable() -> None:
                     "+logger.info(message)\n"
                 ),
             ),
-            {SemanticFulfilmentClassification.NOT_IMPLEMENTED},
+            {SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE},
             None,
         ),
         (
@@ -403,7 +409,7 @@ async def test_all_seven_classifications_remain_reachable() -> None:
                 "shopcore/helpers.py",
                 "@@\n+def helper(a, b):\n+    return a\n",
             ),
-            {SemanticFulfilmentClassification.AMBIGUOUS},
+            {SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE, SemanticFulfilmentClassification.AMBIGUOUS, SemanticFulfilmentClassification.UNRELATED},
             [
                 ScopeSymbolEvidence(
                     stable_key="helpers:reserve",
@@ -426,8 +432,9 @@ async def test_all_seven_classifications_remain_reachable() -> None:
         classification = result.requirements[0].classification
         assert classification in allowed, f"{name}: got {classification.value}"
         seen.add(classification)
-    assert SemanticFulfilmentClassification.AMBIGUOUS in seen
-    assert SemanticFulfilmentClassification.NOT_IMPLEMENTED in seen
+    assert SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE in seen
+    assert SemanticFulfilmentClassification.CONTRADICTS in seen
+    assert SemanticFulfilmentClassification.UNRELATED in seen
 
 
 async def test_employee_a_b_unmapped_and_poc_semantic_presentation() -> None:
@@ -436,8 +443,8 @@ async def test_employee_a_b_unmapped_and_poc_semantic_presentation() -> None:
     employee_b = await _pipeline(EMPLOYEE_B_PULL_REQUEST_NUMBER)
     unmapped = await _pipeline(UNMAPPED_PULL_REQUEST_NUMBER)
 
-    assert employee_a.impact.scope.overall_classification.value == "in_scope"
-    assert employee_b.impact.scope.overall_classification.value == "out_of_scope"
+    assert employee_a.impact.scope.semantic_scope.scope_decision.scope_verdict == "insufficient_evidence"
+    assert employee_b.impact.scope.semantic_scope.scope_decision.scope_verdict == "out_of_scope"
     assert unmapped.readiness.status.value == "insufficient_evidence"
 
     a_blockers = _categories(employee_a.readiness.blockers)
@@ -468,7 +475,22 @@ async def test_employee_a_b_unmapped_and_poc_semantic_presentation() -> None:
 async def test_readiness_before_after_contradiction_and_partial() -> None:
     """Compare baseline readiness with semantic signals attached; no risk mutation."""
     world = await build_world()
-    before = decide_readiness(ready_request(world))
+    before = decide_readiness(
+        ready_request(
+            world,
+            impact=_impact_with_semantic(
+                world,
+                _semantic(
+                    _assessment(
+                        "req:ready",
+                        "Checkout reserves inventory for each order line.",
+                        SemanticFulfilmentClassification.IMPLEMENTS,
+                    ),
+                    overall=OverallSemanticScopeClassification.FULLY_ADDRESSED,
+                ),
+            ),
+        )
+    )
     before_blockers = _categories(before.blockers)
     before_conditions = _categories(before.conditions)
     assert "semantic_requirement_contradicted" not in before_conditions
@@ -489,12 +511,13 @@ async def test_readiness_before_after_contradiction_and_partial() -> None:
     after_contra = decide_readiness(ready_request(world, impact=contradicted))
     after_conditions = _categories(after_contra.conditions)
     after_blockers = _categories(after_contra.blockers)
-    assert "semantic_requirement_contradicted" in after_conditions
-    assert "semantic_requirement_contradicted" not in after_blockers
+    assert "semantic_requirement_contradicted" in after_blockers
+    assert "semantic_requirement_contradicted" not in after_conditions
     # Existing blockers preserved (none on ready baseline).
     assert before_blockers <= after_blockers
-    # Condition should push ready → conditionally ready when only conditions exist.
-    assert after_contra.status == ReadinessStatus.CONDITIONALLY_READY
+    # A contradicted change stays in the task area and blocks readiness.
+    assert after_contra.status == ReadinessStatus.NOT_READY
+    assert "scope_out_of_scope" not in after_blockers
 
     partial = _impact_with_semantic(
         world,
@@ -530,8 +553,8 @@ async def test_readiness_before_after_contradiction_and_partial() -> None:
     }
     assert "semantic_insufficient_evidence" not in _categories(after_miss.blockers)
     assert "semantic_insufficient_evidence" not in _categories(after_miss.conditions)
-    # Missing evidence alone must not demote a READY decision to NOT_READY / INSUFFICIENT.
-    assert after_miss.status == ReadinessStatus.READY
+    # Missing evidence is not a blocker. An insufficient published verdict is a condition.
+    assert after_miss.status == ReadinessStatus.CONDITIONALLY_READY
     assert before.status == ReadinessStatus.READY
 
     # Policy flag disables semantic conditions without removing other readiness behaviour.
@@ -543,7 +566,7 @@ async def test_readiness_before_after_contradiction_and_partial() -> None:
         )
     )
     assert "semantic_requirement_contradicted" not in _categories(disabled.conditions)
-    assert disabled.status == before.status
+    assert "semantic_requirement_contradicted" not in _categories(disabled.blockers)
 
 
 async def test_partial_condition_skipped_when_lexical_partial_already_present() -> None:

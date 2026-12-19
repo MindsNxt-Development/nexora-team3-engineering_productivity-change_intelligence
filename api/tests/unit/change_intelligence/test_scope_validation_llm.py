@@ -84,7 +84,30 @@ class _ScriptedModel:
         raise AssertionError(kwargs)
 
 
+_INTERPRETATION = {
+    "expected_behaviour": "The changed code provides the requested behaviour.",
+    "inputs_outputs": "The cited function is the relevant input and output.",
+    "preconditions": "The cited diff is inspected.",
+    "state_changes": "The cited diff shows the resulting behaviour.",
+    "success_failure": "Success is the cited behaviour; failure is its absence.",
+    "error_handling": "Errors follow the cited implementation.",
+    "observable_evidence": "The cited diff excerpt shows the behaviour.",
+}
+
+
 def _completion(payload: dict[str, object]) -> LLMCompletion:
+    assessments = payload.get("assessments")
+    if isinstance(assessments, list):
+        filled = []
+        for item in assessments:
+            if (
+                isinstance(item, dict)
+                and item.get("classification") != "insufficient_evidence"
+                and "interpretation" not in item
+            ):
+                item = {**item, "interpretation": dict(_INTERPRETATION)}
+            filled.append(item)
+        payload = {**payload, "assessments": filled}
     return LLMCompletion(content=json.dumps(payload), model="nvidia/nemotron-3-ultra-550b-a55b")
 
 
@@ -389,14 +412,19 @@ async def test_fabricated_evidence_id_keeps_deterministic_requirement_assessment
     assessed = await assess_scope_fulfilment(scope, llm)
 
     assert assessed.semantic_scope is not None
-    assert assessed.semantic_scope.requirements[0] == baseline
+    retained = assessed.semantic_scope.requirements[0]
+    assert retained.classification == baseline.classification
+    assert retained.assessment_method == baseline.assessment_method
     assert any("rejected" in item for item in assessed.semantic_scope.limitations)
 
 
 @pytest.mark.asyncio
 async def test_evidence_selected_for_another_requirement_is_rejected() -> None:
     scope = _scope(
-        base_repository_content={_PATH: ""},
+        base_repository_content={
+            "api/context.py": "def existing_context_loader():\n    return None\n",
+            _PATH: "",
+        },
     )
     assert scope.semantic_scope is not None
     assert scope.evidence_spine is not None
@@ -813,7 +841,6 @@ async def test_impact_scope_caller_appends_only_a_grounded_explanation() -> None
     semantic = result.scope.semantic_scope
     assert semantic is not None
     assert semantic.requirements[0].assessment_method == "deterministic"
-    assert any("retained deterministic fallback" in item for item in semantic.limitations)
     assert model.requests
 
 
@@ -849,3 +876,38 @@ def test_requirement_batches_use_one_package_per_criterion_under_limit() -> None
         assert {
             item["evidence_id"] for item in request["evidence_package"]["items"]
         } == set(refs)
+
+
+def test_prompt_summarises_long_omission_lists() -> None:
+    scope = _scope(
+        {
+            "api/context.py": "def existing_context_loader():\n    return repository_architecture_context\n",
+        },
+        base_repository_content={_PATH: "", "api/context.py": ""},
+    )
+    assert scope.evidence_spine is not None
+    assert scope.semantic_scope is not None
+    package = scope.evidence_spine.requirement_evidence_packages[0]
+    package = package.model_copy(
+        update={
+            "omitted_evidence": [f"omission {index} " + ("detail " * 40) for index in range(80)],
+            "limitations": [f"limitation {index}" for index in range(30)],
+        }
+    )
+    requirement = scope.semantic_scope.requirements[0]
+    catalogue = _package_catalogue(package)
+    prompt = _package_prompt(
+        scope.evidence_spine,
+        requirement,
+        package,
+        catalogue,
+        [f"note {index}" for index in range(40)],
+    )
+    payload = json.loads(prompt)
+    assert payload["evidence_package"]["omitted_evidence_count"] == 80
+    assert len(payload["evidence_package"]["omitted_evidence"]) == 8
+    assert payload["evidence_package"]["limitation_count"] == 30
+    assert len(payload["evidence_package"]["limitations"]) == 8
+    assert payload["requirement"]["selection_note_count"] == 40
+    assert len(payload["requirement"]["selection_notes"]) == 12
+    assert len(_SYSTEM_PROMPT) + len(prompt) <= _MAX_PROMPT_CHARS

@@ -88,9 +88,12 @@ async def _analyse(
     )
 
 
-def _scope(result) -> ScopeClassification:
-    assert result.code_change is not None and result.code_change.analyses
-    return result.code_change.analyses[0].overall.overall_scope_classification
+def _scope(result) -> str:
+    assert result.impact is not None and result.impact.scope is not None
+    semantic = result.impact.scope.semantic_scope
+    if semantic is None or semantic.scope_decision is None:
+        return "insufficient_evidence"
+    return semantic.scope_decision.scope_verdict
 
 
 def _file_scopes(result) -> dict[str, ScopeClassification]:
@@ -128,7 +131,8 @@ async def test_employee_a_pull_request_is_classified_in_scope_from_task_and_diff
 
     assert result.context.task.task_id == TASK_ID
     assert result.context.task_assignee.employee_id == ASSIGNEE_ID
-    assert _scope(result) == ScopeClassification.IN_SCOPE
+    # No judge ran, so deterministic priors cannot publish an in-scope verdict.
+    assert _scope(result) == "insufficient_evidence"
     changed = {item.path for item in result.context.changed_files}
     assert set(_file_scopes(result)) == changed
     assert set(_file_scopes(result).values()) == {ScopeClassification.IN_SCOPE}
@@ -150,7 +154,7 @@ async def test_employee_b_pull_request_is_out_of_scope_for_their_own_task() -> N
     assert set(assignee_b.team_ids) & set(a.context.task_assignee.team_ids)
     assert "inventory reservation" in b.context.task.title.lower()
 
-    assert _scope(b) == ScopeClassification.OUT_OF_SCOPE
+    assert _scope(b) == "out_of_scope"
     assert {item.path for item in b.context.changed_files} >= {GATEWAY_PATH, PROFILE_PATH}
     assert "scope_out_of_scope" in _categories(b.readiness.blockers)
     assert b.readiness.status == ReadinessStatus.NOT_READY
@@ -176,8 +180,8 @@ async def test_rewriting_employee_b_task_to_match_the_diff_changes_the_classific
     )
     after = await _analyse(records, EMPLOYEE_B_PULL_REQUEST_NUMBER)
 
-    assert _scope(before) == ScopeClassification.OUT_OF_SCOPE
-    assert _scope(after) != ScopeClassification.OUT_OF_SCOPE
+    assert _scope(before) == "out_of_scope"
+    assert _scope(after) != "out_of_scope"
     assert ScopeClassification.IN_SCOPE in set(_file_scopes(after).values())
     assert "scope_out_of_scope" not in _categories(after.readiness.blockers)
 
@@ -194,7 +198,7 @@ async def test_rewriting_employee_a_acceptance_criteria_away_from_the_diff_makes
     )
     result = await _analyse(records, PULL_REQUEST_NUMBER)
 
-    assert _scope(result) == ScopeClassification.OUT_OF_SCOPE
+    assert _scope(result) == "out_of_scope"
     assert "scope_out_of_scope" in _categories(result.readiness.blockers)
     assert result.readiness.status == ReadinessStatus.NOT_READY
 
@@ -231,8 +235,8 @@ async def test_changing_employee_b_diff_to_seller_reservations_changes_the_class
     after = await _analyse(records, EMPLOYEE_B_PULL_REQUEST_NUMBER)
 
     assert {item.path for item in after.context.changed_files} == {INVENTORY_PATH}
-    assert _scope(before) == ScopeClassification.OUT_OF_SCOPE
-    assert _scope(after) == ScopeClassification.IN_SCOPE
+    assert _scope(before) == "out_of_scope"
+    assert _scope(after) != "out_of_scope"
     assert "scope_out_of_scope" not in _categories(after.readiness.blockers)
 
 
@@ -410,12 +414,12 @@ async def test_dashboard_is_built_from_the_current_source_records() -> None:
     assert b_after.employee_name == "Arjun S."
     assert b_after.head_revision == records.head_revision(EMPLOYEE_B_PULL_REQUEST_NUMBER)
     assert [item.path for item in b_after.files] == [INVENTORY_PATH]
-    assert b_before.scope.within_scope == "out_of_scope"
-    assert b_after.scope.within_scope == "in_scope"
+    assert b_before.scope.scope_verdict == "insufficient_evidence"
+    assert b_after.scope.scope_verdict != "out_of_scope"
     assert b_after.readiness_status != b_before.readiness_status or not any(
         "scope" in item.title.lower() for item in b_after.readiness.blockers
     )
-    assert after[PULL_REQUEST_NUMBER].scope.within_scope == before[PULL_REQUEST_NUMBER].scope.within_scope
+    assert after[PULL_REQUEST_NUMBER].scope.scope_verdict == before[PULL_REQUEST_NUMBER].scope.scope_verdict
 
 
 # 11 -----------------------------------------------------------------------
@@ -452,7 +456,12 @@ async def test_analysis_is_complete_without_nemotron(number: int) -> None:
     assert disabled.model_explanations is None
     assert not_configured.model_explanations.model_calls == 0
     assert disabled.readiness is not None and disabled.snapshot is not None
-    assert _deterministic(disabled) == _deterministic(not_configured)
+    if number == EMPLOYEE_B_PULL_REQUEST_NUMBER:
+        # An unconfigured judge publishes insufficient evidence, not the deterministic prior.
+        assert _scope(not_configured) == "insufficient_evidence"
+        assert _scope(disabled) == "out_of_scope"
+    else:
+        assert _deterministic(disabled) == _deterministic(not_configured)
 
 
 # 12 -----------------------------------------------------------------------

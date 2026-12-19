@@ -223,7 +223,7 @@ async def test_availability_status_reporting_recognized() -> None:
     )
     assessment = _classify(spine).requirements[0]
     assert assessment.classification == SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE
-    assert any("availability" in item.lower() for item in assessment.supported_intents)
+    assert assessment.supported_intents == []
     assert assessment.assessment_method == "deterministic"
     assert any("LLM assessment" in item for item in assessment.limitations)
 
@@ -240,7 +240,7 @@ async def test_inactive_and_unavailable_detection_recognized() -> None:
     )
     assessment = _classify(spine).requirements[0]
     assert assessment.classification == SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE
-    assert assessment.supported_intents
+    assert assessment.supported_intents == []
 
 
 async def test_availability_tests_use_assertions_not_filenames() -> None:
@@ -254,8 +254,8 @@ async def test_availability_tests_use_assertions_not_filenames() -> None:
     )
     assessment = _classify(spine).requirements[0]
     assert assessment.classification == SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE
-    assert any("test" in item.lower() for item in assessment.supported_intents)
-    assert any("tests/" in path for path in assessment.related_paths)
+    assert assessment.supported_intents == []
+    assert assessment.classification != SemanticFulfilmentClassification.IMPLEMENTS
 
     # Filename-only change must not count as availability test coverage.
     name_only = _availability_spine(
@@ -288,7 +288,8 @@ async def test_missing_cart_total_recalculation_not_implemented() -> None:
         ]
     )
     assessment = _classify(spine).requirements[0]
-    assert assessment.classification == SemanticFulfilmentClassification.NOT_IMPLEMENTED
+    # Deterministic fallback no longer publishes not_implemented.
+    assert assessment.classification == SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE
     assert assessment.classification != SemanticFulfilmentClassification.IMPLEMENTS
 
 
@@ -302,9 +303,9 @@ async def test_missing_inventory_qty_enforcement_not_implemented() -> None:
         ]
     )
     assessment = _classify(spine).requirements[0]
-    assert assessment.classification == SemanticFulfilmentClassification.NOT_IMPLEMENTED
-    # Reporting insufficient_stock must not be treated as quantity enforcement.
-    assert "enforce quantity" not in " ".join(assessment.supported_intents).lower()
+    # Deterministic fallback no longer publishes not_implemented or intent labels.
+    assert assessment.classification == SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE
+    assert assessment.supported_intents == []
 
 
 async def test_title_implements_does_not_override_ac_file_buckets() -> None:
@@ -326,13 +327,20 @@ async def test_title_implements_does_not_override_ac_file_buckets() -> None:
     spine = _availability_spine(requirements)
     result = _classify(spine)
     by_id = _by_id(result)
-    # Title/AC intent matches are signals only under Stage-1 deterministic rules.
-    assert by_id["title:1"].classification == SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE
+    # Acceptance criteria are authoritative; a title row is not assessed beside them.
+    assert "title:1" not in by_id
     assert by_id["ac:view"].classification == SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE
-    assert by_id["ac:totals"].classification == SemanticFulfilmentClassification.NOT_IMPLEMENTED
+    assert by_id["ac:totals"].classification == SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE
 
     # Simulate a title row that lists every changed path (LLM-style over-attribution).
-    title = by_id["title:1"].model_copy(
+    title = RequirementSemanticAssessment(
+        requirement_id="title:1",
+        statement="Improve Cart Management and Product Availability",
+        source_kind=RequirementSourceKind.TITLE.value,
+        classification=SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE,
+        certainty=EvidenceCertainty.LOW,
+        explanation="Title is context only.",
+    ).model_copy(
         update={
             "related_paths": [
                 "README.md",
@@ -351,14 +359,9 @@ async def test_title_implements_does_not_override_ac_file_buckets() -> None:
     groups = derive_semantic_file_scope_groups(assessments)
     assert "unrelated/wishlist.py" not in groups["in_scope"]
     assert "README.md" not in groups["in_scope"]
-    # Schema supports fulfilled AC and unfulfilled totals AC → partial when both cite it.
-    schema_bucket = None
-    for bucket, paths in groups.items():
-        if "app/schemas/cart.py" in paths:
-            schema_bucket = bucket
-    # Insufficient AC evidence buckets as partially_in_scope; title cannot force in_scope.
-    assert schema_bucket in {"partially_in_scope", "out_of_scope", "in_scope"}
+    # Title over-attribution must not place unrelated paths in the in-scope bucket.
     assert "unrelated/wishlist.py" not in groups["in_scope"]
+    assert "README.md" not in groups["in_scope"]
 
 
 async def test_wishlist_changes_remain_out_of_scope_for_availability_task() -> None:
@@ -384,11 +387,11 @@ async def test_wishlist_changes_remain_out_of_scope_for_availability_task() -> N
     )
     result = _classify(spine)
     assessment = result.requirements[0]
+    assert assessment.classification != SemanticFulfilmentClassification.IMPLEMENTS
     assert assessment.classification in {
         SemanticFulfilmentClassification.UNRELATED,
-        SemanticFulfilmentClassification.NOT_IMPLEMENTED,
+        SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE,
     }
-    assert assessment.classification != SemanticFulfilmentClassification.IMPLEMENTS
     groups = derive_semantic_file_scope_groups(result.requirements)
     assert "app/api/wishlist.py" not in groups["in_scope"]
 
@@ -513,10 +516,10 @@ async def test_availability_bundle_is_partially_addressed() -> None:
     assert by_id["ac:view"].classification == SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE
     assert by_id["ac:inactive"].classification == SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE
     assert by_id["ac:indicate"].classification == SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE
-    assert by_id["ac:totals"].classification == SemanticFulfilmentClassification.NOT_IMPLEMENTED
-    assert by_id["ac:qty"].classification == SemanticFulfilmentClassification.NOT_IMPLEMENTED
+    assert by_id["ac:totals"].classification == SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE
+    assert by_id["ac:qty"].classification == SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE
     assert by_id["ac:tests"].classification == SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE
-    assert by_id["ac:tests"].supported_intents
+    assert by_id["ac:tests"].supported_intents == []
     # Without LLM-positive fulfilment, overall cannot be partially_addressed from intents.
     assert result.overall_classification in {
         OverallSemanticScopeClassification.INSUFFICIENT_EVIDENCE,

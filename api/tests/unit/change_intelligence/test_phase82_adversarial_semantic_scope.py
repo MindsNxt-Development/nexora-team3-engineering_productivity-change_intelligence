@@ -184,7 +184,7 @@ async def test_partial_implementation_across_acceptance_criteria() -> None:
     assert by_id["req:call"].classification == (
         SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE
     )
-    assert by_id["req:call"].supported_intents
+    assert by_id["req:call"].supported_intents == []
     assert by_id["req:expire"].classification != SemanticFulfilmentClassification.IMPLEMENTS
     assert result.overall_classification in {
         OverallSemanticScopeClassification.INSUFFICIENT_EVIDENCE,

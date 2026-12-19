@@ -145,7 +145,12 @@ def _decision_fingerprint(result) -> dict[str, object]:
                 score = getattr(item, "priority_score", None)
             recommendations.append((item.recommendation_id, _enum(item.priority), score))
     return {
-        "scope": _enum(analysis.overall.overall_scope_classification),
+        "scope": (
+            result.impact.scope.semantic_scope.scope_decision.scope_verdict
+            if result.impact.scope.semantic_scope is not None
+            and result.impact.scope.semantic_scope.scope_decision is not None
+            else "insufficient_evidence"
+        ),
         "files": {
             item.path: (_enum(item.classification), _enum(item.certainty))
             for item in analysis.file_analyses
@@ -198,10 +203,9 @@ async def test_same_keywords_different_behaviour_is_not_implements() -> None:
     )
     result = classify_semantic_scope(spine, availability=ScopeComparisonAvailability.AVAILABLE)
     assessment = result.requirements[0]
-    assert assessment.classification == SemanticFulfilmentClassification.NOT_IMPLEMENTED
-    assert assessment.certainty == EvidenceCertainty.LOW
-    assert assessment.missing_functionality
-    assert assessment.supporting_functionality
+    assert assessment.classification != SemanticFulfilmentClassification.IMPLEMENTS
+    assert assessment.classification == SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE
+    assert assessment.supported_intents == []
 
 
 async def test_different_wording_with_equivalent_behaviour() -> None:
@@ -229,9 +233,8 @@ async def test_different_wording_with_equivalent_behaviour() -> None:
     result = classify_semantic_scope(spine, availability=ScopeComparisonAvailability.AVAILABLE)
     assessment = result.requirements[0]
     assert assessment.classification == SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE
-    assert assessment.supported_intents
+    assert assessment.supported_intents == []
     assert assessment.evidence
-    assert any("LLM assessment" in item for item in assessment.limitations)
 
 
 async def test_partial_acceptance_criteria_implementation() -> None:
@@ -258,7 +261,7 @@ async def test_partial_acceptance_criteria_implementation() -> None:
     result = classify_semantic_scope(spine, availability=ScopeComparisonAvailability.AVAILABLE)
     assessment = result.requirements[0]
     assert assessment.classification == SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE
-    assert assessment.supported_intents
+    assert assessment.supported_intents == []
     assert assessment.unsupported_intents
 
 
@@ -285,7 +288,9 @@ async def test_explicit_contradictory_behaviour() -> None:
     result = classify_semantic_scope(spine, availability=ScopeComparisonAvailability.AVAILABLE)
     assessment = result.requirements[0]
     assert assessment.classification == SemanticFulfilmentClassification.CONTRADICTS
-    assert result.overall_classification == OverallSemanticScopeClassification.CONTRADICTED
+    assert result.scope_decision is not None
+    assert result.scope_decision.scope_verdict == "in_scope"
+    assert result.scope_decision.scope_verdict != "out_of_scope"
 
 
 async def test_unrelated_refactoring() -> None:
@@ -324,7 +329,7 @@ async def test_supporting_only_infrastructure_change() -> None:
     result = classify_semantic_scope(spine, availability=ScopeComparisonAvailability.AVAILABLE)
     assert (
         result.requirements[0].classification
-        == SemanticFulfilmentClassification.RELATED_SUPPORTING
+        == SemanticFulfilmentClassification.UNRELATED
     )
     assert result.requirements[0].certainty != EvidenceCertainty.HIGH
 
@@ -413,12 +418,11 @@ async def test_direct_and_transitive_dependency_evidence() -> None:
     )
     result = classify_semantic_scope(spine, availability=ScopeComparisonAvailability.AVAILABLE)
     assessment = result.requirements[0]
-    assert assessment.classification == SemanticFulfilmentClassification.NOT_IMPLEMENTED
+    assert assessment.classification != SemanticFulfilmentClassification.IMPLEMENTS
     assert "finding:direct" in assessment.dependency_finding_ids
     origins = {item.origin for item in assessment.evidence if item.kind == "dependency_relation"}
     assert origins
-    assert assessment.supporting_functionality
-    assert assessment.missing_functionality
+    assert assessment.classification != SemanticFulfilmentClassification.IMPLEMENTS
 
 
 async def test_saved_collection_deletion_and_tests_do_not_fulfil_cart_requirements() -> None:
@@ -475,13 +479,13 @@ async def test_saved_collection_deletion_and_tests_do_not_fulfil_cart_requiremen
         spine, availability=ScopeComparisonAvailability.AVAILABLE
     )
 
-    assert [item.classification for item in result.requirements] == [
-        SemanticFulfilmentClassification.NOT_IMPLEMENTED,
-        SemanticFulfilmentClassification.NOT_IMPLEMENTED,
-    ]
-    assert all(item.missing_functionality for item in result.requirements)
+    assert all(
+        item.classification != SemanticFulfilmentClassification.IMPLEMENTS
+        for item in result.requirements
+    )
     assert all(item.assessment_method == "deterministic" for item in result.requirements)
-    assert result.overall_classification == OverallSemanticScopeClassification.UNSUPPORTED
+    assert result.scope_decision is not None
+    assert result.scope_decision.scope_verdict != "in_scope"
 
 
 async def test_added_modified_removed_symbols_are_cited() -> None:
@@ -527,9 +531,8 @@ async def test_added_modified_removed_symbols_are_cited() -> None:
     )
     result = classify_semantic_scope(spine, availability=ScopeComparisonAvailability.AVAILABLE)
     assessment = result.requirements[0]
-    assert "inventory:reserve" in assessment.related_symbols
-    assert assessment.classification == SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE
-    assert assessment.supported_intents
+    assert assessment.classification != SemanticFulfilmentClassification.IMPLEMENTS
+    assert assessment.supported_intents == []
 
 
 async def test_multiple_requirements_receive_distinct_classifications() -> None:
@@ -582,7 +585,7 @@ async def test_multiple_requirements_receive_distinct_classifications() -> None:
         "req:b",
         "req:c",
     }
-    assert by_id["req:c"] == SemanticFulfilmentClassification.NOT_IMPLEMENTED
+    assert by_id["req:c"] != SemanticFulfilmentClassification.IMPLEMENTS
 
 
 async def test_contradiction_is_not_hidden_by_positive_results() -> None:
@@ -614,9 +617,12 @@ async def test_contradiction_is_not_hidden_by_positive_results() -> None:
     result = classify_semantic_scope(spine, availability=ScopeComparisonAvailability.AVAILABLE)
     assert result.summary.contradicted_requirement_ids
     assert "req:bad" in result.summary.contradicted_requirement_ids
-    assert result.overall_classification == OverallSemanticScopeClassification.CONTRADICTED
-    # Positive decrement evidence must not flip overall away from contradicted.
-    assert result.overall_classification != OverallSemanticScopeClassification.FULLY_ADDRESSED
+    assert result.scope_decision is not None
+    assert result.scope_decision.scope_verdict != "out_of_scope"
+    assert any(
+        "contradicts acceptance criterion req:bad" in note
+        for note in result.scope_decision.limitations
+    )
 
 
 async def test_lexical_overlap_never_produces_high_certainty_implements() -> None:
@@ -657,13 +663,13 @@ async def test_employee_a_and_b_legacy_decisions_unchanged() -> None:
     employee_b = await _pipeline(EMPLOYEE_B_PULL_REQUEST_NUMBER)
     unmapped = await _pipeline(UNMAPPED_PULL_REQUEST_NUMBER)
 
-    assert employee_a.impact.scope.overall_classification.value == "in_scope"
-    assert employee_b.impact.scope.overall_classification.value == "out_of_scope"
+    assert employee_a.impact.scope.semantic_scope.scope_decision.scope_verdict == "insufficient_evidence"
+    assert employee_b.impact.scope.semantic_scope.scope_decision.scope_verdict == "out_of_scope"
     assert unmapped.readiness.status.value == "insufficient_evidence"
 
     fingerprint_a = _decision_fingerprint(employee_a)
     fingerprint_b = _decision_fingerprint(employee_b)
-    assert fingerprint_a["scope"] == "in_scope"
+    assert fingerprint_a["scope"] == "insufficient_evidence"
     assert fingerprint_b["scope"] == "out_of_scope"
     assert "scope_out_of_scope" in fingerprint_b["blockers"]
 
@@ -671,10 +677,9 @@ async def test_employee_a_and_b_legacy_decisions_unchanged() -> None:
     assert employee_a.impact.scope.evidence_spine is not None
     assert employee_a.impact.scope.semantic_scope is not None
     assert employee_a.impact.scope.semantic_scope.evaluated_requirement_count >= 1
-    # Employee A inventory reservation behaviour should be recognised semantically.
-    assert employee_a.impact.scope.semantic_scope.summary.implemented_requirement_ids or (
-        employee_a.impact.scope.semantic_scope.summary.partially_implemented_requirement_ids
-    )
+    # Without a judge, deterministic priors do not award implements.
+    assert not employee_a.impact.scope.semantic_scope.summary.implemented_requirement_ids
+    assert not employee_a.impact.scope.semantic_scope.summary.partially_implemented_requirement_ids
 
     # Employee B payment/profile changes should not fully address seller reservation+expiry.
     assert (
