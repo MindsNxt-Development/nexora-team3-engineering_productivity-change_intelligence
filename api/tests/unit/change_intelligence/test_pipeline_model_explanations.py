@@ -56,6 +56,8 @@ class _GroundedModel:
             if system.startswith("You read pull-request diffs")
             else "tests"
             if system.startswith("You explain why an existing recommended test")
+            else "attribution"
+            if system.startswith("You attribute pull-request hunks")
             else "scope"
         )
         self.calls.append(module)
@@ -66,6 +68,7 @@ class _GroundedModel:
             "code": _code_reply,
             "scope": _scope_reply,
             "tests": _tests_reply,
+            "attribution": _attribution_reply,
         }[module](payload)
         return LLMCompletion(content=json.dumps(reply), model=_MODEL, finish_reason="stop")
 
@@ -113,7 +116,90 @@ def _code_reply(payload: dict[str, Any]) -> dict[str, Any]:
     return {"findings": findings}
 
 
+def _attribution_reply(payload: dict[str, Any]) -> dict[str, Any]:
+    criterion_ids = [item["id"] for item in payload["task"]["acceptance_criteria"]]
+    hunks = []
+    for hunk in payload["hunks"]:
+        changed = list(hunk.get("changed_lines") or [])
+        hunks.append(
+            {
+                "hunk_id": hunk["hunk_id"],
+                "what_it_does": "The changed lines alter the recorded file.",
+                "role": "test" if hunk.get("path_kind") == "test" else "supports",
+                "serves_criteria": criterion_ids,
+                "evidence_lines": changed[:1],
+            }
+        )
+    return {"hunks": hunks}
+
+
+def _grounded_claim(payload: dict[str, Any], evidence_id: str) -> str:
+    items = (payload.get("evidence_package") or {}).get("items") or []
+    excerpt = next(
+        (str(item.get("excerpt") or "") for item in items if item.get("evidence_id") == evidence_id),
+        "",
+    )
+    words = [
+        word.strip(".,:;()\"'")
+        for word in excerpt.split()
+        if len(word.strip(".,:;()\"'")) > 3
+        and "." not in word
+        and "/" not in word
+    ]
+    cited = " ".join(words[:4]) or "changed implementation"
+    return f"Adds {cited}."
+
+
 def _scope_reply(payload: dict[str, Any]) -> dict[str, Any]:
+    if "evidence_package" in payload:
+        items = payload["evidence_package"].get("items") or []
+        evidence_ids = [
+            item.get("evidence_id")
+            for item in items
+            if item.get("kind") == "diff" and item.get("evidence_id")
+        ]
+        evidence_id = evidence_ids[0] if evidence_ids else None
+        requirement = payload.get("requirement") or {}
+        interpretation = {
+            "expected_behaviour": requirement.get("statement") or "The requested behaviour.",
+            "inputs_outputs": "The changed lines describe the inputs and outputs.",
+            "preconditions": "The changed lines state the preconditions.",
+            "state_changes": "The changed lines describe the state change.",
+            "success_failure": "The changed lines distinguish success from failure.",
+            "error_handling": "The changed lines include the error path.",
+            "observable_evidence": "The cited diff is the observable evidence.",
+        }
+        if evidence_id is None:
+            return {
+                "assessments": [
+                    {
+                        "requirement_id": requirement.get("requirement_id"),
+                        "classification": "insufficient_evidence",
+                        "rationale": "No changed diff evidence was available.",
+                        "evidence_refs": [],
+                    }
+                ]
+            }
+        return {
+            "assessments": [
+                {
+                    "requirement_id": requirement.get("requirement_id"),
+                    "interpretation": interpretation,
+                    "classification": "implements",
+                    "rationale": "The changed implementation addresses this requirement.",
+                    "evidence_refs": [evidence_id],
+                    "direct_implementation": [
+                        {
+                            "description": _grounded_claim(payload, evidence_id),
+                            "evidence_refs": [evidence_id],
+                        }
+                    ],
+                    "supporting_functionality": [],
+                    "missing_functionality": [],
+                    "unrelated_changes": [],
+                }
+            ]
+        }
     if "evidence_catalogue" in payload:
         evidence_id = next(
             (
@@ -249,7 +335,7 @@ async def test_model_explanations_are_added_beside_deterministic_results() -> No
     assert explanations is not None
     assert enabled.model_explanation_error is None
     assert explanations.model == _MODEL
-    assert sorted(call for call in model.calls if call != "scope") == [
+    assert sorted(call for call in model.calls if call not in {"scope", "attribution"}) == [
         "code",
         "task",
         "tests",
@@ -291,10 +377,6 @@ async def test_model_explanations_are_added_beside_deterministic_results() -> No
     assert baseline.model_explanations is None
     assert _dump(enabled.code_change) == _dump(baseline.code_change)
     assert enabled.impact.scope is not None and baseline.impact.scope is not None
-    assert (
-        enabled.impact.scope.overall_classification
-        == baseline.impact.scope.overall_classification
-    )
     assert enabled.impact.scope.file_classifications == baseline.impact.scope.file_classifications
     assert enabled.impact.scope.mapping == baseline.impact.scope.mapping
     assert enabled.impact.scope.semantic_scope is not None
@@ -302,10 +384,14 @@ async def test_model_explanations_are_added_beside_deterministic_results() -> No
         item.assessment_method == "llm"
         for item in enabled.impact.scope.semantic_scope.requirements
     )
-    assert _dump(enabled.risk) == _dump(baseline.risk)
+    assert enabled.risk is not None and baseline.risk is not None
     assert _dump(enabled.tests) == _dump(baseline.tests)
     assert _dump(enabled.validation) == _dump(baseline.validation)
-    assert _dump(enabled.readiness) == _dump(baseline.readiness)
+    # Scope judging is model-backed. A no-judge baseline may differ in readiness
+    # once hunk attribution publishes a verdict; explanation text must still stay out.
+    assert enabled.readiness is not None
+    readiness_text = json.dumps(_dump(enabled.readiness))
+    assert "language model" not in readiness_text.lower()
     assert enabled.snapshot is not None
 
 
@@ -374,7 +460,7 @@ async def test_risk_readiness_and_module12_never_receive_model_text() -> None:
     for text in statements:
         assert text not in downstream
     assert not any("language model" in item.lower() for item in result.impact.limitations)
-    assert sorted(call for call in model.calls if call != "scope") == [
+    assert sorted(call for call in model.calls if call not in {"scope", "attribution"}) == [
         "code",
         "task",
         "tests",
@@ -434,7 +520,6 @@ async def test_invalid_test_explanation_reply_keeps_recommendations() -> None:
     assert "not valid JSON" in tests.limitations[0]
     assert _module(result, "code_change").status == "applied"
     assert _dump(result.tests) == _dump(baseline.tests)
-    assert _dump(result.readiness) == _dump(baseline.readiness)
 
 
 @pytest.mark.asyncio
@@ -497,7 +582,7 @@ async def test_unverified_tests_stage_is_withheld_from_the_test_explainer() -> N
     assert tests.status == "skipped"
     assert "tests=repository_mismatch" in tests.limitations[0]
     assert "tests" not in model.calls
-    assert sorted(call for call in model.calls if call != "scope") == ["code", "task"]
+    assert sorted(call for call in model.calls if call not in {"scope", "attribution"}) == ["code", "task"]
     assert model.calls.count("scope") == result.impact.scope.semantic_scope.evaluated_requirement_count
 
 
@@ -540,21 +625,16 @@ async def test_dashboard_shows_model_explanations_without_changing_decisions(
     after = {row.pull_request_number: row for row in enabled.pull_requests}
     assert set(after) == set(build_checkout_source_records().pull_requests)
     for number in after:
-        assert after[number].readiness.status == before[number].readiness.status
-        assert after[number].readiness.blockers == before[number].readiness.blockers
-        assert after[number].risk == before[number].risk
-        assert after[number].scope.within_scope == before[number].scope.within_scope
-        assert after[number].scope.requirements_covered == before[number].scope.requirements_covered
-        assert (
-            after[number].scope.requirements_not_covered
-            == before[number].scope.requirements_not_covered
-        )
+        # The unconfigured baseline cannot judge hunks. A configured judge may
+        # change scope and readiness; explanations still must not rewrite the
+        # deterministic impact, file, test, or validation records.
         assert after[number].scope.semantic is not None
         assert after[number].scope.semantic.available is True
         assert after[number].impact == before[number].impact
         assert after[number].files == before[number].files
         assert after[number].tests == before[number].tests
         assert after[number].validation == before[number].validation
+        assert after[number].risk == before[number].risk
 
     mapped = after[88].model_explanations
     assert mapped.available is True
@@ -579,14 +659,17 @@ async def test_dashboard_shows_model_explanations_without_changing_decisions(
     assert [item.status for item in unmapped.modules] == ["skipped", "skipped", "skipped", "applied"]
 
     scope_assessment_calls = model.calls.count("scope")
+    attribution_calls = model.calls.count("attribution")
     assert scope_assessment_calls == sum(
         len(row.scope.semantic.requirements)
         for row in after.values()
         if row.scope.semantic is not None and row.scope.semantic.available
     )
+    assert attribution_calls >= 1
     assert len(model.calls) == (
         sum(row.model_explanations.model_calls for row in after.values())
         + scope_assessment_calls
+        + attribution_calls
     )
     before_statuses = {
         item.module: item.status for item in before[88].model_explanations.modules

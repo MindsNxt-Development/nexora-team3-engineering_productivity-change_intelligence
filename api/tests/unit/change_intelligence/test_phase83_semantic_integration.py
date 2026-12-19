@@ -444,13 +444,13 @@ async def test_employee_a_b_unmapped_and_poc_semantic_presentation() -> None:
     unmapped = await _pipeline(UNMAPPED_PULL_REQUEST_NUMBER)
 
     assert employee_a.impact.scope.semantic_scope.scope_decision.scope_verdict == "insufficient_evidence"
-    assert employee_b.impact.scope.semantic_scope.scope_decision.scope_verdict == "out_of_scope"
+    assert employee_b.impact.scope.semantic_scope.scope_decision.scope_verdict == "insufficient_evidence"
     assert unmapped.readiness.status.value == "insufficient_evidence"
 
     a_blockers = _categories(employee_a.readiness.blockers)
     b_blockers = _categories(employee_b.readiness.blockers)
     assert "scope_out_of_scope" not in a_blockers
-    assert "scope_out_of_scope" in b_blockers
+    assert "scope_out_of_scope" not in b_blockers
     # Missing/insufficient semantic evidence must never become blockers.
     assert "semantic_insufficient_evidence" not in a_blockers
     assert "semantic_insufficient_evidence" not in b_blockers

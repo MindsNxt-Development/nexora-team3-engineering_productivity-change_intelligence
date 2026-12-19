@@ -347,9 +347,9 @@ async def test_employee_b_and_unmapped_do_not_regress() -> None:
     assert employee_b.impact.scope.overall_classification.value == "uncertain"
     assert employee_b.impact.scope.semantic_scope is not None
     assert employee_b.impact.scope.semantic_scope.scope_decision is not None
-    assert employee_b.impact.scope.semantic_scope.scope_decision.scope_verdict == "out_of_scope"
-    assert "scope_out_of_scope" in _categories(employee_b.readiness.blockers)
-    assert employee_b.readiness.status.value == "not_ready"
+    assert employee_b.impact.scope.semantic_scope.scope_decision.scope_verdict == "insufficient_evidence"
+    assert "scope_out_of_scope" not in _categories(employee_b.readiness.blockers)
+    assert employee_b.readiness.status.value != "ready"
     assert (
         employee_b.impact.scope.semantic_scope.overall_classification
         != OverallSemanticScopeClassification.FULLY_ADDRESSED

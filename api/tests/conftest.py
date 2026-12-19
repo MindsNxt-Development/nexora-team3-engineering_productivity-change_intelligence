@@ -35,6 +35,8 @@ def isolate_analytics_mode_from_dotenv(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("NVIDIA_API_KEY", "")
     monkeypatch.setenv("OPENAI_API_KEY", "")
     monkeypatch.setenv("GEMINI_API_KEY", "")
+    monkeypatch.setenv("CI_DATA_MODE", "mock")
+    monkeypatch.setenv("CI_TASK_PROVIDER", "mock")
 
 
 @pytest.fixture

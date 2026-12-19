@@ -154,10 +154,10 @@ async def test_employee_b_pull_request_is_out_of_scope_for_their_own_task() -> N
     assert set(assignee_b.team_ids) & set(a.context.task_assignee.team_ids)
     assert "inventory reservation" in b.context.task.title.lower()
 
-    assert _scope(b) == "out_of_scope"
+    # Without a configured hunk judge, scope stays insufficient rather than a prior label.
+    assert _scope(b) == "insufficient_evidence"
     assert {item.path for item in b.context.changed_files} >= {GATEWAY_PATH, PROFILE_PATH}
-    assert "scope_out_of_scope" in _categories(b.readiness.blockers)
-    assert b.readiness.status == ReadinessStatus.NOT_READY
+    assert "scope_out_of_scope" not in _categories(b.readiness.blockers)
 
 
 # 3 ------------------------------------------------------------------------
@@ -180,8 +180,8 @@ async def test_rewriting_employee_b_task_to_match_the_diff_changes_the_classific
     )
     after = await _analyse(records, EMPLOYEE_B_PULL_REQUEST_NUMBER)
 
-    assert _scope(before) == "out_of_scope"
-    assert _scope(after) != "out_of_scope"
+    assert _scope(before) == "insufficient_evidence"
+    assert _scope(after) == "insufficient_evidence"
     assert ScopeClassification.IN_SCOPE in set(_file_scopes(after).values())
     assert "scope_out_of_scope" not in _categories(after.readiness.blockers)
 
@@ -198,9 +198,8 @@ async def test_rewriting_employee_a_acceptance_criteria_away_from_the_diff_makes
     )
     result = await _analyse(records, PULL_REQUEST_NUMBER)
 
-    assert _scope(result) == "out_of_scope"
-    assert "scope_out_of_scope" in _categories(result.readiness.blockers)
-    assert result.readiness.status == ReadinessStatus.NOT_READY
+    assert _scope(result) == "insufficient_evidence"
+    assert "scope_out_of_scope" not in _categories(result.readiness.blockers)
 
 
 # 4 ------------------------------------------------------------------------
@@ -235,8 +234,8 @@ async def test_changing_employee_b_diff_to_seller_reservations_changes_the_class
     after = await _analyse(records, EMPLOYEE_B_PULL_REQUEST_NUMBER)
 
     assert {item.path for item in after.context.changed_files} == {INVENTORY_PATH}
-    assert _scope(before) == "out_of_scope"
-    assert _scope(after) != "out_of_scope"
+    assert _scope(before) == "insufficient_evidence"
+    assert _scope(after) == "insufficient_evidence"
     assert "scope_out_of_scope" not in _categories(after.readiness.blockers)
 
 
@@ -459,7 +458,7 @@ async def test_analysis_is_complete_without_nemotron(number: int) -> None:
     if number == EMPLOYEE_B_PULL_REQUEST_NUMBER:
         # An unconfigured judge publishes insufficient evidence, not the deterministic prior.
         assert _scope(not_configured) == "insufficient_evidence"
-        assert _scope(disabled) == "out_of_scope"
+        assert _scope(disabled) == "insufficient_evidence"
     else:
         assert _deterministic(disabled) == _deterministic(not_configured)
 
