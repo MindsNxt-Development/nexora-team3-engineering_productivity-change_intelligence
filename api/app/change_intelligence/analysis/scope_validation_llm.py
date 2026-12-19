@@ -297,21 +297,36 @@ def _hunk_citations(
     return citations
 
 
-def _baseline_excerpts_for(package) -> list[dict[str, str]]:
-    excerpts: list[dict[str, str]] = []
+def _baseline_excerpts_for(package, statement: str = "") -> list[dict[str, str]]:
+    """Minimal baseline excerpts for already-on-base checks.
+
+    Uses confirmed baseline-proof items, not only ``revision_role == "base"``.
+    Unchanged head excerpts can prove the same pre-existing behaviour.
+    """
+    from app.change_intelligence.analysis.scope_assessment_utils import (
+        _item_is_baseline_proof,
+        _requirement_distinctive_terms,
+    )
+
     if package is None:
-        return excerpts
+        return []
+    terms = _requirement_distinctive_terms(statement, package=package) if statement else set()
+    ranked: list[tuple[int, object]] = []
     for item in package.items:
-        if item.revision_role != "base":
+        if not _item_is_baseline_proof(item):
             continue
+        blob = f"{item.path} {item.symbol_name or ''} {item.excerpt or ''}".lower()
+        score = sum(1 for term in terms if term in blob)
+        ranked.append((score, item))
+    ranked.sort(key=lambda row: row[0], reverse=True)
+    excerpts: list[dict[str, str]] = []
+    for _, item in ranked[:6]:
         excerpts.append(
             {
                 "path": item.path,
-                "excerpt": item.excerpt[:800],
+                "excerpt": (item.excerpt or "")[:800],
             }
         )
-        if len(excerpts) >= 3:
-            break
     return excerpts
 
 
@@ -359,7 +374,7 @@ async def _assess_hunk_fulfilment(
             item.requirement_id,
             hunks=hunks,
             attributions=attributions,
-            baseline_excerpts=_baseline_excerpts_for(package),
+            baseline_excerpts=_baseline_excerpts_for(package, item.statement),
         )
         evidence["evidence_inspected"] = judged and bool(hunks)
         evidence_by_id[item.requirement_id] = evidence
@@ -1515,6 +1530,7 @@ async def _attribute_scope_hunks(
             packages.append(package)
             continue
         if package.requirement_id not in served:
+            packages.append(package)
             continue
         hunk_notes = [
             (

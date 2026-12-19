@@ -71,3 +71,36 @@ def test_python_and_text_search_find_reverse_callers() -> None:
     assert findings
     assert findings[0].confidence.value == "low"
     assert "text search" in findings[0].explanation
+
+
+def test_baseline_excerpts_include_unchanged_head_proof() -> None:
+    from app.change_intelligence.analysis.scope_validation_llm import _baseline_excerpts_for
+    from app.change_intelligence.schemas.requirement_evidence import (
+        EvidenceItemKind,
+        EvidenceNovelty,
+        EvidenceSelectionReason,
+        RequirementEvidencePackage,
+        RetrievedEvidenceItem,
+    )
+
+    package = RequirementEvidencePackage(
+        requirement_id="req:1",
+        statement="Inactive members cannot start a reserved session.",
+        source_kind="acceptance_criterion",
+        items=[
+            RetrievedEvidenceItem(
+                evidence_id="reqev-001",
+                kind=EvidenceItemKind.BASELINE_SOURCE,
+                path="src/members.py",
+                revision_role="head",
+                excerpt="def validate_member_active(member):\n    if not member.active:\n        raise InactiveMemberError()",
+                symbol_name="validate_member_active",
+                selection_reason=EvidenceSelectionReason.BASELINE_IMPLEMENTATION,
+                selection_explanation="Unchanged helper.",
+                novelty=EvidenceNovelty.UNCHANGED,
+            )
+        ],
+    )
+    excerpts = _baseline_excerpts_for(package, package.statement)
+    assert excerpts
+    assert excerpts[0]["path"] == "src/members.py"
