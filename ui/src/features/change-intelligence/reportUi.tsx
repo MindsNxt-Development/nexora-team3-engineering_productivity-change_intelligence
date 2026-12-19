@@ -152,17 +152,6 @@ export function semanticFulfilmentTone(classification: string | null | undefined
   }
 }
 
-/** Manager-facing tone for D1 completeness flags (null = unavailable). */
-export function completenessTone(value: boolean | null | undefined): Tone {
-  if (value === true) {
-    return "good";
-  }
-  if (value === false) {
-    return "warn";
-  }
-  return "neutral";
-}
-
 export function executionTone(label: string): Tone {
   const lower = label.toLowerCase();
   if (lower.includes("fail")) {

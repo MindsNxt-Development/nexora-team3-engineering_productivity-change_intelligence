@@ -1,4 +1,9 @@
-import type { PocDependencyEdge, PocPullRequest } from "@/types/changeIntelligence";
+import type {
+  PocDependencyEdge,
+  PocPullRequest,
+  PocSemanticEvidenceItemView,
+  PocSemanticRequirementView,
+} from "@/types/changeIntelligence";
 
 export type Readable = (value: string | null | undefined) => string;
 
@@ -398,28 +403,16 @@ export type PrimaryScopeDecision =
 export function primaryScopeDecision(
   semantic: PocPullRequest["scope"]["semantic"] | null | undefined,
 ): PrimaryScopeDecision {
-  if (!semantic?.available || !semantic.overall) {
-    return "insufficient_evidence";
+  const verdict = semantic?.scope_decision?.scope_verdict;
+  if (
+    verdict === "in_scope" ||
+    verdict === "partially_in_scope" ||
+    verdict === "out_of_scope" ||
+    verdict === "insufficient_evidence"
+  ) {
+    return verdict;
   }
-  switch (semantic.overall) {
-    case "fully_addressed":
-      // Includes all-already-implemented tasks (requested behaviour satisfied).
-      return "in_scope";
-    case "supporting_only":
-      // Legacy payloads: already-implemented-only must read as IN SCOPE.
-      return "in_scope";
-    case "partially_addressed":
-      return "partially_in_scope";
-    case "unsupported":
-    case "contradicted":
-      return "out_of_scope";
-    case "ambiguous":
-    case "insufficient_evidence":
-    case "not_evaluated":
-      return "insufficient_evidence";
-    default:
-      return "insufficient_evidence";
-  }
+  return "insufficient_evidence";
 }
 
 export function primaryScopeLabel(decision: PrimaryScopeDecision): string {
@@ -557,9 +550,9 @@ function legacySemanticFileScopeGroupsFallback(
 export function semanticFulfilmentLabel(classification: string): string {
   switch (classification) {
     case "implements":
-      return "In Scope — Implemented";
+      return "Implemented";
     case "modified":
-      return "In Scope — Modified";
+      return "Modified";
     case "partially_implements":
       return "Partially Completed";
     case "related_supporting":
@@ -610,6 +603,33 @@ export function scopeAcceptanceCriteria(
       (row.requirement_origin ?? "").trim().toLowerCase() === "inferred_from_task",
   );
   return inferred.length > 0 ? inferred : rows;
+}
+
+export interface ScopeDashboardMetrics {
+  total: number;
+  satisfied: number;
+  implementedInPr: number;
+  alreadyImplemented: number;
+  notCompleted: number;
+  unsatisfied: number;
+}
+
+/** Dashboard metrics derived only from recorded requirement classifications. */
+export function scopeDashboardMetrics(
+  counts: SemanticCriterionCounts,
+): ScopeDashboardMetrics {
+  const implementedInPr = counts.implemented + counts.modified;
+  const alreadyImplemented = counts.alreadyImplemented;
+  const satisfied = implementedInPr + alreadyImplemented;
+  const unsatisfied = Math.max(0, counts.total - satisfied);
+  return {
+    total: counts.total,
+    satisfied,
+    implementedInPr,
+    alreadyImplemented,
+    notCompleted: unsatisfied,
+    unsatisfied,
+  };
 }
 
 export function semanticCriterionCounts(
@@ -669,6 +689,674 @@ export function criterionDecisionExplanation(
     return concise;
   }
   return (requirement.explanation ?? "").trim();
+}
+
+const INTERPRETATION_PREAMBLE =
+  /^Interpreted expected behaviour:[\s\S]*?(?:\.\s+|\n+)(?=(?:The |This |Diff |Evidence |Pre-existing |Unchanged |Existing |Returning |Borrow))/i;
+
+const CONCLUSION_CUES = [
+  "The PR ",
+  "This PR ",
+  "Requirement-relevant behaviour",
+  "Diff evidence",
+  "Pre-existing behaviour",
+  "Already implemented",
+  "Evidence indicates",
+  "No evidence",
+  "Available evidence",
+  "The requirement",
+];
+
+function looksLikeInterpretationDump(text: string): boolean {
+  return (
+    /\.\s*\./.test(text) ||
+    /(?:^|[.]\s+)(?:The output is|The quantity requested|Inputs include|Failure occurs|Success occurs|Preconditions:)/i.test(
+      text,
+    )
+  );
+}
+
+function shortenConclusion(text: string): string {
+  if (text.length <= 280) {
+    return text;
+  }
+  const cut = text.slice(0, 277);
+  const breakAt = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("; "));
+  const shortened = (breakAt >= 80 ? cut.slice(0, breakAt + 1) : cut).trim();
+  return `${shortened}…`;
+}
+
+const INTERNAL_EXPLANATION_PATTERNS = [
+  /Recovered as already implemented before this PR from validated baseline\/pre-existing Phase-2 evidence after LLM assessment was unavailable or rejected\.?/gi,
+  /after LLM assessment was unavailable or rejected\.?/gi,
+  /validated baseline\/pre-existing Phase-2 evidence/gi,
+  /Baseline excerpts establish the distinctive expected behaviour without PR-introduced fulfilment\.?/gi,
+];
+
+function classificationFallbackExplanation(
+  classification: string,
+  statement?: string | null,
+): string {
+  switch (classification) {
+    case "implements":
+      return "This pull request implements the requested behaviour.";
+    case "modified":
+      return "This pull request changes pre-existing behaviour in a requirement-relevant way.";
+    case "related_supporting": {
+      const requested = (statement ?? "").trim().replace(/\.$/, "");
+      if (requested) {
+        return `${requested}. This behaviour is already present in the baseline implementation. This PR did not introduce this behaviour.`;
+      }
+      return "This behaviour was already present in the baseline implementation. This PR did not introduce this behaviour.";
+    }
+    case "partially_implements":
+      return "The available evidence shows only partial completion of the requested behaviour.";
+    case "not_implemented":
+      return "The requested behaviour was not completed.";
+    case "unrelated":
+      return "The analysed changes do not address this requirement.";
+    case "insufficient_evidence":
+    case "ambiguous":
+      return "Available evidence was not enough to confirm fulfilment; this is not proof that the behaviour is absent.";
+    default:
+      return "";
+  }
+}
+
+/** Business-facing conclusion text; does not invent fulfilment. */
+export function criterionConclusionExplanation(
+  requirement: PocSemanticRequirementView,
+): string {
+  let text = criterionDecisionExplanation(requirement);
+  if (!text) {
+    return classificationFallbackExplanation(
+      requirement.classification,
+      requirement.statement,
+    );
+  }
+  text = text
+    .replace(INTERPRETATION_PREAMBLE, "")
+    .replace(/\s*Evidence:\s*(?:reqev-[\w-]+(?:,\s*)?)+/gi, "")
+    .replace(/\s*Assessment semantics:\s*.+$/i, "");
+  for (const pattern of INTERNAL_EXPLANATION_PATTERNS) {
+    text = text.replace(pattern, " ");
+  }
+  text = text.replace(/\s+/g, " ").trim();
+  if (looksLikeInterpretationDump(text)) {
+    let cueAt = -1;
+    for (const cue of CONCLUSION_CUES) {
+      const index = text.indexOf(cue);
+      if (index >= 0 && (cueAt < 0 || index < cueAt)) {
+        cueAt = index;
+      }
+    }
+    if (cueAt > 0) {
+      text = text.slice(cueAt).trim();
+    }
+  }
+  if (!text) {
+    return classificationFallbackExplanation(
+      requirement.classification,
+      requirement.statement,
+    );
+  }
+  return shortenConclusion(text);
+}
+
+const INDIRECT_EVIDENCE_KINDS = new Set([
+  "dependency",
+  "dependency_relation",
+  "changed_symbol",
+  "symbol_change",
+  "lexical_overlap",
+]);
+
+const SOURCE_EVIDENCE_KINDS = new Set([
+  "diff",
+  "head_source",
+  "baseline_source",
+  "neighbour_context",
+  "assertion",
+  "test",
+]);
+
+const GENERIC_PRIMARY_TOKENS = new Set([
+  "member",
+  "members",
+  "book",
+  "books",
+  "loan",
+  "loans",
+  "user",
+  "users",
+  "order",
+  "item",
+  "items",
+  "successful",
+  "available",
+  "stock",
+  "capacity",
+  "copies",
+  "clear",
+  "current",
+]);
+
+const STOP_WORDS = new Set([
+  "a",
+  "an",
+  "the",
+  "of",
+  "to",
+  "for",
+  "and",
+  "or",
+  "must",
+  "not",
+  "be",
+  "is",
+  "are",
+  "can",
+  "should",
+  "with",
+  "from",
+  "that",
+  "this",
+  "when",
+  "each",
+  "into",
+]);
+
+function noveltyIsPreexisting(novelty: string | null | undefined): boolean {
+  const value = (novelty ?? "").trim().toLowerCase();
+  return value === "pre_existing" || value === "unchanged";
+}
+
+function classificationKeepsBaselineContext(classification: string): boolean {
+  return (
+    classification === "related_supporting" ||
+    classification === "modified" ||
+    classification === "partially_implements" ||
+    classification === "not_implemented"
+  );
+}
+
+function classificationHidesNoncoveringBaseline(classification: string): boolean {
+  return (
+    classification === "insufficient_evidence" ||
+    classification === "ambiguous" ||
+    classification === "unrelated" ||
+    classification === "related_supporting"
+  );
+}
+
+function normalizeEvidenceText(value: string | null | undefined): string {
+  return (value ?? "").replace(/\s+/g, " ").trim();
+}
+
+function excerptCitedAsDirect(
+  item: PocSemanticEvidenceItemView,
+  directEvidence: string[],
+): boolean {
+  if (directEvidence.length === 0) {
+    return true;
+  }
+  const excerpt = normalizeEvidenceText(item.excerpt);
+  if (!excerpt) {
+    return (item.role ?? "").trim().toLowerCase() === "direct";
+  }
+  const excerptPrefix = excerpt.slice(0, 80);
+  return directEvidence.some((entry) => {
+    const cited = normalizeEvidenceText(entry);
+    if (!cited) {
+      return false;
+    }
+    return cited.includes(excerptPrefix) || excerpt.includes(cited.slice(0, 80));
+  });
+}
+
+function tokenizeEvidenceText(value: string | null | undefined): string[] {
+  return (value ?? "")
+    .toLowerCase()
+    .split(/[^a-z0-9_]+/)
+    .flatMap((token) => token.split("_"))
+    .map((token) => token.trim())
+    .filter((token) => token.length > 2 && !STOP_WORDS.has(token));
+}
+
+function stemEvidenceToken(token: string): string {
+  let value = token.toLowerCase();
+  for (const suffix of [
+    "ations",
+    "ation",
+    "tions",
+    "tion",
+    "ments",
+    "ment",
+    "ings",
+    "ing",
+    "ies",
+    "ied",
+    "ers",
+    "er",
+    "ed",
+    "es",
+    "s",
+  ]) {
+    if (value.length - suffix.length >= 4 && value.endsWith(suffix)) {
+      value = value.slice(0, -suffix.length);
+      break;
+    }
+  }
+  if (value.endsWith("e") && value.length > 4) {
+    value = value.slice(0, -1);
+  }
+  return value;
+}
+
+function tokensMatch(left: string, right: string): boolean {
+  if (left === right) {
+    return true;
+  }
+  const leftStem = stemEvidenceToken(left);
+  const rightStem = stemEvidenceToken(right);
+  if (leftStem === rightStem && leftStem.length >= 4) {
+    return true;
+  }
+  const shorter = leftStem.length <= rightStem.length ? leftStem : rightStem;
+  const longer = leftStem.length <= rightStem.length ? rightStem : leftStem;
+  return shorter.length >= 4 && longer.startsWith(shorter);
+}
+
+function addedDiffSymbols(excerpt: string): string[] {
+  const names = new Set<string>();
+  for (const match of excerpt.matchAll(/^\+\s*(?:async\s+)?(?:def|class)\s+([A-Za-z_][\w]*)/gm)) {
+    names.add(match[1]);
+  }
+  return [...names];
+}
+
+export function evidenceSymbolName(item: PocSemanticEvidenceItemView): string | null {
+  const named = (item.symbol ?? "").trim();
+  if (named) {
+    return named;
+  }
+  const excerpt = item.excerpt ?? "";
+  const kind = (item.kind ?? "").trim().toLowerCase();
+  if (kind === "diff") {
+    const added = addedDiffSymbols(excerpt);
+    return added.length === 1 ? added[0] : null;
+  }
+  const defined =
+    /(?:^|\n)\s*(?:async\s+)?def\s+([A-Za-z_][\w]*)/.exec(excerpt) ??
+    /(?:^|\n)\s*class\s+([A-Za-z_][\w]*)/.exec(excerpt);
+  if (defined) {
+    return defined[1];
+  }
+  const inventoried = /Symbol '([^']+)'/.exec(excerpt);
+  return inventoried?.[1] ?? null;
+}
+
+export function evidenceLineRange(item: PocSemanticEvidenceItemView): string | null {
+  const start = item.start_line;
+  const end = item.end_line;
+  if (typeof start === "number" && start > 0) {
+    if (typeof end === "number" && end > start) {
+      return `Lines ${start}–${end}`;
+    }
+    return `Line ${start}`;
+  }
+  const hunk = /@@\s+-\d+(?:,\d+)?\s+\+(\d+)(?:,(\d+))?\s+@@/.exec(item.excerpt ?? "");
+  if (!hunk) {
+    return null;
+  }
+  const line = Number(hunk[1]);
+  const span = hunk[2] ? Number(hunk[2]) : 1;
+  if (!Number.isFinite(line) || line < 1) {
+    return null;
+  }
+  if (span > 1) {
+    return `Lines ${line}–${line + span - 1}`;
+  }
+  return `Line ${line}`;
+}
+
+export function evidenceSourceUrl(item: PocSemanticEvidenceItemView): string | null {
+  const url = (item.source_url ?? item.html_url ?? "").trim();
+  return /^https?:\/\//i.test(url) ? url : null;
+}
+
+/** Short preview of an existing excerpt; does not invent source text. */
+export function conciseEvidenceExcerpt(
+  excerpt: string | null | undefined,
+  maxLines = 8,
+): string {
+  const lines = (excerpt ?? "").replace(/\s+$/g, "").split("\n");
+  if (lines.length <= maxLines) {
+    return lines.join("\n");
+  }
+  return `${lines.slice(0, maxLines).join("\n")}\n…`;
+}
+
+export function evidenceOriginLabel(item: PocSemanticEvidenceItemView): string {
+  const kind = (item.kind ?? "").trim().toLowerCase();
+  if (kind === "diff") {
+    return "PR diff";
+  }
+  if ((item.novelty ?? "").trim().toLowerCase() === "introduced_by_pr") {
+    return "Changed in this PR";
+  }
+  if (kind === "baseline_source" || noveltyIsPreexisting(item.novelty)) {
+    return "Pre-existing baseline";
+  }
+  if (kind === "head_source") {
+    return "Current source";
+  }
+  if (kind === "assertion" || kind === "test") {
+    return "Test assertion";
+  }
+  return "Direct evidence";
+}
+
+function itemIsDisplayableEvidence(item: PocSemanticEvidenceItemView): boolean {
+  const kind = (item.kind ?? "").trim().toLowerCase();
+  if (INDIRECT_EVIDENCE_KINDS.has(kind)) {
+    return false;
+  }
+  if (kind && !SOURCE_EVIDENCE_KINDS.has(kind)) {
+    return false;
+  }
+  return Boolean((item.excerpt ?? "").trim() || (item.path ?? "").trim());
+}
+
+function evidenceKindRank(kind: string): number {
+  switch (kind) {
+    case "baseline_source":
+      return 6;
+    case "head_source":
+      return 5;
+    case "assertion":
+      return 5;
+    case "diff":
+      return 4;
+    case "neighbour_context":
+      return 3;
+    case "test":
+      return 2;
+    default:
+      return 1;
+  }
+}
+
+function requirementMatchText(requirement: PocSemanticRequirementView): string {
+  return [requirement.statement, requirement.expected_behaviour, ...(requirement.symbols ?? [])]
+    .filter(Boolean)
+    .join(" ");
+}
+
+function evidenceRelevanceScore(
+  item: PocSemanticEvidenceItemView,
+  requirement: PocSemanticRequirementView,
+  citedDirect: string[],
+): number {
+  const kind = (item.kind ?? "").trim().toLowerCase();
+  const role = (item.role ?? "").trim().toLowerCase();
+  const classification = requirement.classification;
+  const symbol = evidenceSymbolName(item);
+  let score = evidenceKindRank(kind);
+  if (role === "direct") {
+    score += 12;
+  }
+  if (symbol && (requirement.symbols ?? []).includes(symbol)) {
+    score += 40;
+  }
+  if (citedDirect.length > 0 && excerptCitedAsDirect(item, citedDirect)) {
+    score += 24;
+  }
+  const requirementTokens = tokenizeEvidenceText(requirementMatchText(requirement)).filter(
+    (token) => !GENERIC_PRIMARY_TOKENS.has(token),
+  );
+  const leadTokens = tokenizeEvidenceText(requirement.statement)
+    .filter((token) => !GENERIC_PRIMARY_TOKENS.has(token))
+    .slice(0, 3);
+  const symbolTokens = tokenizeEvidenceText(symbol);
+  const excerptTokens = tokenizeEvidenceText(item.excerpt);
+  const matched = new Set<string>();
+  for (const token of requirementTokens) {
+    if (symbolTokens.some((candidate) => tokensMatch(token, candidate))) {
+      matched.add(token);
+      score += 16;
+    } else if (excerptTokens.some((candidate) => tokensMatch(token, candidate))) {
+      matched.add(token);
+      score += 4;
+    }
+  }
+  if (leadTokens.some((token) => symbolTokens.some((candidate) => tokensMatch(token, candidate)))) {
+    score += 18;
+  }
+  const primaryToken = leadTokens.find((token) => !GENERIC_PRIMARY_TOKENS.has(token));
+  if (
+    primaryToken &&
+    symbolTokens.some((candidate) => tokensMatch(primaryToken, candidate))
+  ) {
+    score += 36;
+  }
+  if (classificationKeepsBaselineContext(classification) && noveltyIsPreexisting(item.novelty)) {
+    score += 18;
+  }
+  if (
+    (classification === "implements" || classification === "modified") &&
+    ((item.novelty ?? "").trim().toLowerCase() === "introduced_by_pr" || kind === "diff")
+  ) {
+    score += 16;
+  }
+  if (
+    classification === "related_supporting" &&
+    (item.novelty ?? "").trim().toLowerCase() === "introduced_by_pr"
+  ) {
+    score -= 18;
+  }
+  if (kind === "neighbour_context") {
+    score -= 4;
+  }
+  return score;
+}
+
+function evidenceGroupKey(item: PocSemanticEvidenceItemView): string {
+  const path = (item.path ?? "").trim();
+  const symbol = evidenceSymbolName(item) ?? "";
+  const kind = (item.kind ?? "").trim().toLowerCase();
+  if (kind === "assertion" || kind === "test") {
+    return `assertion|${normalizeEvidenceText(item.excerpt)}`;
+  }
+  if (kind === "diff") {
+    return `diff|${path}`;
+  }
+  if (symbol) {
+    return `symbol|${path}|${symbol}`;
+  }
+  return `excerpt|${path}|${normalizeEvidenceText(item.excerpt).slice(0, 80)}`;
+}
+
+/**
+ * Strongest distinct evidence for the recorded classification.
+ * Duplicate symbols, helper neighbours, and inventory rows are dropped.
+ */
+export function directScopeEvidenceItems(
+  requirement: PocSemanticRequirementView,
+): PocSemanticEvidenceItemView[] {
+  const allowedPaths = new Set(
+    (requirement.files ?? []).map((path) => path.trim()).filter(Boolean),
+  );
+  const items = requirement.evidence_items ?? [];
+  const citedDirect = (requirement.direct_evidence ?? []).filter((entry) => entry.trim());
+  const hasAssertion = items.some(
+    (item) => (item.kind ?? "").trim().toLowerCase() === "assertion",
+  );
+  const ranked: Array<{ item: PocSemanticEvidenceItemView; score: number }> = [];
+
+  for (const item of items) {
+    if (!itemIsDisplayableEvidence(item)) {
+      continue;
+    }
+    const kind = (item.kind ?? "").trim().toLowerCase();
+    if (kind === "test" && hasAssertion) {
+      continue;
+    }
+    if (
+      classificationHidesNoncoveringBaseline(requirement.classification) &&
+      noveltyIsPreexisting(item.novelty) &&
+      (kind === "baseline_source" || kind === "neighbour_context" || kind === "head_source") &&
+      requirement.classification !== "related_supporting"
+    ) {
+      continue;
+    }
+    const path = (item.path ?? "").trim();
+    if (allowedPaths.size > 0 && path && !allowedPaths.has(path)) {
+      continue;
+    }
+    ranked.push({
+      item,
+      score: evidenceRelevanceScore(item, requirement, citedDirect),
+    });
+  }
+
+  ranked.sort((left, right) => {
+    if (right.score !== left.score) {
+      return right.score - left.score;
+    }
+    return evidenceKindRank((right.item.kind ?? "").toLowerCase()) -
+      evidenceKindRank((left.item.kind ?? "").toLowerCase());
+  });
+
+  const bestByGroup = new Map<string, { item: PocSemanticEvidenceItemView; score: number }>();
+  for (const entry of ranked) {
+    const key = evidenceGroupKey(entry.item);
+    const current = bestByGroup.get(key);
+    if (!current || entry.score > current.score) {
+      bestByGroup.set(key, entry);
+    }
+  }
+
+  const grouped = [...bestByGroup.values()].sort((left, right) => right.score - left.score);
+  if (grouped.length === 0) {
+    return [];
+  }
+  const primaryToken = tokenizeEvidenceText(requirement.statement).find(
+    (token) => !GENERIC_PRIMARY_TOKENS.has(token),
+  );
+  const primaryMatches =
+    primaryToken
+      ? grouped.filter((entry) => {
+          const symbolTokens = tokenizeEvidenceText(evidenceSymbolName(entry.item));
+          return symbolTokens.some((candidate) => tokensMatch(primaryToken, candidate));
+        })
+      : [];
+  const pool = primaryMatches.length > 0 ? primaryMatches : grouped;
+  const bestScore = pool[0].score;
+  const hasFunctionSource = pool.some((entry) => {
+    const kind = (entry.item.kind ?? "").trim().toLowerCase();
+    return kind === "head_source" || kind === "baseline_source" || kind === "neighbour_context";
+  });
+  const selected = pool
+    .filter((entry, index) => {
+      const kind = (entry.item.kind ?? "").trim().toLowerCase();
+      if (kind === "assertion" || kind === "test") {
+        return true;
+      }
+      if (
+        kind === "diff" &&
+        hasFunctionSource &&
+        requirement.classification !== "insufficient_evidence" &&
+        requirement.classification !== "ambiguous"
+      ) {
+        return false;
+      }
+      if (index === 0) {
+        return true;
+      }
+      return entry.score >= Math.max(24, bestScore - 18);
+    })
+    .slice(0, 4)
+    .map((entry) => entry.item);
+  for (const entry of grouped) {
+    const kind = (entry.item.kind ?? "").trim().toLowerCase();
+    if (
+      (kind === "assertion" || kind === "test") &&
+      !selected.includes(entry.item)
+    ) {
+      selected.push(entry.item);
+    }
+  }
+  return selected;
+}
+
+export function directScopeEvidenceFallback(requirement: PocSemanticRequirementView): string[] {
+  if (directScopeEvidenceItems(requirement).length > 0) {
+    return [];
+  }
+  return [...(requirement.direct_evidence ?? [])].filter((item) => item.trim());
+}
+
+export function evidenceSupportExplanation(
+  item: PocSemanticEvidenceItemView,
+  classification: string,
+): string | null {
+  const note = (item.note ?? "").trim();
+  if (
+    note &&
+    !/not fulfilment proof|discovery only|phase-2|llm assessment|recovered as/i.test(note)
+  ) {
+    return note;
+  }
+  const origin = evidenceOriginLabel(item);
+  const symbol = evidenceSymbolName(item);
+  const subject = symbol ? `${symbol}()` : "This excerpt";
+  if (origin === "PR diff" || origin === "Changed in this PR") {
+    return `${subject} is the pull-request change cited for this conclusion.`;
+  }
+  if (origin === "Pre-existing baseline" || classification === "related_supporting") {
+    return `${subject} was already present before this pull request.`;
+  }
+  if (classification === "implements" || classification === "modified") {
+    return `${subject} is cited as direct evidence for the recorded conclusion.`;
+  }
+  return null;
+}
+
+export function criterionBehaviourNotes(items: string[]): string[] {
+  return items.filter((item) => {
+    const text = item.trim();
+    if (!text || text.length > 240) {
+      return false;
+    }
+    return !/^(?:Pre-existing behaviour in |@@ |def |class )/i.test(text);
+  });
+}
+
+/** File names to show when no acceptance criteria or requirements were returned. */
+export function scopeFallbackFileNames(
+  semantic: PocPullRequest["scope"]["semantic"] | null | undefined,
+): string[] {
+  const names: string[] = [];
+  const seen = new Set<string>();
+  const add = (path: string | null | undefined) => {
+    const trimmed = (path ?? "").trim();
+    if (!trimmed || seen.has(trimmed)) {
+      return;
+    }
+    seen.add(trimmed);
+    names.push(trimmed);
+  };
+  for (const requirement of semantic?.requirements ?? []) {
+    for (const path of requirement.files ?? []) {
+      add(path);
+    }
+  }
+  const groups = semanticFileScopeGroups(semantic);
+  for (const path of [...groups.in_scope, ...groups.partially_in_scope, ...groups.out_of_scope]) {
+    add(path);
+  }
+  return names;
 }
 
 export function criterionExpectedBehaviour(
@@ -731,19 +1419,6 @@ export function evidenceNoveltyLabel(novelty: string | null | undefined): string
       return label.charAt(0).toUpperCase() + label.slice(1);
     }
   }
-}
-
-/** D1 completeness flag → Complete / Incomplete / Not available. */
-export function completenessIndicatorLabel(
-  value: boolean | null | undefined,
-): "Complete" | "Incomplete" | "Not available" {
-  if (value === true) {
-    return "Complete";
-  }
-  if (value === false) {
-    return "Incomplete";
-  }
-  return "Not available";
 }
 
 const SCOPE_REQUIREMENT_SORT_ORDER: Record<string, number> = {
@@ -834,7 +1509,7 @@ export function scopeAnswerBanner(
   if (decision === "insufficient_evidence") {
     return {
       headline: "Evidence is insufficient to judge whether requested behaviour was implemented.",
-      detail: `${distribution} Incomplete retrieval or baseline comparison means absence is not proven.`,
+      detail: `${distribution} Missing evidence is not proof that the behaviour is absent.`,
     };
   }
   if (decision === "out_of_scope") {
@@ -884,31 +1559,10 @@ export function criterionEvidenceGuidance(
 ): string | null {
   const classification = requirement.classification;
   if (classification === "insufficient_evidence" || classification === "ambiguous") {
-    const bits: string[] = [];
-    const retrieval = requirement.retrieval_complete;
-    const baseline = requirement.baseline_complete;
-    if (retrieval === false) {
-      bits.push("repository evidence retrieval was incomplete");
-    } else if (retrieval == null) {
-      bits.push("repository evidence completeness was not available");
+    if (requirement.baseline_candidate_inspection_complete === false) {
+      return "Relevant baseline behaviour has not been fully inspected. Missing evidence is not proof that the behaviour is absent.";
     }
-    if (baseline === false) {
-      bits.push("baseline comparison was incomplete or unavailable");
-    } else if (baseline == null) {
-      bits.push("baseline completeness was not available");
-    }
-    const missing = (requirement.missing_evidence ?? []).filter(Boolean);
-    const limits = (requirement.limitations ?? []).filter(Boolean);
-    // Prefer short missing-evidence notes; fall back to a single limitation line.
-    if (missing.length > 0) {
-      bits.push(`missing evidence: ${missing.slice(0, 2).join("; ")}`);
-    } else if (limits.length > 0) {
-      bits.push(limits[0]);
-    }
-    if (bits.length === 0) {
-      return "Available evidence was not enough to confirm fulfilment; this is not proof that the behaviour is absent.";
-    }
-    return `Could not establish fulfilment because ${bits.join("; ")}. Incomplete evidence is not proof of absence.`;
+    return "Available evidence was not enough to confirm fulfilment; this is not proof that the behaviour is absent.";
   }
   if (classification === "not_implemented") {
     const missing = (

@@ -14,6 +14,14 @@ import {
   primaryScopeDecision,
   primaryScopeLabel,
   semanticFileScopeGroups,
+  semanticFulfilmentLabel,
+  scopeDashboardMetrics,
+  semanticCriterionCounts,
+  directScopeEvidenceItems,
+  criterionEvidenceGuidance,
+  criterionConclusionExplanation,
+  conciseEvidenceExcerpt,
+  evidenceSourceUrl,
   riskFactors,
   riskLabel,
   summarizeRecommendation,
@@ -270,21 +278,41 @@ describe("recommendation, impact and risk summaries", () => {
     expect(riskLabel("ci_validation", true)).toBe("CI validation");
   });
 
-  it("maps semantic overall to the primary scope decision without using lexical labels", () => {
-    expect(primaryScopeDecision({ available: true, overall: "fully_addressed", summary: null, requirements: [] })).toBe(
-      "in_scope",
-    );
-    expect(primaryScopeDecision({ available: true, overall: "partially_addressed", summary: null, requirements: [] })).toBe(
-      "partially_in_scope",
-    );
-    expect(primaryScopeDecision({ available: true, overall: "unsupported", summary: null, requirements: [] })).toBe(
-      "out_of_scope",
-    );
-    expect(primaryScopeDecision({ available: true, overall: "ambiguous", summary: null, requirements: [] })).toBe(
-      "insufficient_evidence",
-    );
+  it("maps the published scope decision without using lexical labels", () => {
     expect(
-      primaryScopeDecision({ available: true, overall: "insufficient_evidence", summary: null, requirements: [] }),
+      primaryScopeDecision({
+        available: true,
+        overall: "fully_addressed",
+        summary: null,
+        requirements: [],
+        scope_decision: { scope_verdict: "in_scope" },
+      }),
+    ).toBe("in_scope");
+    expect(
+      primaryScopeDecision({
+        available: true,
+        overall: "partially_addressed",
+        summary: null,
+        requirements: [],
+        scope_decision: { scope_verdict: "partially_in_scope" },
+      }),
+    ).toBe("partially_in_scope");
+    expect(
+      primaryScopeDecision({
+        available: true,
+        overall: "unsupported",
+        summary: null,
+        requirements: [],
+        scope_decision: { scope_verdict: "out_of_scope" },
+      }),
+    ).toBe("out_of_scope");
+    expect(
+      primaryScopeDecision({
+        available: true,
+        overall: "fully_addressed",
+        summary: null,
+        requirements: [],
+      }),
     ).toBe("insufficient_evidence");
     expect(primaryScopeDecision(null)).toBe("insufficient_evidence");
     expect(primaryScopeLabel("in_scope")).toBe("In Scope");
@@ -442,5 +470,451 @@ describe("recommendation, impact and risk summaries", () => {
     expect(groups.out_of_scope).toEqual(["app/services/cart_service.py"]);
     expect(groups.in_scope).not.toContain("README.md");
     expect(groups.in_scope).not.toContain("app/api/wishlist.py");
+  });
+});
+
+describe("scope validation presentation helpers", () => {
+  it("maps backend classifications to business labels without inferring from files", () => {
+    expect(semanticFulfilmentLabel("implements")).toBe("Implemented");
+    expect(semanticFulfilmentLabel("modified")).toBe("Modified");
+    expect(semanticFulfilmentLabel("related_supporting")).toBe("Already Implemented");
+    expect(semanticFulfilmentLabel("partially_implements")).toBe("Partially Completed");
+    expect(semanticFulfilmentLabel("not_implemented")).toBe("Not Completed");
+    expect(semanticFulfilmentLabel("unrelated")).toBe("Out of Scope");
+    expect(semanticFulfilmentLabel("insufficient_evidence")).toBe("Insufficient Evidence");
+  });
+
+  it("derives dashboard metrics from recorded classifications", () => {
+    const metrics = scopeDashboardMetrics({
+      total: 4,
+      implemented: 2,
+      modified: 0,
+      partiallyImplemented: 0,
+      notImplemented: 0,
+      insufficientEvidence: 0,
+      alreadyImplemented: 2,
+      outOfScope: 0,
+      contradicts: 0,
+    });
+    expect(metrics).toEqual({
+      total: 4,
+      satisfied: 4,
+      implementedInPr: 2,
+      alreadyImplemented: 2,
+      notCompleted: 0,
+      unsatisfied: 0,
+    });
+    expect(semanticCriterionCounts(null).total).toBe(0);
+  });
+
+  it("keeps pre-existing baseline evidence and drops neighbouring or dependency noise", () => {
+    const items = directScopeEvidenceItems({
+      statement: "Inactive members must not borrow books.",
+      classification: "related_supporting",
+      certainty: "medium",
+      explanation: "Already present.",
+      supported_behaviours: [],
+      unsupported_behaviours: [],
+      files: ["app/members.py"],
+      symbols: [],
+      direct_evidence: [],
+      indirect_evidence: [],
+      missing_evidence: [],
+      evidence_items: [
+        {
+          kind: "baseline_source",
+          role: "supporting",
+          path: "app/members.py",
+          symbol: "validate_member_active",
+          excerpt: "raise InactiveMemberError(member_id)",
+          novelty: "unchanged",
+        },
+        {
+          kind: "neighbour_context",
+          role: "supporting",
+          path: "app/members.py",
+          symbol: "get_loan",
+          excerpt: "def get_loan(...)",
+          novelty: "unchanged",
+        },
+        {
+          kind: "dependency",
+          role: "supporting",
+          path: "app/loans.py",
+          excerpt: "changed component",
+          novelty: "unknown",
+        },
+      ],
+    });
+    expect(items.map((item) => item.symbol)).toEqual(["validate_member_active"]);
+  });
+
+  it("prefers backend direct-evidence citations over supplementary package items", () => {
+    const items = directScopeEvidenceItems({
+      statement: "Checkout calls inventory reservation for each order line.",
+      classification: "related_supporting",
+      certainty: "medium",
+      explanation: "Already present.",
+      supported_behaviours: [],
+      unsupported_behaviours: [],
+      files: ["shopcore/checkout.py", "shopcore/inventory.py"],
+      symbols: [],
+      direct_evidence: [
+        'def checkout(order_id):\n    return {"order_id": order_id, "status": "pending_payment"}',
+        'Assertion: assert checkout("order-1") is not None',
+      ],
+      indirect_evidence: [],
+      missing_evidence: [],
+      evidence_items: [
+        {
+          kind: "baseline_source",
+          role: "direct",
+          path: "shopcore/checkout.py",
+          excerpt: 'def checkout(order_id):\n    return {"order_id": order_id, "status": "pending_payment"}',
+          novelty: "pre_existing",
+        },
+        {
+          kind: "baseline_source",
+          role: "supporting",
+          path: "shopcore/inventory.py",
+          excerpt: "def available(sku):\n    return STOCK_LEVELS.get(sku, 0)",
+          novelty: "unchanged",
+        },
+        {
+          kind: "diff",
+          role: "direct",
+          path: "shopcore/checkout.py",
+          excerpt: "@@ -1,2 +1,8 @@\n-def checkout(order_id):",
+          novelty: "introduced_by_pr",
+        },
+        {
+          kind: "assertion",
+          role: "direct",
+          excerpt: 'assert checkout("order-1") is not None',
+          note: "Assertion associated with this acceptance criterion.",
+        },
+      ],
+    });
+    expect(items.map((item) => item.kind)).toEqual(["baseline_source", "assertion"]);
+  });
+
+  it("shortens long conclusion text without changing the classification", () => {
+    const text = criterionConclusionExplanation({
+      statement: "A member can borrow a maximum of 3 active books.",
+      classification: "implements",
+      certainty: "medium",
+      explanation: "x".repeat(400),
+      decision_explanation: `${"Limit is enforced in borrow_book. ".repeat(20)}`,
+      supported_behaviours: [],
+      unsupported_behaviours: [],
+      files: ["app/loans.py"],
+      symbols: [],
+      direct_evidence: [],
+      indirect_evidence: [],
+      missing_evidence: [],
+    });
+    expect(text.length).toBeLessThanOrEqual(281);
+    expect(text.endsWith("…")).toBe(true);
+  });
+
+  it("selects the return_book baseline excerpt and drops unrelated helper copies", () => {
+    const items = directScopeEvidenceItems({
+      statement: "Returning a book should restore borrowing capacity.",
+      classification: "related_supporting",
+      certainty: "medium",
+      explanation: "Already present.",
+      supported_behaviours: [],
+      unsupported_behaviours: [],
+      files: ["app/books.py", "app/loans.py", "app/members.py"],
+      symbols: [],
+      direct_evidence: [],
+      indirect_evidence: [],
+      missing_evidence: [],
+      evidence_items: [
+        {
+          kind: "baseline_source",
+          role: "supporting",
+          path: "app/loans.py",
+          excerpt: "def borrow_book(conn):\n    reduce available copies",
+          novelty: "pre_existing",
+        },
+        {
+          kind: "neighbour_context",
+          role: "supporting",
+          path: "app/loans.py",
+          excerpt: "def return_book(conn):\n    mark the loan as returned",
+          novelty: "unchanged",
+        },
+        {
+          kind: "baseline_source",
+          role: "supporting",
+          path: "app/books.py",
+          excerpt: "def adjust_available_copies(conn):\n    change copies",
+          novelty: "unchanged",
+        },
+        {
+          kind: "baseline_source",
+          role: "supporting",
+          path: "app/loans.py",
+          excerpt: "def get_loan(conn, loan_id):\n    retrieve a loan",
+          novelty: "unchanged",
+        },
+        {
+          kind: "neighbour_context",
+          role: "supporting",
+          path: "app/members.py",
+          excerpt: "def validate_member_active(conn):\n    confirm member is active",
+          novelty: "unchanged",
+        },
+        {
+          kind: "diff",
+          role: "direct",
+          path: "app/loans.py",
+          excerpt: "@@ -11,6 +11,7 @@\n+MAX_ACTIVE_LOANS_PER_MEMBER = 3",
+          novelty: "introduced_by_pr",
+        },
+      ],
+    });
+    expect(items.map((item) => item.excerpt)).toEqual([
+      "def return_book(conn):\n    mark the loan as returned",
+    ]);
+  });
+
+  it("prefers the reservation function over a neighbouring available() helper", () => {
+    const items = directScopeEvidenceItems({
+      statement: "A successful reservation decrements available stock.",
+      classification: "implements",
+      certainty: "medium",
+      explanation: "Implemented by reserve.",
+      supported_behaviours: [],
+      unsupported_behaviours: [],
+      files: ["shopcore/inventory.py", "shopcore/checkout.py"],
+      symbols: [],
+      direct_evidence: [
+        "@@ -1,5 +1,20 @@\n def available(sku):\n+def reserve(order_id, lines):",
+        "def reserve(order_id, lines):\n    STOCK_LEVELS[line.sku] -= line.quantity",
+      ],
+      indirect_evidence: [],
+      missing_evidence: [],
+      evidence_items: [
+        {
+          kind: "diff",
+          role: "direct",
+          path: "shopcore/inventory.py",
+          excerpt:
+            "@@ -1,5 +1,20 @@\n def available(sku):\n     return STOCK_LEVELS.get(sku, 0)\n+def reserve(order_id, lines):\n+    STOCK_LEVELS[line.sku] -= line.quantity",
+          novelty: "introduced_by_pr",
+        },
+        {
+          kind: "head_source",
+          role: "direct",
+          path: "shopcore/inventory.py",
+          excerpt: "def reserve(order_id, lines):\n    STOCK_LEVELS[line.sku] -= line.quantity",
+          novelty: "introduced_by_pr",
+        },
+        {
+          kind: "baseline_source",
+          role: "direct",
+          path: "shopcore/inventory.py",
+          excerpt: "def available(sku):\n    return STOCK_LEVELS.get(sku, 0)",
+          novelty: "unchanged",
+        },
+      ],
+    });
+    expect(items.map((item) => item.excerpt)).toEqual([
+      "def reserve(order_id, lines):\n    STOCK_LEVELS[line.sku] -= line.quantity",
+    ]);
+  });
+
+  it("does not treat a generic noun as the primary evidence symbol", () => {
+    const items = directScopeEvidenceItems({
+      statement: "A member can borrow a maximum of 3 active books.",
+      classification: "implements",
+      certainty: "medium",
+      explanation: "Limit enforced in borrow_book.",
+      supported_behaviours: [],
+      unsupported_behaviours: [],
+      files: ["app/loans.py", "app/members.py"],
+      symbols: [],
+      direct_evidence: [],
+      indirect_evidence: [],
+      missing_evidence: [],
+      evidence_items: [
+        {
+          kind: "head_source",
+          role: "direct",
+          path: "app/loans.py",
+          excerpt: "def borrow_book(conn):\n    enforce the active loan limit",
+          novelty: "introduced_by_pr",
+        },
+        {
+          kind: "baseline_source",
+          role: "supporting",
+          path: "app/members.py",
+          excerpt: "def validate_member_active(conn):\n    confirm member is active",
+          novelty: "unchanged",
+        },
+      ],
+    });
+    expect(items.map((item) => item.excerpt)).toEqual([
+      "def borrow_book(conn):\n    enforce the active loan limit",
+    ]);
+  });
+
+  it("shows inspected PR-change evidence for insufficient evidence and hides non-covering helpers", () => {
+    const items = directScopeEvidenceItems({
+      statement: "A patron may hold a maximum of 3 active loans.",
+      classification: "insufficient_evidence",
+      certainty: "low",
+      explanation: "Evidence is incomplete.",
+      supported_behaviours: [],
+      unsupported_behaviours: [],
+      files: [],
+      symbols: [],
+      direct_evidence: [],
+      indirect_evidence: [],
+      missing_evidence: ["Relevant baseline behaviour has not been fully inspected."],
+      evidence_items: [
+        {
+          kind: "diff",
+          role: "direct",
+          path: "app/catalogue.py",
+          excerpt: "@@ -1,4 +1,8 @@\n+    needle = query.strip().lower()",
+          novelty: "introduced_by_pr",
+        },
+        {
+          kind: "baseline_source",
+          role: "supporting",
+          path: "app/catalogue.py",
+          symbol: "adjust_available_copies",
+          excerpt: "def adjust_available_copies(item, delta):\n    return item",
+          novelty: "unchanged",
+        },
+      ],
+    });
+    expect(items.map((item) => item.kind)).toEqual(["diff"]);
+    expect(
+      criterionEvidenceGuidance({
+        statement: "A patron may hold a maximum of 3 active loans.",
+        classification: "insufficient_evidence",
+        certainty: "low",
+        explanation: "Evidence is incomplete.",
+        supported_behaviours: [],
+        unsupported_behaviours: [],
+        files: [],
+        symbols: [],
+        direct_evidence: [],
+        indirect_evidence: [],
+        missing_evidence: [],
+        baseline_candidate_inspection_complete: false,
+      }),
+    ).toBe(
+      "Relevant baseline behaviour has not been fully inspected. Missing evidence is not proof that the behaviour is absent.",
+    );
+  });
+
+  it("keeps genuine covering baseline evidence for already-implemented results", () => {
+    const items = directScopeEvidenceItems({
+      statement: "Returning a loan should restore borrowing capacity.",
+      classification: "related_supporting",
+      certainty: "medium",
+      explanation: "Already present.",
+      supported_behaviours: [],
+      unsupported_behaviours: [],
+      files: ["app/circulation.py"],
+      symbols: [],
+      direct_evidence: [],
+      indirect_evidence: [],
+      missing_evidence: [],
+      evidence_items: [
+        {
+          kind: "baseline_source",
+          role: "supporting",
+          path: "app/circulation.py",
+          symbol: "return_item",
+          excerpt: "def return_item(conn):\n    mark the loan as returned",
+          novelty: "unchanged",
+        },
+      ],
+    });
+    expect(items.map((item) => item.symbol)).toEqual(["return_item"]);
+  });
+
+  it("strips internal recovery diagnostics from the user-facing conclusion", () => {
+    const text = criterionConclusionExplanation({
+      statement: "Returning a book should restore borrowing capacity.",
+      classification: "related_supporting",
+      certainty: "medium",
+      explanation:
+        "Recovered as already implemented before this PR from validated baseline/pre-existing Phase-2 evidence after LLM assessment was unavailable or rejected.",
+      decision_explanation:
+        "Recovered as already implemented before this PR from validated baseline/pre-existing Phase-2 evidence after LLM assessment was unavailable or rejected. Baseline excerpts establish the distinctive expected behaviour without PR-introduced fulfilment",
+      supported_behaviours: [],
+      unsupported_behaviours: [],
+      files: ["app/loans.py"],
+      symbols: [],
+      direct_evidence: [],
+      indirect_evidence: [],
+      missing_evidence: [],
+    });
+    expect(text).toBe(
+      "Returning a book should restore borrowing capacity. This behaviour is already present in the baseline implementation. This PR did not introduce this behaviour.",
+    );
+    expect(text).not.toContain("Recovered as already implemented");
+    expect(text).not.toContain("LLM assessment");
+    expect(text).not.toContain("Phase-2");
+  });
+
+  it("keeps the recorded conclusion without leftover interpretation dumps", () => {
+    const text = criterionConclusionExplanation({
+      statement: "A successful reservation decrements available stock.",
+      classification: "implements",
+      certainty: "medium",
+      explanation: "Implemented by the reserve function.",
+      decision_explanation:
+        "The output is an Order object that reflects the reservation.. . The quantity requested must not exceed the available stock.. . The PR introduces the reserve function which decrements stock levels when a reservation is made. Assessment semantics: implemented by this PR. Evidence: reqev-001, reqev-003",
+      supported_behaviours: [],
+      unsupported_behaviours: [],
+      files: ["shopcore/inventory.py"],
+      symbols: [],
+      direct_evidence: [],
+      indirect_evidence: [],
+      missing_evidence: [],
+    });
+    expect(text).toBe(
+      "The PR introduces the reserve function which decrements stock levels when a reservation is made.",
+    );
+    expect(text).not.toContain("The output is an Order object");
+    expect(text).not.toContain("Assessment semantics");
+    expect(text).not.toContain("reqev-001");
+  });
+
+  it("keeps only a concise excerpt preview and reuses existing source URLs", () => {
+    expect(
+      conciseEvidenceExcerpt(
+        ["def return_book():", "    restore capacity", "    mark returned", "    save", "    notify", "    log", "    audit", "    close", "    extra"].join(
+          "\n",
+        ),
+      ),
+    ).toBe(
+      ["def return_book():", "    restore capacity", "    mark returned", "    save", "    notify", "    log", "    audit", "    close", "…"].join(
+        "\n",
+      ),
+    );
+    expect(
+      evidenceSourceUrl({
+        kind: "baseline_source",
+        role: "direct",
+        path: "app/loans.py",
+        source_url: "https://github.com/example/library/blob/abc/app/loans.py",
+      }),
+    ).toBe("https://github.com/example/library/blob/abc/app/loans.py");
+    expect(
+      evidenceSourceUrl({
+        kind: "baseline_source",
+        role: "direct",
+        path: "app/loans.py",
+      }),
+    ).toBeNull();
   });
 });
