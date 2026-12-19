@@ -1597,7 +1597,10 @@ def _publish_hunk_scope_decision(
     attribution: dict,
 ) -> TaskScopeComparisonResult:
     from app.change_intelligence.analysis.hunk_scope_verdict import scope_verdict_from_hunks
-    from app.change_intelligence.analysis.scope_decision import overall_from_verdict
+    from app.change_intelligence.analysis.scope_decision import (
+        fulfilment_rollup,
+        overall_from_verdict,
+    )
     from app.change_intelligence.analysis.scope_judge_settings import load_scope_judge_settings
 
     semantic = result.semantic_scope
@@ -1634,6 +1637,7 @@ def _publish_hunk_scope_decision(
             "scope_verdict": verdict.scope_verdict,
             "confidence": verdict.confidence,
             "limitations": limitations,
+            "fulfilment_summary": fulfilment_rollup(list(semantic.requirements)),
             "hunk_attributions": attributions,
             "file_labels": verdict.file_labels,
             "judge_model": model,
