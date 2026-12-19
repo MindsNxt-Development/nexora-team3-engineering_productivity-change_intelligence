@@ -1,31 +1,14 @@
 """Configuration for the hunk-level scope judge.
 
-Values come from the environment so model, temperature, token limits, and size
-caps are not code constants in the decision path.
+Values come from application settings so the dashboard and API use the same
+configured provider model. Empty judge-model overrides fall back to that model.
 """
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass
 
-
-def _env(name: str, default: str = "") -> str:
-    return (os.environ.get(name) or default).strip()
-
-
-def _float(name: str, default: float) -> float:
-    raw = _env(name)
-    if not raw:
-        return default
-    return float(raw)
-
-
-def _int(name: str, default: int) -> int:
-    raw = _env(name)
-    if not raw:
-        return default
-    return int(raw)
+from app.core.config import get_settings
 
 
 @dataclass(frozen=True)
@@ -43,25 +26,31 @@ class ScopeJudgeSettings:
     fulfilment_prompt_max_chars: int
 
 
-def load_scope_judge_settings() -> ScopeJudgeSettings:
-    provider = _env("LLM_PROVIDER", "openai").lower()
+def _provider_model() -> str:
+    settings = get_settings()
+    provider = (settings.llm_provider or "").strip().lower()
     if provider == "nvidia":
-        default_model = _env("NVIDIA_MODEL", "nvidia/nemotron-3-ultra-550b-a55b")
-    elif provider == "gemini":
-        default_model = _env("GEMINI_MODEL", "gemini-2.5-flash")
-    else:
-        default_model = _env("OPENAI_MODEL", "gpt-4o-mini")
-    model = _env("CI_SCOPE_JUDGE_MODEL") or default_model
+        return (settings.nvidia_model or "").strip()
+    if provider == "gemini":
+        return (settings.gemini_model or "").strip()
+    return (settings.openai_model or "").strip()
+
+
+def load_scope_judge_settings() -> ScopeJudgeSettings:
+    get_settings.cache_clear()
+    settings = get_settings()
+    override = (settings.ci_scope_judge_model or "").strip()
+    model = override or _provider_model()
     return ScopeJudgeSettings(
         model=model,
-        temperature=_float("CI_SCOPE_JUDGE_TEMPERATURE", 0.0),
-        max_tokens=_int("CI_SCOPE_JUDGE_MAX_TOKENS", 8000),
-        timeout_seconds=_float("CI_SCOPE_JUDGE_TIMEOUT_SECONDS", 240.0),
-        prompt_max_chars=_int("CI_SCOPE_PROMPT_MAX_CHARS", 96000),
-        hunk_context_lines=_int("CI_SCOPE_HUNK_CONTEXT_LINES", 8),
-        self_consistency_runs=max(1, _int("CI_SCOPE_SELF_CONSISTENCY_RUNS", 1)),
-        fulfilment_temperature=_float("CI_FULFILMENT_JUDGE_TEMPERATURE", 0.0),
-        fulfilment_max_tokens=_int("CI_FULFILMENT_JUDGE_MAX_TOKENS", 16000),
-        fulfilment_timeout_seconds=_float("CI_FULFILMENT_JUDGE_TIMEOUT_SECONDS", 240.0),
-        fulfilment_prompt_max_chars=_int("CI_FULFILMENT_PROMPT_MAX_CHARS", 96000),
+        temperature=float(settings.ci_scope_judge_temperature),
+        max_tokens=int(settings.ci_scope_judge_max_tokens),
+        timeout_seconds=float(settings.ci_scope_judge_timeout_seconds),
+        prompt_max_chars=int(settings.ci_scope_prompt_max_chars),
+        hunk_context_lines=int(settings.ci_scope_hunk_context_lines),
+        self_consistency_runs=max(1, int(settings.ci_scope_self_consistency_runs)),
+        fulfilment_temperature=float(settings.ci_fulfilment_judge_temperature),
+        fulfilment_max_tokens=int(settings.ci_fulfilment_judge_max_tokens),
+        fulfilment_timeout_seconds=float(settings.ci_fulfilment_judge_timeout_seconds),
+        fulfilment_prompt_max_chars=int(settings.ci_fulfilment_prompt_max_chars),
     )

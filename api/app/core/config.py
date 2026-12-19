@@ -135,6 +135,30 @@ class Settings(BaseSettings):
             "Empty means all live PRs are unmapped. Never inferred from titles/authors."
         ),
     )
+    ci_scope_judge_model: str = Field(
+        default="",
+        description=(
+            "Optional override for the scope and fulfilment judge model. "
+            "Empty falls back to the active LLM_PROVIDER model from settings."
+        ),
+    )
+    ci_scope_judge_temperature: float = Field(default=0.0, ge=0.0, le=2.0)
+    ci_scope_judge_max_tokens: int = Field(default=8000, ge=256, le=128000)
+    ci_scope_judge_timeout_seconds: float = Field(default=240.0, ge=1.0, le=600.0)
+    ci_scope_prompt_max_chars: int = Field(default=96000, ge=1000, le=500000)
+    ci_scope_hunk_context_lines: int = Field(default=8, ge=0, le=40)
+    ci_scope_self_consistency_runs: int = Field(default=1, ge=1, le=5)
+    ci_fulfilment_judge_temperature: float = Field(default=0.0, ge=0.0, le=2.0)
+    ci_fulfilment_judge_max_tokens: int = Field(default=16000, ge=256, le=128000)
+    ci_fulfilment_judge_timeout_seconds: float = Field(default=240.0, ge=1.0, le=600.0)
+    ci_fulfilment_prompt_max_chars: int = Field(default=96000, ge=1000, le=500000)
+    ci_model_explanations: bool = Field(
+        default=False,
+        description=(
+            "When true, run explanation-only sidecar model calls after the "
+            "deterministic pipeline. Default false."
+        ),
+    )
     # Phase 2 — persist live catalogue discoveries into SQLite (write-through).
     catalogue_persist_enabled: bool = Field(
         default=True,

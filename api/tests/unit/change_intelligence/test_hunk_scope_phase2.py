@@ -240,3 +240,11 @@ def test_scope_judge_model_comes_from_configuration(monkeypatch) -> None:
     settings = load_scope_judge_settings()
     assert settings.model == "configured-judge-model"
     assert settings.temperature == 0.0
+
+
+def test_scope_judge_falls_back_to_provider_settings_model(monkeypatch) -> None:
+    monkeypatch.delenv("CI_SCOPE_JUDGE_MODEL", raising=False)
+    monkeypatch.setenv("LLM_PROVIDER", "openai")
+    monkeypatch.setenv("OPENAI_MODEL", "settings-openai-model")
+    settings = load_scope_judge_settings()
+    assert settings.model == "settings-openai-model"
