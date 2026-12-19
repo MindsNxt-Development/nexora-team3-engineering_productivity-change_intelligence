@@ -96,7 +96,9 @@ export function PullRequestReportPage() {
   // explicitly. Mock mode keeps loading the full list (shared list cache).
   const { dashboard, loading, error, load } = useChangeIntelligenceDashboard({
     dataMode,
+    repository: searchParams.get("repository"),
     pullRequest: dataMode === "hybrid" ? routePullRequest : null,
+    taskId: searchParams.get("task_id"),
   });
   const pullRequest = dashboard ? findPullRequest(dashboard.pull_requests, prNumber) : null;
 
