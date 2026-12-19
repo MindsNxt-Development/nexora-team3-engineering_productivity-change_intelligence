@@ -229,6 +229,16 @@ async def test_openai_transport_payload_and_auth() -> None:
     assert report.status == "ok"
     assert _OPENAI_KEY not in json.dumps(report.as_dict())
 
+    await service.complete(
+        LLMCompletionRequest(
+            messages=(LLMMessage(role="user", content="Ping"),),
+            temperature=0,
+            max_tokens=16,
+            model="override-model",
+        )
+    )
+    assert seen[2]["body"]["model"] == "override-model"
+
 
 @pytest.mark.asyncio
 async def test_nvidia_thinking_kwargs_remain_unchanged() -> None:

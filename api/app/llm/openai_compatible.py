@@ -77,7 +77,7 @@ class OpenAICompatibleLLMProvider:
     async def complete(self, request: LLMCompletionRequest) -> LLMCompletion:
         self._require_configuration()
         payload: dict[str, Any] = {
-            "model": self.model,
+            "model": (request.model or self.model).strip() or self.model,
             "messages": [
                 {"role": message.role, "content": message.content}
                 for message in request.messages
@@ -87,6 +87,8 @@ class OpenAICompatibleLLMProvider:
             payload["temperature"] = request.temperature
         if request.max_tokens is not None:
             payload["max_tokens"] = request.max_tokens
+        if request.response_format is not None:
+            payload["response_format"] = request.response_format
         # OpenAI-compatible chat endpoints often default to streaming; this client
         # always reads one JSON body.
         payload["stream"] = False
@@ -164,10 +166,15 @@ class OpenAICompatibleLLMProvider:
             raise LLMResponseError("Language model response did not include message content.")
         finish = choices[0].get("finish_reason")
         model = payload.get("model")
+        usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
+        prompt_tokens = usage.get("prompt_tokens")
+        completion_tokens = usage.get("completion_tokens")
         return LLMCompletion(
             content=content,
             model=model if isinstance(model, str) and model else self.model,
             finish_reason=finish if isinstance(finish, str) else None,
+            prompt_tokens=prompt_tokens if isinstance(prompt_tokens, int) else None,
+            completion_tokens=completion_tokens if isinstance(completion_tokens, int) else None,
         )
 
     def _error_detail(self, response: httpx.Response) -> str:

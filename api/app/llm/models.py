@@ -33,6 +33,10 @@ class LLMCompletionRequest:
     disable_thinking: bool = False
     # Overrides the provider's inference timeout for this call only.
     timeout_seconds: float | None = None
+    # Optional structured-output request. Providers that do not support it ignore it.
+    response_format: dict | None = None
+    # Overrides the provider model for this call only.
+    model: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,6 +44,8 @@ class LLMCompletion:
     content: str
     model: str
     finish_reason: str | None = None
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
