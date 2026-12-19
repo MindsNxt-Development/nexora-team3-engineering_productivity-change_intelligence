@@ -818,6 +818,15 @@ const SOURCE_EVIDENCE_KINDS = new Set([
   "neighbour_context",
   "assertion",
   "test",
+  "implementation_hunk",
+  "test_hunk",
+  "baseline_excerpt",
+]);
+
+const ATTRIBUTED_CARD_KINDS = new Set([
+  "implementation_hunk",
+  "test_hunk",
+  "baseline_excerpt",
 ]);
 
 const GENERIC_PRIMARY_TOKENS = new Set([
@@ -1039,8 +1048,11 @@ export function conciseEvidenceExcerpt(
 
 export function evidenceOriginLabel(item: PocSemanticEvidenceItemView): string {
   const kind = (item.kind ?? "").trim().toLowerCase();
-  if (kind === "diff") {
+  if (kind === "diff" || kind === "implementation_hunk" || kind === "test_hunk") {
     return "PR diff";
+  }
+  if (kind === "baseline_excerpt") {
+    return "Pre-existing baseline";
   }
   if ((item.novelty ?? "").trim().toLowerCase() === "introduced_by_pr") {
     return "Changed in this PR";
@@ -1184,10 +1196,30 @@ function evidenceGroupKey(item: PocSemanticEvidenceItemView): string {
 export function directScopeEvidenceItems(
   requirement: PocSemanticRequirementView,
 ): PocSemanticEvidenceItemView[] {
+  if (
+    requirement.classification === "not_implemented" ||
+    requirement.classification === "unrelated"
+  ) {
+    return [];
+  }
+  const items = requirement.evidence_items ?? [];
+  const attributed = items.filter((item) =>
+    ATTRIBUTED_CARD_KINDS.has((item.kind ?? "").trim().toLowerCase()),
+  );
+  if (attributed.length > 0) {
+    if (requirement.classification === "related_supporting") {
+      return attributed.filter(
+        (item) => (item.kind ?? "").trim().toLowerCase() === "baseline_excerpt",
+      );
+    }
+    return attributed.filter((item) => {
+      const kind = (item.kind ?? "").trim().toLowerCase();
+      return kind === "implementation_hunk" || kind === "test_hunk";
+    });
+  }
   const allowedPaths = new Set(
     (requirement.files ?? []).map((path) => path.trim()).filter(Boolean),
   );
-  const items = requirement.evidence_items ?? [];
   const citedDirect = (requirement.direct_evidence ?? []).filter((entry) => entry.trim());
   const hasAssertion = items.some(
     (item) => (item.kind ?? "").trim().toLowerCase() === "assertion",

@@ -281,7 +281,9 @@ def _hunk_citations(
         for hunk in rows:
             hunk_id = str(hunk.get("hunk_id") or "")
             path = str(hunk.get("path") or hunk_id or "hunk")
-            excerpt = "\n".join(str(line) for line in (hunk.get("changed_lines") or []))
+            lines = hunk.get("evidence_lines") or hunk.get("changed_lines") or []
+            excerpt = "\n".join(str(line) for line in lines)
+            symbol = str(hunk.get("enclosing_symbol") or "").strip() or None
             citations.append(
                 SemanticEvidenceCitation(
                     kind=kind,
@@ -290,11 +292,44 @@ def _hunk_citations(
                     origin=ScopeEvidenceOrigin.DIRECT,
                     excerpt=excerpt or None,
                     path=path,
+                    symbol_stable_key=symbol,
                     requirement_id=requirement_id,
                     detail=str(hunk.get("what_it_does") or "") or None,
                 )
             )
     return citations
+
+
+def _baseline_citations(
+    excerpts: list[dict[str, str]],
+    requirement_id: str,
+) -> list[SemanticEvidenceCitation]:
+    citations: list[SemanticEvidenceCitation] = []
+    for index, item in enumerate(excerpts[:3], start=1):
+        path = str(item.get("path") or "baseline")
+        excerpt = str(item.get("excerpt") or "").strip()
+        if not excerpt:
+            continue
+        citations.append(
+            SemanticEvidenceCitation(
+                kind="baseline_excerpt",
+                evidence_id=f"{requirement_id}:baseline:{index}",
+                reference=path,
+                origin=ScopeEvidenceOrigin.DIRECT,
+                excerpt=excerpt,
+                path=path,
+                requirement_id=requirement_id,
+            )
+        )
+    return citations
+
+
+def _has_attributed_card_evidence(citations: list[SemanticEvidenceCitation]) -> bool:
+    return any(
+        (item.excerpt or "").strip()
+        for item in citations
+        if item.kind in {"implementation_hunk", "test_hunk"}
+    )
 
 
 def _baseline_excerpts_for(package, statement: str = "") -> list[dict[str, str]]:
@@ -345,6 +380,7 @@ async def _assess_hunk_fulfilment(
     from app.change_intelligence.analysis.semantic_scope import (
         package_semantic_scope_assessments,
     )
+    from app.change_intelligence.schemas.semantic_scope import ScopeAssessmentOverride
 
     semantic = result.semantic_scope
     spine = result.evidence_spine
@@ -393,6 +429,9 @@ async def _assess_hunk_fulfilment(
             if package is not None:
                 baseline = _package_baseline_establishes_behaviour(package, item.statement)
             if baseline:
+                baseline_evidence = _baseline_citations(
+                    evidence["baseline_excerpts"], item.requirement_id
+                )
                 decided[item.requirement_id] = item.model_copy(
                     update={
                         "classification": SemanticFulfilmentClassification.RELATED_SUPPORTING,
@@ -402,6 +441,10 @@ async def _assess_hunk_fulfilment(
                         ),
                         "assessment_method": "deterministic",
                         "certainty": EvidenceCertainty.MEDIUM,
+                        "evidence": baseline_evidence,
+                        "related_paths": [
+                            row.path for row in baseline_evidence if row.path
+                        ],
                     }
                 )
                 continue
@@ -430,6 +473,8 @@ async def _assess_hunk_fulfilment(
                     ),
                     "assessment_method": "deterministic",
                     "certainty": EvidenceCertainty.MEDIUM,
+                    "evidence": [],
+                    "related_paths": [],
                 }
             )
             continue
@@ -471,9 +516,36 @@ async def _assess_hunk_fulfilment(
         )
         if judge_error and not evidence["evidence_inspected"]:
             label = "unproven"
-        classification = _FULFILMENT_TO_CLASSIFICATION[label]
         citations = _hunk_citations(evidence, requirement_id)
-        related_paths = [item.path for item in citations if item.path]
+        extra = []
+        if label in {"delivered_by_pr", "partially_delivered"} and not _has_attributed_card_evidence(
+            citations
+        ):
+            extra.append(
+                ScopeAssessmentOverride(
+                    component="fulfilment_evidence",
+                    from_label=label,
+                    to_label="unproven",
+                    reason=(
+                        "delivered_by_pr requires attributed hunk evidence lines"
+                    ),
+                )
+            )
+            label = "unproven"
+            rationale = (
+                "The criterion was labelled delivered, but no attributed hunk "
+                "evidence lines were available to show."
+            )
+        classification = _FULFILMENT_TO_CLASSIFICATION[label]
+        if label in {"delivered_by_pr", "partially_delivered"}:
+            card_evidence = citations
+        elif label == "already_on_base":
+            card_evidence = _baseline_citations(
+                evidence.get("baseline_excerpts") or [], requirement_id
+            )
+        else:
+            card_evidence = []
+        related_paths = [row.path for row in card_evidence if row.path]
         direct = [
             str(hunk.get("what_it_does") or "").strip()
             for hunk in evidence.get("implementation_hunks") or []
@@ -488,16 +560,13 @@ async def _assess_hunk_fulfilment(
                 "certainty": EvidenceCertainty.HIGH
                 if label != "unproven"
                 else EvidenceCertainty.LOW,
-                "evidence": citations or item.evidence,
-                "related_paths": related_paths or item.related_paths,
+                "evidence": card_evidence,
+                "related_paths": related_paths,
                 "direct_implementation": direct or item.direct_implementation,
                 "missing_functionality": missing or item.missing_functionality,
             }
         )
-        extra = []
         if guard is not None:
-            from app.change_intelligence.schemas.semantic_scope import ScopeAssessmentOverride
-
             extra.append(
                 ScopeAssessmentOverride(
                     component="fulfilment_guard",
@@ -518,11 +587,33 @@ async def _assess_hunk_fulfilment(
     merged = [
         decided.get(item.requirement_id) or item for item in semantic.requirements
     ]
-    packaged = package_semantic_scope_assessments(
-        merged, list(semantic.limitations)
+    limitations = list(semantic.limitations)
+    evidence_note = (
+        "A delivered criterion had no attributed hunk evidence and was "
+        "marked unproven."
     )
+    if any(
+        item.assessment_trace is not None
+        and any(
+            override.component == "fulfilment_evidence"
+            for override in item.assessment_trace.overrides
+        )
+        for item in merged
+    ):
+        if evidence_note not in limitations:
+            limitations.append(evidence_note)
+    packaged = package_semantic_scope_assessments(merged, limitations)
     if semantic.scope_decision is not None:
-        packaged = packaged.model_copy(update={"scope_decision": semantic.scope_decision})
+        decision = semantic.scope_decision
+        decision_notes = list(decision.limitations)
+        if evidence_note in limitations and evidence_note not in decision_notes:
+            decision_notes.append(evidence_note)
+        packaged = packaged.model_copy(
+            update={
+                "scope_decision": decision.model_copy(update={"limitations": decision_notes}),
+                "limitations": limitations,
+            }
+        )
     return result.model_copy(update={"semantic_scope": packaged})
 
 

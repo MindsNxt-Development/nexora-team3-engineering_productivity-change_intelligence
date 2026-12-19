@@ -874,6 +874,21 @@ function ScopeDirectEvidence({
   );
   const items = referenced.length > 0 ? referenced : selected;
   if (items.length === 0) {
+    if (
+      requirement.classification === "not_implemented" ||
+      requirement.classification === "unrelated"
+    ) {
+      const explanation = (
+        requirement.decision_explanation ||
+        requirement.explanation ||
+        ""
+      ).trim();
+      return explanation ? (
+        <p className="cid-note" data-testid="scope-criterion-explanation">
+          {explanation}
+        </p>
+      ) : null;
+    }
     return (
       <p className="cid-note" data-testid="scope-criterion-evidence-empty">
         No direct evidence was returned for this requirement.
@@ -896,7 +911,10 @@ function ScopeDirectEvidence({
 }
 
 function DirectEvidenceItem({ item }: { item: PocSemanticEvidenceItemView }) {
-  const [open, setOpen] = useState(false);
+  const kind = (item.kind ?? "").trim().toLowerCase();
+  const attributed =
+    kind === "implementation_hunk" || kind === "test_hunk" || kind === "baseline_excerpt";
+  const [open, setOpen] = useState(attributed);
   const symbol = evidenceSymbolName(item);
   const lineRange = evidenceLineRange(item);
   const sourceUrl = evidenceSourceUrl(item);

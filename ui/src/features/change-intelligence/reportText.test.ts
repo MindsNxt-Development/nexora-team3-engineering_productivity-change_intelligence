@@ -507,6 +507,42 @@ describe("scope validation presentation helpers", () => {
     expect(semanticCriterionCounts(null).total).toBe(0);
   });
 
+  it("shows only attributed hunk lines on an Implemented card", () => {
+    const items = directScopeEvidenceItems({
+      statement: "The service returns the computed limit.",
+      classification: "implements",
+      certainty: "high",
+      explanation: "Attributed hunks implement the criterion.",
+      supported_behaviours: [],
+      unsupported_behaviours: [],
+      files: ["src/service.py"],
+      symbols: [],
+      direct_evidence: [],
+      indirect_evidence: [],
+      missing_evidence: [],
+      evidence_items: [
+        {
+          kind: "implementation_hunk",
+          role: "direct",
+          path: "src/service.py",
+          symbol: "compute",
+          excerpt: "+    return compute(limit)",
+          novelty: "introduced_by_pr",
+        },
+        {
+          kind: "diff",
+          role: "direct",
+          path: "src/helpers.py",
+          excerpt: "+    unrelated helper",
+          novelty: "introduced_by_pr",
+        },
+      ],
+    });
+    expect(items).toHaveLength(1);
+    expect(items[0]?.kind).toBe("implementation_hunk");
+    expect(items[0]?.excerpt).toBe("+    return compute(limit)");
+  });
+
   it("keeps pre-existing baseline evidence and drops neighbouring or dependency noise", () => {
     const items = directScopeEvidenceItems({
       statement: "Inactive members must not borrow books.",

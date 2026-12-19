@@ -752,6 +752,10 @@ def _semantic_scope(result: AcceptancePipelineResult) -> PocSemanticScopeView | 
         item.stable_key: item.qualname or item.name
         for item in impact.change_summary.symbol_changes
     }
+    hunk_pipeline = bool(
+        semantic.scope_decision is not None
+        and semantic.scope_decision.hunk_attributions
+    )
     rows: list[PocSemanticRequirementView] = []
     for item in semantic.requirements:
         direct: list[str] = []
@@ -765,8 +769,12 @@ def _semantic_scope(result: AcceptancePipelineResult) -> PocSemanticScopeView | 
                 indirect.append(text)
             else:
                 direct.append(text)
-        assertion_evidence = _assertion_evidence_for_requirement(
-            item.requirement_id, packages_by_id
+        assertion_evidence = (
+            []
+            if hunk_pipeline
+            else _assertion_evidence_for_requirement(
+                item.requirement_id, packages_by_id
+            )
         )
         for assertion in assertion_evidence:
             label = f"Assertion: {assertion}"
@@ -791,6 +799,7 @@ def _semantic_scope(result: AcceptancePipelineResult) -> PocSemanticScopeView | 
             packages_by_id.get(item.requirement_id),
             symbol_names,
             assertion_evidence,
+            hunk_pipeline=hunk_pipeline,
         )
         pr_contribution = list(
             getattr(item, "pr_contribution", None) or item.direct_implementation or []
@@ -963,15 +972,23 @@ def _presentation_explanation(
     return expected, concise
 
 
+_HUNK_CARD_KINDS = {"implementation_hunk", "test_hunk", "baseline_excerpt"}
+
+
 def _evidence_items_for_requirement(
     assessment,
     package,
     symbol_names: dict[str, str],
     assertion_evidence: list[str],
+    *,
+    hunk_pipeline: bool = False,
 ) -> list[PocSemanticEvidenceItemView]:
     """Build expandable evidence rows from citations and the Phase-2 package."""
     items: list[PocSemanticEvidenceItemView] = []
     seen: set[tuple[str | None, str | None, str | None]] = set()
+    if hunk_pipeline:
+        package = None
+        assertion_evidence = []
 
     package_by_id = {}
     covering_ids: set[str] = set()
@@ -1001,6 +1018,10 @@ def _evidence_items_for_requirement(
             role = "supporting"
         # C3: expose canonical package novelty only — never invent from citation kind.
         novelty = None if package_item is None else _value(package_item.novelty)
+        if hunk_pipeline and kind in {"implementation_hunk", "test_hunk"}:
+            novelty = "introduced_by_pr"
+        elif hunk_pipeline and kind == "baseline_excerpt":
+            novelty = "pre_existing"
         provenance = None
         if package_item is not None:
             provenance = _value(getattr(package_item, "selection_reason", None))
@@ -1012,8 +1033,10 @@ def _evidence_items_for_requirement(
                 citation.symbol_stable_key,
                 citation.symbol_stable_key.split(":")[-1],
             )
+        if hunk_pipeline and kind not in _HUNK_CARD_KINDS:
+            continue
         excerpt = (citation.excerpt or "").strip() or None
-        if excerpt and len(excerpt) > 420:
+        if excerpt and not (hunk_pipeline and kind in _HUNK_CARD_KINDS) and len(excerpt) > 420:
             excerpt = excerpt[:417] + "…"
         key = (kind, citation.path, excerpt)
         if key in seen:

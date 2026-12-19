@@ -794,6 +794,41 @@ describe("PullRequestReportPage", () => {
     });
   });
 
+  it("shows attributed hunk lines on an Implemented card", async () => {
+    const patched = structuredClone(dashboard);
+    const requirement = patched.pull_requests[0]?.scope.semantic?.requirements[0];
+    expect(requirement).toBeTruthy();
+    if (!requirement) {
+      return;
+    }
+    requirement.evidence_items = [
+      {
+        kind: "implementation_hunk",
+        role: "direct",
+        path: "shopcore/inventory.py",
+        symbol: "reserve",
+        excerpt: "+def reserve(order_id, lines)",
+        novelty: "introduced_by_pr",
+      },
+      {
+        kind: "diff",
+        role: "direct",
+        path: "shopcore/helpers.py",
+        excerpt: "+unrelated helper line",
+        novelty: "introduced_by_pr",
+      },
+    ];
+    vi.mocked(getChangeIntelligenceDashboard).mockResolvedValue(patched);
+    await openReport(88);
+    const card = screen.getAllByTestId("scope-criterion")[0];
+    expect(card).toHaveTextContent("Implemented");
+    expect(card).toHaveTextContent("shopcore/inventory.py");
+    expect(card).toHaveTextContent("reserve()");
+    expect(card).toHaveTextContent("+def reserve(order_id, lines)");
+    expect(card).not.toHaveTextContent("unrelated helper line");
+    expect(card).not.toHaveTextContent("No direct evidence was returned for this requirement.");
+  });
+
   it("shows the loading state and recovers from a failed request", async () => {
     const user = userEvent.setup();
     vi.mocked(getChangeIntelligenceDashboard)

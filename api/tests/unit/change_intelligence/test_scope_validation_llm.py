@@ -884,8 +884,8 @@ async def test_missing_claim_inherits_validated_requirement_evidence() -> None:
     requirement = assessed.semantic_scope.requirements[0]
     assert requirement.assessment_method == "llm"
     assert requirement.classification.value == "not_implemented"
-    assert requirement.evidence[0].path == _PATH
-    assert requirement.evidence[0].excerpt
+    assert requirement.evidence == []
+    assert (requirement.explanation or "").strip()
 
 
 class _FakeChangeAnalysis:

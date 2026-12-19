@@ -104,6 +104,11 @@ def _hunk_payload(hunk: DiffHunk, attribution: HunkAttribution | None) -> dict[s
         "role": None if attribution is None else attribution.role,
         "what_it_does": None if attribution is None else attribution.what_it_does,
         "serves_criteria": [] if attribution is None else list(attribution.serves_criteria),
+        "evidence_lines": (
+            list(hunk.changed_lines)
+            if attribution is None or not attribution.evidence_lines
+            else list(attribution.evidence_lines)
+        ),
     }
 
 
