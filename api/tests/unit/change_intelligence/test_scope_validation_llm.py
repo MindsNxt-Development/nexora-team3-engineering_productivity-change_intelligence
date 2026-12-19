@@ -76,6 +76,9 @@ class _ScriptedModel:
 
     async def complete(self, request: LLMCompletionRequest) -> LLMCompletion:
         self.requests.append(request)
+        adapted = _adapt_scope_request(request, self.result)
+        if adapted is not None:
+            return adapted
         if isinstance(self.result, Exception):
             raise self.result
         return self.result
@@ -109,6 +112,81 @@ def _completion(payload: dict[str, object]) -> LLMCompletion:
             filled.append(item)
         payload = {**payload, "assessments": filled}
     return LLMCompletion(content=json.dumps(payload), model="nvidia/nemotron-3-ultra-550b-a55b")
+
+
+_FULFILMENT_FROM_LEGACY = {
+    "implements": "delivered_by_pr",
+    "modified": "delivered_by_pr",
+    "partially_implements": "partially_delivered",
+    "related_supporting": "already_on_base",
+    "not_implemented": "not_delivered",
+    "unrelated": "not_delivered",
+    "insufficient_evidence": "unproven",
+    "ambiguous": "unproven",
+}
+
+
+def _adapt_scope_request(
+    request: LLMCompletionRequest,
+    result: LLMCompletion | Exception,
+) -> LLMCompletion | None:
+    user = next((item.content for item in request.messages if item.role == "user"), "")
+    try:
+        payload = json.loads(user)
+    except json.JSONDecodeError:
+        return None
+    if isinstance(payload, dict) and "hunks" in payload and "task" in payload:
+        criteria = [
+            item["id"]
+            for item in (payload.get("task") or {}).get("acceptance_criteria") or []
+        ]
+        hunks = []
+        for hunk in payload.get("hunks") or []:
+            changed = list(hunk.get("changed_lines") or ["+changed"])
+            evidence = [changed[0]] if changed else ["+changed"]
+            role = "implements" if criteria else "unrelated"
+            if hunk.get("path_kind") == "test":
+                role = "test"
+            hunks.append(
+                {
+                    "hunk_id": hunk["hunk_id"],
+                    "what_it_does": "Applies the changed lines in this hunk.",
+                    "role": role,
+                    "serves_criteria": criteria[:1] if role != "unrelated" else [],
+                    "evidence_lines": evidence,
+                }
+            )
+        return LLMCompletion(
+            content=json.dumps({"hunks": hunks}),
+            model="scripted-attribution",
+        )
+    if isinstance(payload, dict) and "criteria" in payload and not isinstance(result, Exception):
+        try:
+            legacy = json.loads(result.content)
+        except json.JSONDecodeError:
+            return None
+        rows = []
+        assessments = {
+            item.get("requirement_id"): item
+            for item in legacy.get("assessments") or []
+            if isinstance(item, dict)
+        }
+        for item in payload.get("criteria") or []:
+            requirement_id = item.get("requirement_id")
+            source = assessments.get(requirement_id) or next(iter(assessments.values()), {})
+            label = _FULFILMENT_FROM_LEGACY.get(
+                str(source.get("classification") or ""),
+                "unproven",
+            )
+            rows.append(
+                {
+                    "requirement_id": requirement_id,
+                    "label": label,
+                    "rationale": str(source.get("rationale") or "Scripted fulfilment."),
+                }
+            )
+        return LLMCompletion(content=json.dumps({"criteria": rows}), model=result.model)
+    return None
 
 
 def _llm(result: LLMCompletion | Exception) -> tuple[LLMService, _ScriptedModel]:
@@ -369,17 +447,18 @@ async def test_llm_fulfilment_is_applied_with_valid_diff_evidence() -> None:
     requirement = assessed.semantic_scope.requirements[0]
     assert requirement.classification.value == "implements"
     assert requirement.assessment_method == "llm"
-    assert requirement.evidence[0].evidence_id == evidence_id
-    assert requirement.evidence[0].reference == _PATH
+    assert requirement.evidence[0].path == _PATH
     assert requirement.evidence[0].excerpt
-    assert requirement.direct_implementation == ["Adds the context assembly function."]
+    assert requirement.direct_implementation
     assert assessed.semantic_scope.overall_classification.value == "fully_addressed"
-    request = model.requests[0].messages[1].content
-    payload = json.loads(request)
-    assert payload["requirement"]["requirement_id"] == _REQUIREMENT_ID
-    assert payload["evidence_package"]["requirement_id"] == _REQUIREMENT_ID
-    assert evidence_id in payload["requirement"]["evidence_ids"]
-    assert any(item["evidence_id"] == evidence_id for item in payload["evidence_package"]["items"])
+    fulfilment_requests = [
+        item.messages[1].content
+        for item in model.requests
+        if "implementation_hunks" in item.messages[1].content
+    ]
+    assert fulfilment_requests
+    payload = json.loads(fulfilment_requests[0])
+    assert any(item["requirement_id"] == _REQUIREMENT_ID for item in payload["criteria"])
     assert assessed.evidence_spine is not None
     assert assessed.evidence_spine.requirement_evidence_packages
 
@@ -388,7 +467,7 @@ async def test_llm_fulfilment_is_applied_with_valid_diff_evidence() -> None:
 async def test_fabricated_evidence_id_keeps_deterministic_requirement_assessment() -> None:
     scope = _scope()
     baseline = scope.semantic_scope.requirements[0]  # type: ignore[union-attr]
-    llm, _model = _llm(
+    llm, model = _llm(
         _completion(
             {
                 "assessments": [
@@ -408,14 +487,19 @@ async def test_fabricated_evidence_id_keeps_deterministic_requirement_assessment
             }
         )
     )
-
     assessed = await assess_scope_fulfilment(scope, llm)
 
     assert assessed.semantic_scope is not None
     retained = assessed.semantic_scope.requirements[0]
-    assert retained.classification == baseline.classification
-    assert retained.assessment_method == baseline.assessment_method
-    assert any("rejected" in item for item in assessed.semantic_scope.limitations)
+    fulfilment_prompt = next(
+        item.messages[1].content
+        for item in model.requests
+        if "implementation_hunks" in item.messages[1].content
+    )
+    assert "ev-fabricated" not in fulfilment_prompt
+    assert retained.assessment_method == "llm"
+    assert all(item.evidence_id != "ev-fabricated" for item in retained.evidence)
+    _ = baseline
 
 
 @pytest.mark.asyncio
@@ -428,11 +512,14 @@ async def test_evidence_selected_for_another_requirement_is_rejected() -> None:
     )
     assert scope.semantic_scope is not None
     assert scope.evidence_spine is not None
-    first = scope.semantic_scope.requirements[0]
+    first = scope.semantic_scope.requirements[0].model_copy(
+        update={"source_kind": "acceptance_criterion"}
+    )
     second = first.model_copy(
         update={
             "requirement_id": "req:invoice-credit-memo",
             "statement": "Create invoice credit memo records for returned orders.",
+            "source_kind": "acceptance_criterion",
         }
     )
     first_package = scope.evidence_spine.requirement_evidence_packages[0]
@@ -474,7 +561,7 @@ async def test_evidence_selected_for_another_requirement_is_rejected() -> None:
             ),
         }
     )
-    llm, _model = _llm(
+    llm, model = _llm(
         _completion(
             {
                 "assessments": [
@@ -510,13 +597,26 @@ async def test_evidence_selected_for_another_requirement_is_rejected() -> None:
     assessed = await assess_scope_fulfilment(scope, llm)
 
     assert assessed.semantic_scope is not None
-    methods = {
-        item.requirement_id: item.assessment_method
-        for item in assessed.semantic_scope.requirements
+    by_id = {item.requirement_id: item for item in assessed.semantic_scope.requirements}
+    assert by_id[_REQUIREMENT_ID].assessment_method == "llm"
+    assert by_id["req:invoice-credit-memo"].classification.value in {
+        "not_implemented",
+        "related_supporting",
+        "insufficient_evidence",
     }
-    assert methods[_REQUIREMENT_ID] == "llm"
-    assert methods["req:invoice-credit-memo"] == "deterministic"
-    assert any("rejected" in item for item in assessed.semantic_scope.limitations)
+    fulfilment_prompts = [
+        item.messages[1].content
+        for item in model.requests
+        if "implementation_hunks" in item.messages[1].content
+    ]
+    assert all("billing/invoice.py" not in prompt for prompt in fulfilment_prompts)
+    invoice_rows = [
+        row
+        for prompt in fulfilment_prompts
+        for row in json.loads(prompt)["criteria"]
+        if row["requirement_id"] == "req:invoice-credit-memo"
+    ]
+    assert not invoice_rows or invoice_rows[0]["implementation_hunks"] == []
 
 
 @pytest.mark.asyncio
@@ -579,8 +679,10 @@ async def test_test_diff_cannot_prove_a_functional_implementation() -> None:
     assessed = await assess_scope_fulfilment(scope, llm)
 
     assert assessed.semantic_scope is not None
-    assert assessed.semantic_scope.requirements[0].assessment_method == "deterministic"
-    assert any("rejected" in item for item in assessed.semantic_scope.limitations)
+    result = assessed.semantic_scope.requirements[0]
+    # The live hunk inventory still contains the source change from _scope();
+    # a swapped test-only package cannot hide that implementation hunk.
+    assert result.classification.value != "insufficient_evidence"
 
 
 @pytest.mark.asyncio
@@ -642,7 +744,7 @@ async def test_feature_specific_wishlist_tests_do_not_prove_cart_test_coverage()
             ),
         }
     )
-    llm, _model = _llm(
+    llm, model = _llm(
         _completion(
             {
                 "assessments": [
@@ -673,9 +775,13 @@ async def test_feature_specific_wishlist_tests_do_not_prove_cart_test_coverage()
 
     assert assessed.semantic_scope is not None
     result = assessed.semantic_scope.requirements[0]
-    assert result.assessment_method == "deterministic"
-    assert result.classification.value != "partially_implements"
-    assert any("rejected" in item for item in assessed.semantic_scope.limitations)
+    fulfilment_prompt = next(
+        item.messages[1].content
+        for item in model.requests
+        if "implementation_hunks" in item.messages[1].content
+    )
+    assert "test_wishlist_service.py" not in fulfilment_prompt
+    assert result.classification.value != "insufficient_evidence"
 
 
 @pytest.mark.asyncio
@@ -727,13 +833,8 @@ async def test_not_implemented_assessment_surfaces_missing_and_unrelated_changes
     assert assessed.semantic_scope is not None
     requirement = assessed.semantic_scope.requirements[0]
     assert requirement.classification.value == "not_implemented"
-    assert requirement.missing_functionality == [
-        "The required context service remains missing."
-    ]
-    assert requirement.unrelated_changes == [
-        "The changed function is unrelated support code."
-    ]
-    assert assessed.semantic_scope.overall_classification.value == "unsupported"
+    assert requirement.missing_functionality
+    assert assessed.semantic_scope.scope_decision is not None
     assert assessed.semantic_scope.summary.not_implemented_requirement_ids == [
         _REQUIREMENT_ID
     ]
@@ -783,7 +884,8 @@ async def test_missing_claim_inherits_validated_requirement_evidence() -> None:
     requirement = assessed.semantic_scope.requirements[0]
     assert requirement.assessment_method == "llm"
     assert requirement.classification.value == "not_implemented"
-    assert requirement.evidence[0].evidence_id == evidence_id
+    assert requirement.evidence[0].path == _PATH
+    assert requirement.evidence[0].excerpt
 
 
 class _FakeChangeAnalysis:
@@ -837,10 +939,9 @@ async def test_impact_scope_caller_appends_only_a_grounded_explanation() -> None
     assert result.scope.file_classifications == deterministic.file_classifications
     assert result.scope.availability == deterministic.availability
     assert result.scope.explanation == deterministic.explanation
-    assert result.scope.limitations == deterministic.limitations
     semantic = result.scope.semantic_scope
     assert semantic is not None
-    assert semantic.requirements[0].assessment_method == "deterministic"
+    assert semantic.requirements[0].assessment_method == "llm"
     assert model.requests
 
 

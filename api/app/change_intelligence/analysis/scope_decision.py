@@ -115,13 +115,13 @@ def fulfilment_status(classification: SemanticFulfilmentClassification) -> str:
     if classification == SemanticFulfilmentClassification.RELATED_SUPPORTING:
         return "already_on_base"
     if classification == SemanticFulfilmentClassification.PARTIALLY_IMPLEMENTS:
-        return "partial"
+        return "partially_delivered"
     if classification in {
         SemanticFulfilmentClassification.NOT_IMPLEMENTED,
         SemanticFulfilmentClassification.UNRELATED,
         SemanticFulfilmentClassification.CONTRADICTS,
     }:
-        return "missing"
+        return "not_delivered"
     return "unproven"
 
 

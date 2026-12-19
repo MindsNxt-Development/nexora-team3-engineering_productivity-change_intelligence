@@ -172,6 +172,7 @@ from app.change_intelligence.schemas.scope_evidence import (
 )
 from app.change_intelligence.schemas.semantic_scope import (
     RequirementSemanticAssessment,
+    SemanticEvidenceCitation,
     SemanticFulfilmentClassification,
 )
 from app.llm.errors import LLMError, LLMNotConfiguredError, LLMTimeoutError
@@ -259,12 +260,267 @@ def _restore_unattributed_fulfilment(
     return fulfilled.model_copy(update={"semantic_scope": packaged})
 
 
+_FULFILMENT_TO_CLASSIFICATION = {
+    "delivered_by_pr": SemanticFulfilmentClassification.IMPLEMENTS,
+    "partially_delivered": SemanticFulfilmentClassification.PARTIALLY_IMPLEMENTS,
+    "already_on_base": SemanticFulfilmentClassification.RELATED_SUPPORTING,
+    "not_delivered": SemanticFulfilmentClassification.NOT_IMPLEMENTED,
+    "unproven": SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE,
+}
+
+
+def _hunk_citations(
+    evidence: dict,
+    requirement_id: str,
+) -> list[SemanticEvidenceCitation]:
+    citations: list[SemanticEvidenceCitation] = []
+    for kind, rows in (
+        ("implementation_hunk", evidence.get("implementation_hunks") or []),
+        ("test_hunk", evidence.get("test_hunks") or []),
+    ):
+        for hunk in rows:
+            hunk_id = str(hunk.get("hunk_id") or "")
+            path = str(hunk.get("path") or hunk_id or "hunk")
+            excerpt = "\n".join(str(line) for line in (hunk.get("changed_lines") or []))
+            citations.append(
+                SemanticEvidenceCitation(
+                    kind=kind,
+                    evidence_id=hunk_id or None,
+                    reference=path,
+                    origin=ScopeEvidenceOrigin.DIRECT,
+                    excerpt=excerpt or None,
+                    path=path,
+                    requirement_id=requirement_id,
+                    detail=str(hunk.get("what_it_does") or "") or None,
+                )
+            )
+    return citations
+
+
+def _baseline_excerpts_for(package) -> list[dict[str, str]]:
+    excerpts: list[dict[str, str]] = []
+    if package is None:
+        return excerpts
+    for item in package.items:
+        if item.revision_role != "base":
+            continue
+        excerpts.append(
+            {
+                "path": item.path,
+                "excerpt": item.excerpt[:800],
+            }
+        )
+        if len(excerpts) >= 3:
+            break
+    return excerpts
+
+
+async def _assess_hunk_fulfilment(
+    result: TaskScopeComparisonResult,
+    attribution: dict,
+    llm: LLMService | None,
+) -> TaskScopeComparisonResult:
+    """Judge fulfilment from attributed hunks. Does not change the scope verdict."""
+    from app.change_intelligence.analysis.fulfilment_judge import (
+        apply_fulfilment_guards,
+        criterion_evidence,
+        judge_fulfilment_batch,
+    )
+    from app.change_intelligence.analysis.scope_assessment_trace import attach_trace
+    from app.change_intelligence.analysis.semantic_scope import (
+        package_semantic_scope_assessments,
+    )
+
+    semantic = result.semantic_scope
+    spine = result.evidence_spine
+    if semantic is None or spine is None:
+        return result
+    hunks = list(attribution.get("hunks") or [])
+    attributions = list(attribution.get("attributions") or [])
+    judged = bool(attributions) and all(item.judged for item in attributions)
+    packages_by_id = {
+        package.requirement_id: package
+        for package in spine.requirement_evidence_packages or []
+    }
+    task = spine.task
+    title = task.title if task is not None and task.title else ""
+    description = None if task is None else task.description
+    pending: list[dict] = []
+    decided: dict[str, RequirementSemanticAssessment] = {}
+    evidence_by_id: dict[str, dict] = {}
+
+    judged_ids = {item[0] for item in _acceptance_criteria(result)}
+    for item in semantic.requirements:
+        if item.requirement_id not in judged_ids:
+            decided[item.requirement_id] = item
+            continue
+        package = packages_by_id.get(item.requirement_id)
+        evidence = criterion_evidence(
+            item.requirement_id,
+            hunks=hunks,
+            attributions=attributions,
+            baseline_excerpts=_baseline_excerpts_for(package),
+        )
+        evidence["evidence_inspected"] = judged and bool(hunks)
+        evidence_by_id[item.requirement_id] = evidence
+        if not evidence["evidence_inspected"]:
+            decided[item.requirement_id] = item.model_copy(
+                update={
+                    "classification": SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE,
+                    "explanation": "Pull-request hunks could not be inspected.",
+                    "assessment_method": "deterministic",
+                    "certainty": EvidenceCertainty.LOW,
+                }
+            )
+            continue
+        if not evidence["has_implementation"] and not evidence["has_asserting_test"]:
+            baseline = []
+            if package is not None:
+                baseline = _package_baseline_establishes_behaviour(package, item.statement)
+            if baseline:
+                decided[item.requirement_id] = item.model_copy(
+                    update={
+                        "classification": SemanticFulfilmentClassification.RELATED_SUPPORTING,
+                        "explanation": (
+                            "No pull-request hunk was attributed to this criterion. "
+                            "Baseline evidence already establishes the requested behaviour."
+                        ),
+                        "assessment_method": "deterministic",
+                        "certainty": EvidenceCertainty.MEDIUM,
+                    }
+                )
+                continue
+            if evidence["baseline_excerpts"] and llm is not None:
+                pending.append(
+                    {
+                        "requirement_id": item.requirement_id,
+                        "statement": item.statement,
+                        **{
+                            key: evidence[key]
+                            for key in (
+                                "implementation_hunks",
+                                "test_hunks",
+                                "baseline_excerpts",
+                            )
+                        },
+                    }
+                )
+                continue
+            decided[item.requirement_id] = item.model_copy(
+                update={
+                    "classification": SemanticFulfilmentClassification.NOT_IMPLEMENTED,
+                    "explanation": (
+                        "No pull-request hunk was attributed to this criterion, "
+                        "so the pull request contribution is none."
+                    ),
+                    "assessment_method": "deterministic",
+                    "certainty": EvidenceCertainty.MEDIUM,
+                }
+            )
+            continue
+        pending.append(
+            {
+                "requirement_id": item.requirement_id,
+                "statement": item.statement,
+                "implementation_hunks": evidence["implementation_hunks"],
+                "test_hunks": evidence["test_hunks"],
+                "baseline_excerpts": evidence["baseline_excerpts"],
+            }
+        )
+
+    prompt = None
+    raw_reply = None
+    judged_labels: dict[str, dict[str, str]] = {}
+    judge_error = None
+    if pending and llm is not None:
+        judged_labels, prompt, raw_reply, judge_error = await judge_fulfilment_batch(
+            llm,
+            title=title,
+            description=description,
+            criteria=pending,
+        )
+    elif pending:
+        judge_error = "fulfilment judge was not configured"
+
+    by_id = {item.requirement_id: item for item in semantic.requirements}
+    for row in pending:
+        requirement_id = row["requirement_id"]
+        item = by_id[requirement_id]
+        evidence = evidence_by_id[requirement_id]
+        raw = judged_labels.get(requirement_id) or {
+            "label": "unproven",
+            "rationale": "Fulfilment evidence could not be judged.",
+        }
+        label, rationale, guard = apply_fulfilment_guards(
+            evidence, raw["label"], raw["rationale"]
+        )
+        if judge_error and not evidence["evidence_inspected"]:
+            label = "unproven"
+        classification = _FULFILMENT_TO_CLASSIFICATION[label]
+        citations = _hunk_citations(evidence, requirement_id)
+        related_paths = [item.path for item in citations if item.path]
+        direct = [
+            str(hunk.get("what_it_does") or "").strip()
+            for hunk in evidence.get("implementation_hunks") or []
+            if str(hunk.get("what_it_does") or "").strip()
+        ]
+        missing = [rationale] if label == "not_delivered" else []
+        updated = item.model_copy(
+            update={
+                "classification": classification,
+                "explanation": rationale,
+                "assessment_method": "llm" if llm is not None and not judge_error else "deterministic",
+                "certainty": EvidenceCertainty.HIGH
+                if label != "unproven"
+                else EvidenceCertainty.LOW,
+                "evidence": citations or item.evidence,
+                "related_paths": related_paths or item.related_paths,
+                "direct_implementation": direct or item.direct_implementation,
+                "missing_functionality": missing or item.missing_functionality,
+            }
+        )
+        extra = []
+        if guard is not None:
+            from app.change_intelligence.schemas.semantic_scope import ScopeAssessmentOverride
+
+            extra.append(
+                ScopeAssessmentOverride(
+                    component="fulfilment_guard",
+                    from_label=guard["from_label"],
+                    to_label=guard["to_label"],
+                    reason=guard["reason"],
+                )
+            )
+        decided[requirement_id] = attach_trace(
+            updated,
+            prompt=prompt,
+            raw_llm_reply=raw_reply,
+            gate_decision="accepted" if not judge_error else "judge_failed",
+            label_before_post_processing=raw["label"],
+            extra_overrides=extra,
+        )
+
+    merged = [
+        decided.get(item.requirement_id) or item for item in semantic.requirements
+    ]
+    packaged = package_semantic_scope_assessments(
+        merged, list(semantic.limitations)
+    )
+    if semantic.scope_decision is not None:
+        packaged = packaged.model_copy(update={"scope_decision": semantic.scope_decision})
+    return result.model_copy(update={"semantic_scope": packaged})
+
+
 async def assess_scope_fulfilment(
     result: TaskScopeComparisonResult,
     llm: LLMService | None,
 ) -> TaskScopeComparisonResult:
-    """Attribute scope from hunks, then judge fulfilment only for attributed criteria."""
+    """Attribute scope from hunks, then judge fulfilment from those hunks."""
     attributed, attribution = await _attribute_scope_hunks(result, llm)
+    attributions = list(attribution.get("attributions") or [])
+    if attributions and all(item.judged for item in attributions):
+        fulfilled = await _assess_hunk_fulfilment(attributed, attribution, llm)
+        return _publish_hunk_scope_decision(fulfilled, attribution)
     judge_input, held = _fulfilment_input_for_attributed_criteria(attributed, attribution)
     fulfilled = await _assess_scope_fulfilment_batched(judge_input, llm)
     restored = _restore_unattributed_fulfilment(fulfilled, attributed, held)
@@ -1171,12 +1427,19 @@ def _acceptance_criteria(result: TaskScopeComparisonResult) -> list[tuple[str, s
     semantic = result.semantic_scope
     if semantic is None:
         return []
-    rows: list[tuple[str, str]] = []
+    criteria: list[tuple[str, str]] = []
+    inferred: list[tuple[str, str]] = []
+    other: list[tuple[str, str]] = []
     for item in semantic.requirements:
         source = (item.source_kind or "").strip().lower()
-        if source in {"acceptance_criterion", "inferred_from_task", ""}:
-            rows.append((item.requirement_id, item.statement))
-    return rows
+        row = (item.requirement_id, item.statement)
+        if source in {"acceptance_criterion", ""}:
+            criteria.append(row)
+        elif source == "inferred_from_task":
+            inferred.append(row)
+        elif source in {"description", "title"}:
+            other.append(row)
+    return criteria or inferred or other
 
 
 def _inventory_from_result(result: TaskScopeComparisonResult):
@@ -1219,6 +1482,7 @@ async def _attribute_scope_hunks(
         "disagreement": False,
         "limitations": [],
         "allowed_paths": [],
+        "normalisations": [],
     }
     if result.availability != ScopeComparisonAvailability.AVAILABLE:
         return result, empty
@@ -1359,6 +1623,7 @@ def _publish_hunk_scope_decision(
             "judge_model": model,
             "attribution_prompt": attribution.get("prompt") or None,
             "attribution_raw_reply": attribution.get("raw_reply"),
+            "attribution_normalisations": list(attribution.get("normalisations") or []),
         }
     )
     traced = []
