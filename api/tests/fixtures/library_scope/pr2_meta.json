@@ -1,0 +1,11 @@
+{
+  "number": 2,
+  "title": "feat: add catalogue search by title or author",
+  "body": "- Add single-query book search by title or author.\n- Support case-insensitive partial matching.\n- Add focused catalogue search tests.\n\n## Scope\nThis PR contains only catalogue search functionality. It does not modify borrowing limits, loan handling, member validation, or borrow/return workflows.\n\n## Purpose\nThis PR is a negative test for Nexora Scope Validation against the existing task: Enforce Member Borrowing Limits.\"",
+  "state": "open",
+  "head_ref": "test/unrelated-catalogue-change",
+  "base_ref": "main",
+  "head_sha": "ab9657bce58f7b557dda5b0100e265e122b1c478",
+  "base_sha": "375b450bfa840b527c7b8ce6fbfbe1e780cb2572",
+  "user": "Nishty-00"
+}

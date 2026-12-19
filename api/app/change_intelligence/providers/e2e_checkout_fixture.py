@@ -115,8 +115,9 @@ TASK_B_ID = "team2:task:marketplace-seller-inventory-reservation"
 CART_MANAGEMENT_TASK_ID = "team2:task:improve-cart-management"
 # Live hybrid demo PR #4 maps here via CI_HYBRID_PR_TASK_MAP (not pull_request_tasks).
 CART_AVAILABILITY_TASK_ID = "team2:task:improve-cart-management-and-product-availability"
-# Live hybrid Library Management demo PR #1 maps here via CI_HYBRID_PR_TASK_MAP
-# (not pull_request_tasks). Independent of Shopcore checkout / cart scenarios.
+# Live hybrid Library Management demo PR #1 and PR #2 both map here via
+# CI_HYBRID_PR_TASK_MAP (not pull_request_tasks). Independent of Shopcore
+# checkout / cart scenarios. Live GitHub remains the source of PR metadata.
 LIBRARY_PROJECT_ID = "team2:project:library-management"
 LIBRARY_TASK_ID = "team2:task:enforce-member-borrowing-limits"
 LIBRARY_REPOSITORY_ID = "github:repository:nishty-00/library-manament-demo"
@@ -1230,7 +1231,7 @@ class _CheckoutSources:
         if task is None:
             return ReferenceResolution(
                 status=ResolutionStatus.MISSING,
-                message="No explicit Team 2 pull-request association was supplied.",
+                message="no task linked",
             )
         return ReferenceResolution(
             status=ResolutionStatus.RESOLVED,

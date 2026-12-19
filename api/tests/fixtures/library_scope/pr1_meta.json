@@ -1,0 +1,11 @@
+{
+  "number": 1,
+  "title": "allowing only 3  books",
+  "body": "testing purpose",
+  "state": "open",
+  "head_ref": "feature/member-borrowing-limits",
+  "base_ref": "main",
+  "head_sha": "dbdf7952f680dec3efe4324069238b3772b57bf9",
+  "base_sha": "375b450bfa840b527c7b8ce6fbfbe1e780cb2572",
+  "user": "Nishty-00"
+}

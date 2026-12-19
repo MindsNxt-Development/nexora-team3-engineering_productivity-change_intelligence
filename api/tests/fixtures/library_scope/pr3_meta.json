@@ -1,0 +1,11 @@
+{
+  "number": 3,
+  "title": "chore: format catalogue availability labels",
+  "body": "Adds format_book_availability for catalogue display. Does not change borrowing, loans, or member validation.",
+  "state": "open",
+  "head_ref": "chore/format-book-availability",
+  "base_ref": "main",
+  "head_sha": "pr3-format-book-availability-fixture",
+  "base_sha": "375b450bfa840b527c7b8ce6fbfbe1e780cb2572",
+  "user": "fixture"
+}
