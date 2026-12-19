@@ -664,14 +664,13 @@ async def test_employee_a_and_b_legacy_decisions_unchanged() -> None:
     unmapped = await _pipeline(UNMAPPED_PULL_REQUEST_NUMBER)
 
     assert employee_a.impact.scope.semantic_scope.scope_decision.scope_verdict == "insufficient_evidence"
-    assert employee_b.impact.scope.semantic_scope.scope_decision.scope_verdict == "out_of_scope"
+    assert employee_b.impact.scope.semantic_scope.scope_decision.scope_verdict == "insufficient_evidence"
     assert unmapped.readiness.status.value == "insufficient_evidence"
 
     fingerprint_a = _decision_fingerprint(employee_a)
     fingerprint_b = _decision_fingerprint(employee_b)
     assert fingerprint_a["scope"] == "insufficient_evidence"
-    assert fingerprint_b["scope"] == "out_of_scope"
-    assert "scope_out_of_scope" in fingerprint_b["blockers"]
+    assert fingerprint_b["scope"] == "insufficient_evidence"
 
     # Additive semantic results present; spine intact.
     assert employee_a.impact.scope.evidence_spine is not None

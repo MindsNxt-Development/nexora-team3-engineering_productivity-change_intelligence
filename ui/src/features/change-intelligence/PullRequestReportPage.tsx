@@ -604,6 +604,43 @@ function ScopeSection({ pullRequest }: SectionProps) {
             </div>
           )}
         </div>
+        {(semantic?.scope_decision?.hunk_attributions ?? []).length > 0 ? (
+          <div className="cid-scope-criteria" data-testid="scope-hunk-attributions">
+            <h3 className="cid-scope-review-title">Hunk attribution</h3>
+            <div className="cid-scope-table-wrap">
+              <table className="cid-scope-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Hunk</th>
+                    <th scope="col">Path</th>
+                    <th scope="col">Role</th>
+                    <th scope="col">Serves</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(semantic?.scope_decision?.hunk_attributions ?? []).map((hunk) => (
+                    <tr key={hunk.hunk_id} data-testid="scope-hunk-row">
+                      <td>{hunk.hunk_id}</td>
+                      <td>{hunk.path}</td>
+                      <td>{hunk.role}</td>
+                      <td>{(hunk.serves_criteria ?? []).join(", ") || "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {(semantic?.scope_decision?.attribution_normalisations ?? []).length > 0 ? (
+              <p className="cid-note" data-testid="scope-hunk-normalisations">
+                {(semantic?.scope_decision?.attribution_normalisations ?? [])
+                  .map(
+                    (item) =>
+                      `${item.hunk_id} normalised from ${item.from_role} to ${item.to_role}`,
+                  )
+                  .join("; ")}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
       </div>
     </section>
   );

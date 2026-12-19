@@ -314,6 +314,20 @@ export interface PocSemanticScopeView {
     fulfilment_summary?: Record<string, string>;
     confidence?: "high" | "medium" | "low";
     limitations?: string[];
+    hunk_attributions?: Array<{
+      hunk_id: string;
+      path: string;
+      role: string;
+      serves_criteria?: string[];
+      what_it_does?: string;
+    }>;
+    attribution_normalisations?: Array<{
+      hunk_id: string;
+      from_role: string;
+      to_role: string;
+      reason: string;
+    }>;
+    judge_model?: string | null;
   } | null;
 }
 

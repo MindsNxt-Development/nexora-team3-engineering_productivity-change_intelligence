@@ -35,9 +35,6 @@ _SYSTEM_PROMPT = (
     "criterion's behaviour. Sharing vocabulary or file location with the task "
     "is not contribution. "
     "If a hunk contributes to no criterion, role is unrelated. "
-    "A hunk that only documents, exports, or re-exports a symbol introduced "
-    "by another hunk in the same pull request serves the criteria that symbol serves, "
-    "unless the changed lines add separate behaviour. "
     "Do not answer unknown when the hunk was fully provided; the hunk is the evidence. "
     "For a test hunk, role is test and serves_criteria lists the criteria whose "
     "behaviour the test asserts. That list may be empty. "
@@ -281,6 +278,7 @@ async def _complete_once(
             timeout_seconds=settings.timeout_seconds,
             response_format=_RESPONSE_SCHEMA,
             model=settings.model,
+            call_kind="attribution",
         )
     )
     logger.info("scope attribution judge completed model=%s", completion.model)
@@ -379,6 +377,7 @@ async def attribute_hunks(
             "model": resolved.model,
             "disagreement": False,
             "limitations": ["No changed hunks were available to judge."],
+            "normalisations": [],
         }
     if llm is None:
         return {
@@ -388,6 +387,7 @@ async def attribute_hunks(
             "model": resolved.model,
             "disagreement": False,
             "limitations": ["Scope attribution judge was not configured."],
+            "normalisations": [],
         }
     chunks = chunk_hunks(
         hunks,
@@ -418,9 +418,19 @@ async def attribute_hunks(
                 replies.append(reply)
         runs.append(run_rows)
     attributions, disagreed = majority_attributions(runs)
+    from app.change_intelligence.analysis.hunk_scope_verdict import (
+        normalize_contribution_labels,
+    )
+
+    attributions, normalisations = normalize_contribution_labels(attributions)
     limitations: list[str] = []
     if any(not item.judged for item in attributions):
         limitations.append("One or more hunks could not be judged.")
+    for note in normalisations:
+        limitations.append(
+            "Normalised hunk "
+            f"{note['hunk_id']} from {note['from_role']} to unrelated: {note['reason']}."
+        )
     return {
         "attributions": attributions,
         "prompt": "\n\n".join(prompts),
@@ -428,4 +438,5 @@ async def attribute_hunks(
         "model": resolved.model,
         "disagreement": disagreed,
         "limitations": limitations,
+        "normalisations": normalisations,
     }

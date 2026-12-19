@@ -82,8 +82,6 @@ _SYSTEM_PROMPT = (
     "downstream reads/calculations that use that state. A behaviour may span "
     "multiple definitions and diffs — do not require one function or hunk to "
     "demonstrate an entire criterion when linked evidence shows the chain. "
-    "A quantified maximum and rejecting the next request beyond that maximum "
-    "are the same limit when the cited code enforces it. "
     "Use only evidence_ids from the supplied package; never invent paths, "
     "symbols, tests, evidence IDs, or behaviour. "
     "Never claim behaviour is missing when cited excerpts already show the "
@@ -327,7 +325,6 @@ def _package_prompt(
                 "connect_helpers_to_callers_and_guard_paths": True,
                 "trace_state_writes_into_downstream_reads_and_calculations": True,
                 "behaviour_may_span_multiple_functions_and_hunks": True,
-                "quantified_limit_and_reject_beyond_limit_are_one_behaviour": True,
                 "exactly_one_assessment_for_the_packaged_requirement": True,
                 "do_not_claim_missing_behaviour_present_in_cited_excerpts": True,
                 "claims_must_be_grounded_in_cited_excerpt_tokens": True,

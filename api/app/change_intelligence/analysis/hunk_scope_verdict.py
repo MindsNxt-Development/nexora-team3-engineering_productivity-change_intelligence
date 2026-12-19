@@ -5,7 +5,7 @@ Fulfilment labels never enter this roll-up.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 
 _CONTRIBUTING_ROLES = {"implements", "supports"}
@@ -167,6 +167,39 @@ def scope_verdict_from_hunks(
         file_labels=file_labels_from_hunks(attributions),
         outside_allowed_paths=outside,
     )
+
+
+def normalize_contribution_labels(
+    attributions: list[HunkAttribution],
+) -> tuple[list[HunkAttribution], list[dict[str, str]]]:
+    """implements/supports require at least one served criterion.
+
+    Empty serves_criteria is normalised to unrelated and recorded. The change
+    is not silent.
+    """
+    normalised: list[HunkAttribution] = []
+    notes: list[dict[str, str]] = []
+    for item in attributions:
+        if (
+            item.judged
+            and item.role in _CONTRIBUTING_ROLES
+            and not item.serves_criteria
+        ):
+            notes.append(
+                {
+                    "hunk_id": item.hunk_id,
+                    "from_role": item.role,
+                    "to_role": "unrelated",
+                    "reason": (
+                        "role implements or supports requires at least one "
+                        "served criterion"
+                    ),
+                }
+            )
+            normalised.append(replace(item, role="unrelated"))
+            continue
+        normalised.append(item)
+    return normalised, notes
 
 
 def attributed_criteria(attributions: list[HunkAttribution]) -> set[str]:

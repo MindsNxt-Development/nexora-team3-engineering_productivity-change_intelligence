@@ -167,6 +167,7 @@ class ScopeDecisionRecord(CanonicalContext):
     judge_model: str | None = None
     attribution_prompt: str | None = None
     attribution_raw_reply: str | None = None
+    attribution_normalisations: list[dict[str, str]] = Field(default_factory=list)
 
 
 class SemanticScopeAnalysis(CanonicalContext):
