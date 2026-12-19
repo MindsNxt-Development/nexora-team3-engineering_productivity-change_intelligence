@@ -9,6 +9,10 @@ from datetime import UTC, datetime
 from hashlib import sha1
 from typing import TYPE_CHECKING, Any
 
+from app.change_intelligence.analysis.baseline_candidate_selection import (
+    inspected_content_paths,
+    select_baseline_candidate_paths,
+)
 from app.change_intelligence.analysis.change_detection import (
     change_summary_fingerprint,
     detect_base_head_changes,
@@ -324,6 +328,16 @@ class RepositoryImpactService:
             intel_paths, intel_completeness = self._intelligence_paths(
                 head_extraction.coverage, content_paths
             )
+            scope_maps, baseline_notes = await self._scope_content_maps_with_baseline(
+                repository_id=repository_id,
+                base_revision=base_revision,
+                head_revision=head_revision,
+                content_maps=content_maps,
+                inventory_paths=intel_paths,
+                changed_paths=[item.path for item in change_summary.file_changes],
+                requirement_statements=self._requirement_statements(phase4),
+            )
+            limitations.extend(baseline_notes)
             scope = await self._scope_from_phase4(
                 phase4,
                 pull_request_number=pull_request_number,
@@ -333,8 +347,8 @@ class RepositoryImpactService:
                 traversal=traversal,
                 coverage=coverage,
                 unresolved_dependencies=unresolved,
-                repository_content=content_maps["head_content"],
-                base_repository_content=content_maps["base_content"],
+                repository_content=scope_maps["head_content"],
+                base_repository_content=scope_maps["base_content"],
                 repository_revision=head_revision,
                 inventory_paths=intel_paths,
                 inventory_completeness=intel_completeness,
@@ -408,6 +422,86 @@ class RepositoryImpactService:
         if inventory_paths:
             return inventory_paths, completeness or "complete"
         return list(fallback_paths or []), completeness or "partial"
+
+    @staticmethod
+    def _requirement_statements(
+        response: CodeChangeAnalysisResponse | None,
+    ) -> list[str]:
+        if response is None:
+            return []
+        statements: list[str] = []
+        for analysis in response.analyses:
+            understanding = analysis.task_understanding
+            if understanding is None:
+                continue
+            statements.extend(
+                item.statement for item in understanding.requirements if item.statement
+            )
+            statements.extend(
+                item.statement
+                for item in understanding.acceptance_criteria
+                if item.statement
+            )
+        return list(dict.fromkeys(statements))
+
+    async def _scope_content_maps_with_baseline(
+        self,
+        *,
+        repository_id: str,
+        base_revision: str,
+        head_revision: str,
+        content_maps: dict[str, dict],
+        inventory_paths: list[str],
+        changed_paths: list[str],
+        requirement_statements: list[str],
+    ) -> tuple[dict[str, dict], list[str]]:
+        """Fetch a bounded set of extra baseline files for scope only.
+
+        Impact extraction and PR-contribution snapshots stay on the existing
+        changed-file / one-hop import path set.
+        """
+        already = inspected_content_paths(
+            content_maps.get("base_content"),
+            content_maps.get("head_content"),
+        )
+        selection = select_baseline_candidate_paths(
+            inventory_paths=inventory_paths,
+            already_selected=sorted(already),
+            requirement_statements=requirement_statements,
+            changed_paths=changed_paths,
+        )
+        notes = list(selection.notes)
+        if not selection.selected_paths:
+            return content_maps, notes
+        extra = await self._load_content_maps(
+            repository_id=repository_id,
+            base_revision=base_revision,
+            head_revision=head_revision,
+            paths=selection.selected_paths,
+        )
+        merged = {
+            "base_content": {
+                **dict(content_maps.get("base_content") or {}),
+                **dict(extra.get("base_content") or {}),
+            },
+            "head_content": {
+                **dict(content_maps.get("head_content") or {}),
+                **dict(extra.get("head_content") or {}),
+            },
+            "base_availability": {
+                **dict(content_maps.get("base_availability") or {}),
+                **dict(extra.get("base_availability") or {}),
+            },
+            "head_availability": {
+                **dict(content_maps.get("head_availability") or {}),
+                **dict(extra.get("head_availability") or {}),
+            },
+        }
+        notes.append(
+            "Scope Validation inspected additional baseline candidate files "
+            "without expanding repository impact extraction."
+        )
+        return merged, notes
 
     async def _scope_from_phase4(
         self,

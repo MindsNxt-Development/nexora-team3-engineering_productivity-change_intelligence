@@ -125,6 +125,12 @@ def build_scope_evidence_spine(
             head_content=head_content,
             repository_intelligence=intelligence,
             limits=retrieval_limits,
+            inventory_paths=inventory_paths,
+            inventory_completeness=(
+                None
+                if inventory_completeness is None
+                else str(getattr(inventory_completeness, "value", inventory_completeness))
+            ),
         )
     gaps = list(coverage.gaps) if coverage is not None else []
     unresolved = list(unresolved_dependencies or [])
