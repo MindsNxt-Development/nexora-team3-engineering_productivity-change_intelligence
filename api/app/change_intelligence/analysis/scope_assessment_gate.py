@@ -47,11 +47,12 @@ from app.change_intelligence.analysis.scope_assessment_utils import (
     _RETURN_BEHAVIOUR_TERMS,
     _STATE_RESTORATION_MARKERS,
     _baseline_item_eligible,
+    _catalogue_entry_is_baseline_proof,
     _catalogue_entry_is_preexisting_or_supporting,
     _covering_baseline_items,
     _distinctive_terms_covered,
+    _distinctive_terms_overlap,
     _excerpt_shows_return_state_restoration,
-    _item_is_confirmed_preexisting,
     _omission_blocks_baseline_items,
     _package_baseline_establishes_behaviour,
     _requirement_distinctive_terms,
@@ -366,12 +367,9 @@ def _candidate_rejection_category(
     if allowed_refs is not None and not set(references).issubset(allowed_refs):
         return "unsupported_evidence_reference"
     if candidate.classification == "insufficient_evidence":
-        if (
-            candidate.direct_implementation
-            or candidate.supporting_functionality
-            or candidate.missing_functionality
-            or candidate.unrelated_changes
-        ):
+        # An unproven label may note missing behaviour. It must not also claim
+        # direct implementation.
+        if candidate.direct_implementation:
             return "malformed_response"
         return None
 
@@ -388,12 +386,18 @@ def _candidate_rejection_category(
         # clearing missing claims to promote to implements/modified is unsafe.
         return "incomplete_retrieval_blocks_absence"
 
-    if candidate.classification != "insufficient_evidence" and any(
-        "omitted by phase-2 retrieval budgets" in note.lower()
-        or "additional matching implementation evidence was not included" in note.lower()
+    omitted_changed_content = any(
+        (
+            "omitted by phase-2 retrieval budgets" in note.lower()
+            or "additional matching implementation evidence was not included"
+            in note.lower()
+        )
+        and ("diff" in note.lower() or "changed_symbol" in note.lower() or "decisive" in note.lower())
         for note in (selection_notes or [])
-    ):
-        # Omitted implementation evidence blocks absence conclusions.
+    )
+    if candidate.classification != "insufficient_evidence" and omitted_changed_content:
+        # Omitted changed content blocks absence conclusions. Neighbour or
+        # baseline omissions do not reject a negative label.
         if candidate.classification == "not_implemented":
             return "omitted_budget_blocks_absence"
         if (
@@ -402,8 +406,15 @@ def _candidate_rejection_category(
         ):
             return "omitted_budget_blocks_absence"
 
+    negative = candidate.classification in {"unrelated", "not_implemented"}
+    inspected_changes = (
+        package is not None and package.pr_change_inspection_complete is True
+    ) or _package_has_diff(package)
     if not references:
-        return "unsupported_evidence_reference"
+        # A negative label may cite no implementation evidence when none exists,
+        # provided the pull-request diff was inspected.
+        if not (negative and inspected_changes):
+            return "unsupported_evidence_reference"
 
     if candidate.classification in {"implements", "modified", "partially_implements"}:
         if candidate.interpretation is None:
@@ -473,13 +484,19 @@ def _candidate_rejection_category(
             or _has_pre_existing_or_supporting_citation(references, catalogue)
         ):
             return "invalid_evidence_role"
+        # Lexical covering is a recovery hint when the judge did not run.
+        # A well-formed related_supporting reply that cites baseline evidence
+        # is accepted without a second lexical covering decision.
     elif candidate.classification == "unrelated":
         if candidate.interpretation is None:
             return "malformed_response"
-        if candidate.direct_implementation or candidate.missing_functionality:
+        if candidate.direct_implementation:
             return "malformed_response"
-        if not candidate.unrelated_changes and not _has_inspectable_changed_evidence(
-            references, catalogue
+        cites_diff = _has_inspectable_changed_evidence(references, catalogue)
+        if (
+            not candidate.unrelated_changes
+            and not cites_diff
+            and not inspected_changes
         ):
             return "unsupported_evidence_reference"
     elif candidate.direct_implementation:
@@ -489,9 +506,15 @@ def _candidate_rejection_category(
     elif candidate.classification == "not_implemented":
         if candidate.interpretation is None:
             return "malformed_response"
-        # Absence claims still need inspected package evidence (usually diffs).
-        if not _has_inspectable_changed_evidence(references, catalogue):
-            return "unsupported_evidence_reference"
+        # Absence claims may cite inspected diffs, or cite nothing when the
+        # inspected pull request contains no implementation evidence.
+        if not _has_inspectable_changed_evidence(references, catalogue) and not (
+            inspected_changes and not references
+        ):
+            if references and not _has_inspectable_changed_evidence(references, catalogue):
+                return "unsupported_evidence_reference"
+            if not inspected_changes:
+                return "unsupported_evidence_reference"
 
     claims = [
         *candidate.direct_implementation,
@@ -510,7 +533,10 @@ def _candidate_rejection_category(
             return "unsupported_evidence_reference"
         if claim in candidate.direct_implementation:
             if not _has_fulfilment_capable_citation(claim_references, catalogue):
-                return "invalid_evidence_role"
+                # A supporting citation alongside a fulfilment-capable PR diff
+                # does not by itself invalidate an implements assessment.
+                if not _has_fulfilment_capable_citation(references, catalogue):
+                    return "invalid_evidence_role"
             if not test_evidence_is_relevant and not _has_non_test_implementation(
                 claim_references, catalogue
             ):
@@ -521,7 +547,11 @@ def _candidate_rejection_category(
             ):
                 return "invalid_evidence_role"
         if claim in candidate.missing_functionality and not test_evidence_is_relevant:
-            if not _has_inspectable_changed_evidence(claim_references, catalogue):
+            if not _has_inspectable_changed_evidence(claim_references, catalogue) and not (
+                candidate.classification in {"unrelated", "not_implemented"}
+                and inspected_changes
+                and not claim_references
+            ):
                 return "unsupported_evidence_reference"
             if _absence_claim_contradicted_by_citations(
                 claim.description, claim_references, catalogue
@@ -653,7 +683,6 @@ def _claim_grounded_in_citations(
         "behaviour",
         "behavior",
         "system",
-        "member",
         "check",
         "checks",
         "checked",
@@ -825,7 +854,7 @@ def _evidence_behaviour_signals(item: dict[str, Any]) -> set[str]:
 def _signals_relate(requirement_signals: set[str], evidence_signals: set[str]) -> bool:
     if not requirement_signals or not evidence_signals:
         return False
-    if _distinctive_terms_covered(requirement_signals, evidence_signals):
+    if _distinctive_terms_overlap(requirement_signals, evidence_signals):
         return True
     # Shared non-generic identifiers (calls, exceptions, state tokens).
     shared = {
@@ -845,7 +874,11 @@ def _decision_fragments(text: str) -> list[str]:
     lines = (text or "").splitlines()
     fragments: list[str] = []
     current: list[str] = []
+    added: list[str] = []
     for line in lines:
+        stripped = line.lstrip()
+        if stripped.startswith("+") and not stripped.startswith("+++"):
+            added.append(stripped[1:])
         if _DECISION_FRAGMENT_RE.search(line) or (
             current and (line.startswith((" ", "\t")) or not line.strip())
         ):
@@ -856,6 +889,8 @@ def _decision_fragments(text: str) -> list[str]:
             current = []
     if current:
         fragments.append("\n".join(current).strip())
+    if added:
+        fragments.append("\n".join(added).strip())
     return [item for item in fragments if item]
 
 def _package_indicates_unreliable_baseline(
@@ -892,20 +927,29 @@ def _baseline_comparison_texts(
 ) -> list[str]:
     """Collect excerpts for PR-vs-baseline behavioural comparison (C4.2).
 
-    Cited catalogue rows: confirmed pre_existing/unchanged or supporting_only.
-    Package items: confirmed preexisting novelty only (C4.1) — never admit
-    ``unknown`` via a bare ``baseline_source`` kind override.
+    Only base-revision (or unchanged) excerpts prove baseline behaviour.
+    Head-role modified bodies may still carry ``pre_existing`` novelty, but they
+    can also contain PR-updated docstrings or guards and must not be compared as
+    if they were the base revision. ``unknown`` is never admitted via kind.
     """
     texts: list[str] = []
+    seen: set[str] = set()
     for ref in candidate.evidence_refs:
         entry = catalogue.get(ref)
-        if entry is None or not _catalogue_entry_is_preexisting_or_supporting(entry):
+        if entry is None or not _catalogue_entry_is_baseline_proof(entry):
             continue
-        texts.append(str(entry.get("excerpt") or ""))
+        excerpt = str(entry.get("excerpt") or "")
+        if excerpt and excerpt not in seen:
+            seen.add(excerpt)
+            texts.append(excerpt)
     if package is not None:
         for item in package.items:
-            if _item_is_confirmed_preexisting(item):
-                texts.append(item.excerpt or "")
+            if not _baseline_item_eligible(item):
+                continue
+            excerpt = item.excerpt or ""
+            if excerpt and excerpt not in seen:
+                seen.add(excerpt)
+                texts.append(excerpt)
     return texts
 
 
@@ -1107,6 +1151,10 @@ def _package_retrieval_incomplete(
     as missing current implementation, and positive partial evidence is not
     rewritten into full fulfilment (C5.2.2).
     """
+    if package is not None and package.pr_change_inspection_complete is True:
+        # Every changed path was inspected. Incomplete neighbour/baseline
+        # packaging lowers confidence; it does not forbid a negative label.
+        return False
     if package is not None:
         if (
             not package.retrieval_complete
@@ -1186,6 +1234,15 @@ def _has_assertion_backed_test(
         ):
             return True
     return False
+
+def _package_has_diff(package: RequirementEvidencePackage | None) -> bool:
+    if package is None:
+        return False
+    return any(
+        item.kind == EvidenceItemKind.DIFF and (item.excerpt or "").strip()
+        for item in package.items
+    )
+
 
 def _has_inspectable_changed_evidence(
     references: list[str], catalogue: dict[str, dict[str, Any]]

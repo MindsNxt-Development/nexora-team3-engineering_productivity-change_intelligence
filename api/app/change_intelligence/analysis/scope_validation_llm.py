@@ -25,6 +25,7 @@ Each requirement receives exactly one final classification through
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from typing import Any, Literal
@@ -72,8 +73,16 @@ from app.change_intelligence.analysis.scope_llm_judge import (
     _user_prompt,
 )
 
+from app.change_intelligence.analysis.scope_assessment_trace import (
+    append_override,
+    attach_trace,
+    label_value,
+)
 from app.change_intelligence.analysis.scope_baseline_recovery import (
     _recover_related_supporting_from_baseline,
+)
+from app.change_intelligence.analysis.scope_inspection_refinement import (
+    refine_assessment_after_inspection,
 )
 from app.change_intelligence.analysis.scope_assessment_resolution import (
     _AssessmentResolution,
@@ -401,6 +410,18 @@ async def _assess_scope_fulfilment_batched(
         for package in spine.requirement_evidence_packages or []
     }
     if not packages_by_id:
+        traced = [
+            attach_trace(
+                item,
+                prompt=None,
+                raw_llm_reply=None,
+                gate_decision="not_run" if llm is None else "no_package",
+                label_before_post_processing=label_value(item.classification),
+            )
+            for item in semantic.requirements
+        ]
+        semantic = semantic.model_copy(update={"requirements": traced})
+        result = result.model_copy(update={"semantic_scope": semantic})
         if llm is None:
             return result
         return _semantic_limitation(
@@ -419,6 +440,7 @@ async def _assess_scope_fulfilment_batched(
     all_rejections: list[_AssessmentRejection] = []
     oversized: list[str] = []
 
+    judge_by_id: dict[str, dict[str, str | None]] = {}
     if llm is not None:
         batch_results, oversized, judge_failure_notes = await _run_package_judgement_batches(
             spine, semantic.requirements, packages_by_id, llm
@@ -429,14 +451,37 @@ async def _assess_scope_fulfilment_batched(
             selected = batch.selected
             evidence_by_requirement = batch.evidence_by_requirement
             selection_notes = batch.selection_notes
+            for item in requirements:
+                judge_by_id[item.requirement_id] = {
+                    "prompt": batch.prompt,
+                    "raw_llm_reply": batch.raw_llm_reply,
+                    "gate_decision": None,
+                }
             if batch.raw_assessments is None:
+                gate = (
+                    "oversized_prompt"
+                    if batch.failure_note == "oversized_prompt"
+                    else (
+                        "parse_failed"
+                        if batch.parse_rejections
+                        else (batch.failure_note or "llm_unavailable")
+                    )
+                )
+                for item in requirements:
+                    judge_by_id[item.requirement_id]["gate_decision"] = gate
                 for parse_rejection in batch.parse_rejections:
                     # Preserve prior logging: synthetic fallback (parser returned
                     # no rejection) was appended without a log line.
                     if parse_rejection.detail != "provider response was not valid JSON":
                         _log_assessment_rejection(parse_rejection)
                     all_rejections.append(parse_rejection)
-                if batch.failure_note:
+                if batch.failure_note and batch.failure_note not in {
+                    "oversized_prompt",
+                    "llm_not_configured",
+                    "llm_timeout",
+                    "llm_error",
+                    "llm_unexpected_error",
+                }:
                     failure_notes.append(batch.failure_note)
                 continue
             packages_for_batch = {
@@ -456,6 +501,21 @@ async def _assess_scope_fulfilment_batched(
             rejected_count += len(rejections)
             all_rejections.extend(rejections)
             llm_accepted.update(accepted)
+            rejection_by_id = {
+                item.requirement_id: item
+                for item in rejections
+                if item.requirement_id
+            }
+            for item in requirements:
+                if item.requirement_id in accepted:
+                    judge_by_id[item.requirement_id]["gate_decision"] = "accepted"
+                elif item.requirement_id in rejection_by_id:
+                    rejection = rejection_by_id[item.requirement_id]
+                    judge_by_id[item.requirement_id]["gate_decision"] = (
+                        f"rejected:{rejection.category}"
+                    )
+                else:
+                    judge_by_id[item.requirement_id]["gate_decision"] = "rejected"
 
     # Single authority: one final assessment per requirement (LLM | prior → recovery).
     assessments_by_id: dict[str, RequirementSemanticAssessment] = {}
@@ -465,8 +525,33 @@ async def _assess_scope_fulfilment_batched(
             prior,
             llm_assessment=llm_accepted.get(requirement_id),
             package=packages_by_id.get(requirement_id),
+            llm_invoked=llm is not None,
         )
-        assessments_by_id[requirement_id] = finalized
+        judge = judge_by_id.get(requirement_id, {})
+        accepted_llm = llm_accepted.get(requirement_id)
+        label_before = label_value(
+            accepted_llm.classification
+            if accepted_llm is not None
+            else prior.classification
+        )
+        gate = judge.get("gate_decision")
+        if llm is None:
+            gate = "not_run"
+        elif gate is None:
+            gate = "not_run"
+        parser_notes = [
+            note
+            for note in (finalized.limitations or [])
+            if note.startswith("ignored ")
+        ]
+        assessments_by_id[requirement_id] = attach_trace(
+            finalized,
+            prompt=judge.get("prompt"),
+            raw_llm_reply=judge.get("raw_llm_reply"),
+            gate_decision=gate,
+            label_before_post_processing=label_before,
+            parser_notes=parser_notes,
+        )
         if recovered:
             recovered_count += 1
 
@@ -479,15 +564,6 @@ async def _assess_scope_fulfilment_batched(
     llm_attempted = bool(
         accepted_count or rejected_count or failure_notes or oversized
     )
-    if not (
-        accepted_count
-        or rejected_count
-        or recovered_count
-        or oversized
-        or failure_notes
-    ):
-        return result
-
     limitations = list(semantic.limitations)
     if accepted_count:
         limitations.append(
@@ -530,8 +606,93 @@ async def _assess_scope_fulfilment_batched(
             "were not sent to the model."
         )
     limitations.extend(failure_notes)
+    judge_unavailable = bool(failure_notes) or any(
+        (judge_by_id.get(requirement_id) or {}).get("gate_decision")
+        in {
+            "parse_failed",
+            "llm_not_configured",
+            "llm_timeout",
+            "llm_error",
+            "llm_unexpected_error",
+        }
+        for requirement_id in priors_by_id
+    )
+    # A single unparsable reply leaves that criterion insufficient. It does not
+    # erase accepted contribution labels on the other criteria. The verdict is
+    # forced to insufficient only when the judge produced no accepted label.
+    llm_failed = judge_unavailable and not llm_accepted
+    if llm is not None and llm_failed:
+        limitations.append(
+            "Scope judge failed or could not be parsed; scope verdict is "
+            "insufficient_evidence. Deterministic priors were not treated as judgements."
+        )
+    inspected = True
+    complete = True
+    changed_content_complete = True
+    context_omitted = False
+    for package in packages_by_id.values():
+        if package.pr_change_inspection_complete is False:
+            inspected = False
+        if package.changed_content_complete is False:
+            changed_content_complete = False
+        if package.context_omitted:
+            context_omitted = True
+        if (
+            package.retrieval_complete is False
+            or package.baseline_candidate_inspection_complete is False
+        ):
+            complete = False
     updated_semantic = package_semantic_scope_assessments(
         list(assessments_by_id.values()), limitations
+    )
+    from app.change_intelligence.analysis.scope_decision import (
+        build_scope_decision,
+        missing_tests_limitation,
+        overall_from_verdict,
+    )
+
+    changed_paths = [item.path for item in (spine.files or [])]
+    contributing_paths = {
+        path
+        for item in assessments_by_id.values()
+        if item.classification
+        in {
+            SemanticFulfilmentClassification.IMPLEMENTS,
+            SemanticFulfilmentClassification.MODIFIED,
+            SemanticFulfilmentClassification.PARTIALLY_IMPLEMENTS,
+            SemanticFulfilmentClassification.CONTRADICTS,
+        }
+        for path in (item.related_paths or [])
+    }
+    unrelated_changed_path = bool(contributing_paths) and any(
+        path not in contributing_paths for path in changed_paths
+    )
+    decision = build_scope_decision(
+        list(assessments_by_id.values()),
+        evidence_inspected=inspected,
+        evidence_complete=complete,
+        llm_failed=bool(llm is not None and llm_failed),
+        limitations=limitations,
+        all_changed_paths_inspected=inspected,
+        unrelated_changed_path=unrelated_changed_path,
+        changed_content_complete=changed_content_complete,
+        context_omitted=context_omitted,
+    )
+    missing_tests = missing_tests_limitation(
+        scope_verdict=decision.scope_verdict,
+        changed_paths=changed_paths,
+    )
+    if missing_tests and missing_tests not in decision.limitations:
+        decision = decision.model_copy(
+            update={"limitations": [*decision.limitations, missing_tests]}
+        )
+        limitations = [*limitations, missing_tests]
+    updated_semantic = updated_semantic.model_copy(
+        update={
+            "scope_decision": decision,
+            "overall_classification": overall_from_verdict(decision.scope_verdict),
+            "limitations": list(dict.fromkeys(limitations)),
+        }
     )
     return result.model_copy(update={"semantic_scope": updated_semantic})
 
@@ -651,20 +812,42 @@ def _finalize_requirement_assessment(
     *,
     llm_assessment: RequirementSemanticAssessment | None,
     package: RequirementEvidencePackage | None,
+    llm_invoked: bool = False,
 ) -> tuple[RequirementSemanticAssessment, bool]:
     """Authoritative final assessment for one requirement.
 
     Prefer a validated LLM assessment; otherwise retain the deterministic prior.
-    Baseline recovery may then rewrite only insufficient/ambiguous rows to
-    ``related_supporting``. Never overrides a conclusive accepted LLM outcome.
+    Baseline recovery may fill ``related_supporting`` only when the LLM did not
+    run and the retained prior is still insufficient or ambiguous. It never
+    rewrites an accepted LLM label or an unrelated label. Inspection refinement
+    may add notes; it never rewrites an accepted LLM label.
     """
     assessment = llm_assessment if llm_assessment is not None else prior
-    recovered = _recover_related_supporting_from_baseline(
-        assessment, package=package
-    )
+    recovered = None
+    if llm_assessment is None and not llm_invoked:
+        recovered = _recover_related_supporting_from_baseline(
+            assessment, package=package
+        )
     if recovered is not None:
         return recovered, True
-    return assessment, False
+    refined = refine_assessment_after_inspection(assessment, package=package)
+    if refined.classification != assessment.classification:
+        refined = append_override(
+            refined,
+            component="scope_inspection_refinement",
+            from_label=assessment.classification,
+            to_label=refined.classification,
+            reason=(
+                refined.explanation
+                or "Inspection refinement changed the retained label."
+            ),
+            evidence_ids=[
+                citation.evidence_id
+                for citation in refined.evidence
+                if citation.evidence_id
+            ],
+        )
+    return refined, False
 
 
 def _accepted_assessments(
@@ -692,7 +875,54 @@ def _accepted_assessments(
     requirement_by_id = {item.requirement_id: item for item in requirements}
     accepted: dict[str, RequirementSemanticAssessment] = {}
     seen: set[str] = set()
+    parser_notes: list[str] = []
+    if len(requirements) == 1:
+        expected = requirements[0].requirement_id
+        kept: list[Any] = []
+        matches = 0
+        for index, item in enumerate(raw):
+            if not isinstance(item, dict) or not item:
+                parser_notes.append(
+                    f"ignored empty assessment object at index {index}"
+                )
+                continue
+            requirement_id = item.get("requirement_id") or item.get("id")
+            if requirement_id != expected:
+                parser_notes.append(
+                    f"ignored extra assessment object at index {index} "
+                    f"requirement_id={requirement_id!r}"
+                )
+                continue
+            matches += 1
+            kept.append(item)
+        if matches > 1:
+            keys = {
+                json.dumps(item, sort_keys=True, default=str)
+                for item in kept
+            }
+            if len(keys) == 1:
+                for index in range(1, matches):
+                    parser_notes.append(
+                        f"ignored extra assessment object at matching index {index}"
+                    )
+                kept = kept[:1]
+                matches = 1
+        if matches != 1:
+            rejection = _AssessmentRejection(
+                requirement_id=expected,
+                stage="response_shape",
+                category="malformed_response",
+                detail=(
+                    "one requirement per batch requires exactly one assessment "
+                    f"whose requirement_id matches; found {matches}"
+                ),
+            )
+            _log_assessment_rejection(rejection)
+            return {}, [rejection]
+        raw = kept
     candidates, rejections = _collapse_raw_assessment_duplicates(raw)
+    if parser_notes:
+        rejections = list(rejections)
     for candidate in candidates:
         requirement_id = candidate.requirement_id
         if requirement_id in seen:
@@ -753,6 +983,14 @@ def _accepted_assessments(
         if assessment is None:
             continue
         seen.add(requirement_id)
+        if parser_notes:
+            assessment = assessment.model_copy(
+                update={
+                    "limitations": list(
+                        dict.fromkeys([*(assessment.limitations or []), *parser_notes])
+                    )
+                }
+            )
         accepted[requirement_id] = assessment
     return accepted, rejections
 

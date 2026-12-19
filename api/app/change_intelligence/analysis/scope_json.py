@@ -300,6 +300,53 @@ def _trailing_json_value_start(text: str, *, after: int) -> int | None:
     return None
 
 
+def _assessment_objects(text: str) -> list[dict[str, Any]]:
+    """Decode every complete assessment object already present in ``text``."""
+    decoder = json.JSONDecoder()
+    found: list[dict[str, Any]] = []
+    index = 0
+    while True:
+        marker = text.find('"requirement_id"', index)
+        if marker < 0:
+            break
+        start = text.rfind("{", 0, marker)
+        if start < 0:
+            index = marker + 1
+            continue
+        try:
+            value, consumed = decoder.raw_decode(text[start:])
+        except json.JSONDecodeError:
+            index = marker + 1
+            continue
+        if (
+            isinstance(value, dict)
+            and isinstance(value.get("requirement_id"), str)
+            and isinstance(value.get("classification"), str)
+        ):
+            found.append(value)
+            index = start + max(consumed, 1)
+            continue
+        index = marker + 1
+    return found
+
+
+def _recover_complete_assessment(text: str) -> dict[str, Any] | None:
+    """Recover one complete assessment object from a truncated provider reply.
+
+    Equivalent repeats of the same assessment are collapsed to the first
+    complete object. Conflicting complete objects are not merged. Truncated
+    fields are not invented.
+    """
+    found = _assessment_objects(text)
+    if not found:
+        return None
+    first = found[0]
+    signature = json.dumps(first, sort_keys=True, default=str)
+    if any(json.dumps(item, sort_keys=True, default=str) != signature for item in found[1:]):
+        return None
+    return {"assessments": [first]}
+
+
 def _parse_provider_json_object(
     content: str,
     *,
@@ -339,6 +386,9 @@ def _parse_provider_json_object(
 
     span = _first_json_value_span(text)
     if span is None:
+        recovered = _recover_complete_assessment(text)
+        if recovered is not None:
+            return recovered, None
         return None, _AssessmentRejection(
             requirement_id=requirement_id,
             stage="json_parse",
@@ -352,6 +402,9 @@ def _parse_provider_json_object(
     value, _start, end = span
     second = _trailing_json_value_start(text, after=end)
     if second is not None:
+        recovered = _recover_complete_assessment(text)
+        if recovered is not None:
+            return recovered, None
         return None, _AssessmentRejection(
             requirement_id=requirement_id,
             stage="json_parse",
