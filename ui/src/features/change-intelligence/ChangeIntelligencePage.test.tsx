@@ -170,7 +170,7 @@ describe("ChangeIntelligencePage", () => {
     await user.click(await screen.findByTestId("pr-row-90"));
     expect(await screen.findByTestId("pr-report")).toBeInTheDocument();
     expect(screen.getByTestId("location")).toHaveTextContent(
-      "/change-intelligence/pull-requests/90?mode=mock",
+      "/change-intelligence/pull-requests/90?mode=hybrid",
     );
     expect(screen.getByTestId("pr-report-title")).toHaveTextContent(
       "Checkout change with a failed required check",
@@ -183,12 +183,12 @@ describe("ChangeIntelligencePage", () => {
     renderPage();
     await screen.findByTestId("pr-row-88");
     const link = screen.getByRole("link", { name: "Open the report for pull request #88" });
-    expect(link).toHaveAttribute("href", "/change-intelligence/pull-requests/88?mode=mock");
+    expect(link).toHaveAttribute("href", "/change-intelligence/pull-requests/88?mode=hybrid");
     link.focus();
     await user.keyboard("{Enter}");
     expect(await screen.findByTestId("pr-report")).toBeInTheDocument();
     expect(screen.getByTestId("location")).toHaveTextContent(
-      "/change-intelligence/pull-requests/88?mode=mock",
+      "/change-intelligence/pull-requests/88?mode=hybrid",
     );
   });
 
@@ -218,12 +218,12 @@ describe("ChangeIntelligencePage", () => {
     await screen.findByTestId("pr-report");
     await user.click(screen.getByTestId("back-to-list"));
     await screen.findByTestId("pr-row-88");
-    expect(getChangeIntelligenceDashboard).toHaveBeenCalledTimes(1);
     expect(getChangeIntelligenceDashboard).toHaveBeenCalledWith({
       refresh: false,
       repository: null,
       pullRequest: null,
-      dataMode: "mock",
+      taskId: null,
+      dataMode: "hybrid",
     });
   });
 
@@ -236,7 +236,8 @@ describe("ChangeIntelligencePage", () => {
       refresh: true,
       repository: null,
       pullRequest: null,
-      dataMode: "mock",
+      taskId: null,
+      dataMode: "hybrid",
     });
   });
 
@@ -247,8 +248,8 @@ describe("ChangeIntelligencePage", () => {
     expect(filters).toHaveTextContent("Data mode");
     expect(filters).toHaveTextContent("Repository");
     expect(filters).toHaveTextContent("Pull request");
-    expect(screen.getByTestId("filter-data-mode")).toHaveValue("mock");
-    expect(screen.getByTestId("active-data-mode")).toHaveTextContent("Mock POC");
+    expect(screen.getByTestId("filter-data-mode")).toHaveValue("hybrid");
+    expect(screen.getByTestId("active-data-mode")).toHaveTextContent("Hybrid (Live GitHub)");
     expect(screen.getByTestId("filter-repository")).toHaveValue("shopcore/checkout");
     expect(screen.getByTestId("filter-pull-request")).toBeInTheDocument();
     expect(screen.getByLabelText("Repository")).toBe(screen.getByTestId("filter-repository"));
@@ -265,7 +266,7 @@ describe("ChangeIntelligencePage", () => {
     vi.mocked(getChangeIntelligenceDashboard)
       .mockResolvedValueOnce(dashboard)
       .mockResolvedValueOnce(hybridDashboard);
-    renderPage();
+    renderPage("/change-intelligence?mode=mock");
     await screen.findByTestId("pr-row-88");
     await user.selectOptions(screen.getByTestId("filter-data-mode"), "hybrid");
     expect(await screen.findByTestId("pr-row-7")).toBeInTheDocument();
@@ -276,6 +277,7 @@ describe("ChangeIntelligencePage", () => {
       refresh: false,
       repository: null,
       pullRequest: null,
+      taskId: null,
       dataMode: "hybrid",
     });
     expect(screen.queryByTestId("source-provenance")).not.toBeInTheDocument();
@@ -294,6 +296,7 @@ describe("ChangeIntelligencePage", () => {
       refresh: false,
       repository: null,
       pullRequest: null,
+      taskId: null,
       dataMode: "hybrid",
     });
     expect(screen.queryByTestId("poc-badge")).not.toBeInTheDocument();

@@ -90,7 +90,7 @@ export function PullRequestReportPage() {
   const { prNumber } = useParams();
   const [searchParams] = useSearchParams();
   const urlMode = searchParams.get("mode");
-  const dataMode = urlMode === "hybrid" ? "hybrid" : "mock";
+  const dataMode = urlMode === "mock" ? "mock" : "hybrid";
   const routePullRequest = prNumber && /^\d+$/.test(prNumber) ? Number(prNumber) : null;
   // Unfiltered hybrid analyses a single default PR, so request the routed PR
   // explicitly. Mock mode keeps loading the full list (shared list cache).

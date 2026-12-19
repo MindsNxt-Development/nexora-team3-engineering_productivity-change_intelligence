@@ -72,7 +72,7 @@ export function ChangeIntelligencePage() {
   // UI always selects an explicit mode so list/report share one cache key and
   // the API override is used (process CI_DATA_MODE stays the omit-fallback).
   const activeDataMode: ChangeIntelligenceDataMode =
-    parseDataMode(searchParams.get("mode")) ?? "mock";
+    parseDataMode(searchParams.get("mode")) ?? "hybrid";
   const { dashboard, loading, refreshing, error, load } = useChangeIntelligenceDashboard({
     repository: repositoryFilter,
     pullRequest: pullRequestFilter,
