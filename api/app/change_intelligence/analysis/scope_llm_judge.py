@@ -51,7 +51,9 @@ from app.llm.errors import LLMError, LLMNotConfiguredError, LLMTimeoutError
 from app.llm.models import LLMCompletionRequest, LLMMessage
 from app.llm.service import LLMService
 
-_MAX_PROMPT_CHARS = 52_000
+# Decisive hunks and full changed-function bodies are not clipped. The previous
+# 52k cap skipped the judge on otherwise valid packages from larger pull requests.
+_MAX_PROMPT_CHARS = 96_000
 
 _MAX_SELECTED_EXCERPT_CHARS = 1_800
 _MAX_REQUIREMENTS_PER_BATCH = 1
@@ -90,11 +92,15 @@ _SYSTEM_PROMPT = (
     "functionality is absent when baseline/unchanged helper excerpts are present. "
     "Classification rules (do not conflate feature existence with PR contribution): "
     "implements — this PR newly introduces evidence that demonstrates the "
-    "expected behaviour; "
-    "modified — this PR changes pre-existing functionality in a requirement-"
-    "relevant way (improve/change/extend). Require both requirement-relevant "
-    "PR-introduced evidence and baseline/pre-existing evidence for the same "
-    "behaviour; a changed file or function alone is not enough; "
+    "expected behaviour. Use implements when the requested behaviour was "
+    "absent from baseline excerpts and the PR adds it, even if an existing "
+    "function or file was edited rather than newly created; "
+    "modified — the requested behaviour already existed in baseline evidence "
+    "and this PR materially changes that same behaviour. Require both "
+    "requirement-relevant PR-introduced evidence and baseline/pre-existing "
+    "evidence for the same behaviour; a changed file or function alone is "
+    "not enough, and editing an existing function is not modified unless the "
+    "requested behaviour itself already existed; "
     "partially_implements — this PR newly introduces some expected behaviour "
     "and missing_functionality cites the unfulfilled remainder; "
     "related_supporting — already implemented before this PR (pre-existing/"
@@ -107,19 +113,26 @@ _SYSTEM_PROMPT = (
     "insufficient_evidence — evidence cannot support a reliable decision. "
     "Dependencies, changed symbols, neighbour context, and supporting_only "
     "items are supporting context only. Pre-existing or unchanged evidence "
-    "cannot establish that the PR implemented the behaviour. When baseline "
-    "excerpts already show the behaviour and the PR diff does not newly "
-    "introduce or modify it, classify related_supporting — not implements. "
+    "cannot establish that the PR implemented the behaviour. Head-role "
+    "excerpts of modified definitions are current source, not baseline proof, "
+    "even when novelty is pre_existing. When baseline excerpts already show "
+    "the behaviour and the PR diff does not newly introduce or modify it, "
+    "classify related_supporting — not implements. "
     "Test paths and names alone cannot prove test-backed fulfilment; cite "
     "assertion-bearing items or PR-introduced implementation diffs. "
     "For implements/modified/partially_implements, each direct_implementation "
     "claim must cite fulfilment-capable package evidence (typically a "
     "PR-introduced diff) and the claim text must be grounded in those excerpts. "
-    "If decisive evidence for this requirement was omitted or base/head "
-    "snapshots needed for the conclusion are unavailable, do not conclude "
-    "not_implemented; use insufficient_evidence. Unrelated extraction warnings "
-    "for other files must not by themselves force insufficient_evidence. "
+    "If the changed files themselves were not inspected, do not conclude "
+    "not_implemented; use insufficient_evidence. Incomplete neighbour or "
+    "baseline packaging does not forbid unrelated or not_implemented when "
+    "every changed path was inspected. Current source of a changed function "
+    "may show behaviour the PR introduced when the baseline excerpt of that "
+    "same function lacks it. Unrelated extraction warnings for other files "
+    "must not by themselves force insufficient_evidence. "
     "Return one JSON object only (no markdown fences, no commentary). "
+    "Return exactly one assessment for the packaged requirement_id; "
+    "the assessments array must contain that single object and no duplicate. "
     "Do not add extra keys beyond the shape below. "
     "Claim arrays must be objects with description and evidence_refs — never "
     "plain strings. Use [] for unused claim arrays. "
@@ -224,7 +237,11 @@ def _package_prompt(
                 "kind": entry["kind"],
                 "path": entry["path"],
                 "reference": entry["reference"],
-                "excerpt": entry["excerpt"][:_MAX_SELECTED_EXCERPT_CHARS],
+                "excerpt": (
+                    entry["excerpt"]
+                    if entry.get("decisive")
+                    else entry["excerpt"][:_MAX_SELECTED_EXCERPT_CHARS]
+                ),
                 # Canonical package novelty (pass-through); not inferred here.
                 "novelty": entry["novelty"],
                 "supporting_only": entry["supporting_only"],
@@ -242,6 +259,10 @@ def _package_prompt(
         {
             "task": {
                 "title": None if task is None else task.title,
+                "description": None if task is None else task.description,
+                "acceptance_criteria": (
+                    [] if task is None else list(task.acceptance_criteria)
+                ),
                 "task_completeness": None if task is None else task.completeness,
             },
             "requirement": {
@@ -249,15 +270,18 @@ def _package_prompt(
                 "statement": requirement.statement,
                 "source_kind": requirement.source_kind,
                 "evidence_ids": list(catalogue),
-                "selection_notes": selection_notes,
+                "selection_notes": list(selection_notes)[:12],
+                "selection_note_count": len(selection_notes),
             },
             "evidence_package": {
                 "requirement_id": package.requirement_id,
                 "statement": package.statement,
                 "source_kind": package.source_kind,
                 "retrieval_complete": package.retrieval_complete,
-                "omitted_evidence": list(package.omitted_evidence),
-                "limitations": list(package.limitations),
+                "omitted_evidence_count": len(package.omitted_evidence),
+                "omitted_evidence": list(package.omitted_evidence)[:8],
+                "limitations": list(package.limitations)[:8],
+                "limitation_count": len(package.limitations),
                 "direct_evidence_count": package.direct_evidence_count,
                 "supporting_evidence_count": package.supporting_evidence_count,
                 "explanation": package.explanation,
@@ -283,7 +307,13 @@ def _package_prompt(
                 "only_relevant_assertions_prove_test_backed_behaviour": True,
                 "discovery_only_tests_are_supporting_context": True,
                 "incomplete_retrieval_cannot_prove_absence": True,
+                "incomplete_neighbour_packaging_does_not_forbid_unrelated_when_changed_paths_inspected": True,
+                "current_source_of_a_changed_function_can_show_pr_introduced_behaviour_absent_from_baseline": True,
                 "implements_requires_pr_introduced_expected_behaviour": True,
+                "existing_function_is_not_existing_requirement_behaviour": True,
+                "implements_when_requested_behaviour_absent_from_baseline": True,
+                "modified_requires_same_behaviour_already_in_baseline": True,
+                "head_role_excerpts_are_not_baseline_proof": True,
                 "partially_implements_requires_fulfilled_and_unfulfilled_portions": True,
                 "related_supporting_for_pre_existing_without_pr_introduction": True,
                 "unrelated_when_changes_do_not_concern_the_criterion": True,
@@ -292,6 +322,7 @@ def _package_prompt(
                 "trace_state_writes_into_downstream_reads_and_calculations": True,
                 "behaviour_may_span_multiple_functions_and_hunks": True,
                 "quantified_limit_and_reject_beyond_limit_are_one_behaviour": True,
+                "exactly_one_assessment_for_the_packaged_requirement": True,
                 "do_not_claim_missing_behaviour_present_in_cited_excerpts": True,
                 "claims_must_be_grounded_in_cited_excerpt_tokens": True,
                 "missing_changed_file_evidence_is_not_proof_baseline_absent": True,
@@ -751,6 +782,8 @@ class _PackageJudgeBatchResult:
     raw_assessments: Any | None
     parse_rejections: list[_AssessmentRejection]
     failure_note: str | None
+    prompt: str | None = None
+    raw_llm_reply: str | None = None
 
 
 async def _run_package_judgement_batches(
@@ -780,6 +813,19 @@ async def _run_package_judgement_batches(
     ) in batches:
         if len(_SYSTEM_PROMPT) + len(prompt) > _MAX_PROMPT_CHARS:
             oversized.extend(item.requirement_id for item in batch_requirements)
+            results.append(
+                _PackageJudgeBatchResult(
+                    requirements=batch_requirements,
+                    selected=selected,
+                    evidence_by_requirement=evidence_by_requirement,
+                    selection_notes=selection_notes,
+                    raw_assessments=None,
+                    parse_rejections=[],
+                    failure_note="oversized_prompt",
+                    prompt=prompt,
+                    raw_llm_reply=None,
+                )
+            )
             continue
         try:
             completion = await llm.complete(
@@ -789,8 +835,9 @@ async def _run_package_judgement_batches(
                         LLMMessage(role="user", content=prompt),
                     ),
                     temperature=0,
-                    max_tokens=5000,
+                    max_tokens=16000,
                     disable_thinking=True,
+                    timeout_seconds=240,
                 )
             )
         except LLMNotConfiguredError:
@@ -798,21 +845,73 @@ async def _run_package_judgement_batches(
                 "Phase 8.2 LLM request was not sent because the model is not configured; "
                 "deterministic assessments were retained."
             )
+            results.append(
+                _PackageJudgeBatchResult(
+                    requirements=batch_requirements,
+                    selected=selected,
+                    evidence_by_requirement=evidence_by_requirement,
+                    selection_notes=selection_notes,
+                    raw_assessments=None,
+                    parse_rejections=[],
+                    failure_note="llm_not_configured",
+                    prompt=prompt,
+                    raw_llm_reply=None,
+                )
+            )
             break
         except LLMTimeoutError:
             failure_notes.append(
                 "Phase 8.2 LLM request timed out; deterministic assessments were retained."
+            )
+            results.append(
+                _PackageJudgeBatchResult(
+                    requirements=batch_requirements,
+                    selected=selected,
+                    evidence_by_requirement=evidence_by_requirement,
+                    selection_notes=selection_notes,
+                    raw_assessments=None,
+                    parse_rejections=[],
+                    failure_note="llm_timeout",
+                    prompt=prompt,
+                    raw_llm_reply=None,
+                )
             )
             break
         except LLMError:
             failure_notes.append(
                 "Phase 8.2 LLM request failed; deterministic assessments were retained."
             )
+            results.append(
+                _PackageJudgeBatchResult(
+                    requirements=batch_requirements,
+                    selected=selected,
+                    evidence_by_requirement=evidence_by_requirement,
+                    selection_notes=selection_notes,
+                    raw_assessments=None,
+                    parse_rejections=[],
+                    failure_note="llm_error",
+                    prompt=prompt,
+                    raw_llm_reply=None,
+                )
+            )
             break
         except Exception:  # noqa: BLE001 — optional model failures must not fail scope analysis
             failure_notes.append(
                 "Phase 8.2 LLM provider returned an unexpected error; deterministic "
                 "assessments were retained."
+            )
+            results.append(
+                _PackageJudgeBatchResult(
+                    requirements=batch_requirements,
+                    selected=selected,
+                    evidence_by_requirement=evidence_by_requirement,
+                    selection_notes=selection_notes,
+                    raw_assessments=None,
+                    parse_rejections=[],
+                    failure_note="llm_unexpected_error",
+                    prompt=prompt,
+                    raw_llm_reply=None,
+                )
             )
             break
 
@@ -858,6 +957,8 @@ async def _run_package_judgement_batches(
                         f"batch '{batch_id}'; that batch kept deterministic "
                         "assessments while other independent requirements continued."
                     ),
+                    prompt=prompt,
+                    raw_llm_reply=completion.content,
                 )
             )
             # Do not abort remaining independent requirement batches.
@@ -873,6 +974,8 @@ async def _run_package_judgement_batches(
                 raw_assessments=raw_assessments,
                 parse_rejections=[],
                 failure_note=None,
+                prompt=prompt,
+                raw_llm_reply=completion.content,
             )
         )
 

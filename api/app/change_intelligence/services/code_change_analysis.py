@@ -63,6 +63,11 @@ _STOPWORDS = {
     "depends",
     "associated",
     "repositories",
+    "must",
+    "should",
+    "can",
+    "not",
+    "when",
 }
 
 _INFRA_PATH_MARKERS = (
@@ -529,27 +534,14 @@ class CodeChangeAnalysisEngine:
             missing_evidence.append("One or more changed files lack provider diff content.")
             limitations.append("Filename-only evidence is never treated as high-certainty scope proof.")
 
-        if not file_analyses:
-            overall = OverallScopeClassification.UNCERTAIN
-            summary = "No changed files were available to analyze."
-        elif understanding.completeness == "insufficient" and not covered:
-            overall = OverallScopeClassification.INCOMPLETE
-            summary = "Task context is insufficient and no requirements were demonstrably covered."
-        elif in_scope and not out_of_scope and not uncertain and not partial:
-            overall = OverallScopeClassification.IN_SCOPE
-            summary = "All analyzed files were classified in-scope based on available evidence."
-        elif out_of_scope and not in_scope and not partial:
-            overall = OverallScopeClassification.OUT_OF_SCOPE
-            summary = "Analyzed files did not evidence a relationship to task requirements."
-        elif in_scope or partial:
-            overall = OverallScopeClassification.PARTIALLY_IN_SCOPE
-            summary = (
-                "The pull request mixes in-scope and/or partially related changes with "
-                "out-of-scope or uncertain changes, or supporting infrastructure."
-            )
-        else:
-            overall = OverallScopeClassification.UNCERTAIN
-            summary = "Available evidence was insufficient to classify overall PR scope."
+        # Module 5 is a retrieval hint only. It does not publish a scope verdict.
+        overall = OverallScopeClassification.UNCERTAIN
+        summary = (
+            "Module 5 lexical overlap is a retrieval hint only and is not a scope verdict."
+        )
+        limitations.append(
+            "Module 5 file overlap is retained as a retrieval hint and does not decide scope."
+        )
 
         return OverallAnalysis(
             overall_scope_classification=overall,

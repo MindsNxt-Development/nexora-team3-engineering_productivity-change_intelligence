@@ -69,6 +69,7 @@ from app.change_intelligence.analysis.requirement_evidence_windowing import (
 from app.change_intelligence.analysis.scope_assessment_utils import (
     _baseline_item_eligible,
     _item_fulfilment_capable,
+    _package_baseline_establishes_behaviour,
 )
 from app.change_intelligence.schemas.analysis import RequirementKind, RequirementSourceKind
 from app.change_intelligence.schemas.repository_impact import SymbolRevisionChangeKind
@@ -394,6 +395,51 @@ class _Candidate:
 
 
 
+def inspected_content_paths(
+    base_content: dict[str, str | None] | None,
+    head_content: dict[str, str | None] | None = None,
+) -> set[str]:
+    """Paths whose contents were actually retrieved, not merely inventoried."""
+    inspected: set[str] = set()
+    for mapping in (base_content or {}, head_content or {}):
+        for path, body in mapping.items():
+            if isinstance(body, str) and body.strip():
+                inspected.add(path.replace("\\", "/").lstrip("./"))
+    return inspected
+
+
+def baseline_candidate_inspection_complete(
+    *,
+    inventory_paths: list[str] | None,
+    inspected_paths: set[str],
+    changed_paths: list[str] | None = None,
+) -> bool:
+    """True only when every eligible baseline source file has inspected content."""
+    if not inventory_paths:
+        return False
+    changed = {
+        path.replace("\\", "/").lstrip("./")
+        for path in (changed_paths or [])
+        if path
+    }
+    inspected = {
+        path.replace("\\", "/").lstrip("./")
+        for path in inspected_paths
+        if path
+    }
+    eligible = []
+    for raw in inventory_paths:
+        path = (raw or "").replace("\\", "/").lstrip("./")
+        if not path or path in changed:
+            continue
+        if classify_file_role(path) != RepositoryFileRole.SOURCE:
+            continue
+        eligible.append(path)
+    if not eligible:
+        return True
+    return all(path in inspected for path in eligible)
+
+
 def extract_assertions(text: str, *, limit: int = _DEFAULT_MAX_ASSERTIONS) -> list[str]:
     """Extract assertion-like lines from test source; names alone are ignored."""
     found: list[str] = []
@@ -445,6 +491,8 @@ def build_requirement_evidence_packages(
     head_content: dict[str, str | None] | None = None,
     repository_intelligence: RepositoryIntelligence | None = None,
     limits: RetrievalLimits | None = None,
+    inventory_paths: list[str] | None = None,
+    inventory_completeness: str | None = None,
 ) -> list[RequirementEvidencePackage]:
     """Assemble one retrieval package per functional requirement."""
     budgets = limits or RetrievalLimits()
@@ -466,6 +514,8 @@ def build_requirement_evidence_packages(
                 head_map=head_map,
                 intelligence=repository_intelligence,
                 limits=budgets,
+                inventory_paths=inventory_paths,
+                inventory_completeness=inventory_completeness,
             )
         )
     # Related acceptance criteria that already touch the same changed paths must
@@ -514,6 +564,8 @@ def _package_for_requirement(
     head_map: dict[str, str | None],
     intelligence: RepositoryIntelligence | None,
     limits: RetrievalLimits,
+    inventory_paths: list[str] | None = None,
+    inventory_completeness: str | None = None,
 ) -> RequirementEvidencePackage:
     terms = retrieval_terms(requirement.statement)
     limitations: list[str] = []
@@ -553,6 +605,9 @@ def _package_for_requirement(
     )
     candidates.extend(
         _symbol_candidates(symbols, terms, limits=limits)
+    )
+    candidates.extend(
+        _decisive_changed_bodies(symbols, files, head_map)
     )
     candidates.extend(
         _snapshot_candidates(
@@ -633,6 +688,33 @@ def _package_for_requirement(
         limitations.append(
             "No changed-diff excerpt matched this requirement's retrieval terms; "
             "direct PR implementation evidence may be absent from the selection."
+        )
+    if any(
+        (item.language_capability or "") == "diff_text_only"
+        for item in selected
+    ):
+        limitations.append(
+            "Structural symbol and import parsing is unavailable for at least "
+            "one changed language; hunks and surrounding lines were used."
+        )
+    from app.change_intelligence.analysis.scope_assessment_utils import (
+        _requirement_needs_restoration,
+        _requirement_needs_status_guard,
+        _statement_has_limit_constraint,
+    )
+
+    statement = requirement.statement
+    if _statement_has_limit_constraint(statement):
+        limitations.append(
+            "Requirement-type flag: quantified constraint. This flag does not decide the label."
+        )
+    if _requirement_needs_restoration(statement, set()):
+        limitations.append(
+            "Requirement-type flag: restoration. This flag does not decide the label."
+        )
+    if _requirement_needs_status_guard(statement, set()):
+        limitations.append(
+            "Requirement-type flag: status guard. This flag does not decide the label."
         )
 
     test_selected = [item for item in selected if item.kind == EvidenceItemKind.TEST]
@@ -719,6 +801,22 @@ def _package_for_requirement(
     else:
         baseline_complete = True
 
+    changed_paths = [item.path for item in files]
+    inspected_paths = inspected_content_paths(base_map, head_map)
+    pr_change_inspection_complete = bool(files) and not inadequate_path_inspection
+    inventory_complete = (inventory_completeness or "").strip().lower() in {
+        "complete",
+        "inventorycompleteness.complete",
+    }
+    if not inventory_paths or not inventory_complete:
+        baseline_candidates_complete: bool | None = False
+    else:
+        baseline_candidates_complete = baseline_candidate_inspection_complete(
+            inventory_paths=inventory_paths,
+            inspected_paths=inspected_paths,
+            changed_paths=changed_paths,
+        )
+
     explanation = (
         f"Retrieved {len(items)} evidence item(s) for requirement "
         f"'{requirement.requirement_id}' ({direct} direct, {supporting} supporting)."
@@ -745,7 +843,7 @@ def _package_for_requirement(
         to_item_clips=intra_file_notes.to_item_clips,
     )
 
-    return RequirementEvidencePackage(
+    package = RequirementEvidencePackage(
         requirement_id=requirement.requirement_id,
         statement=requirement.statement,
         source_kind=requirement.source_kind.value,
@@ -754,11 +852,24 @@ def _package_for_requirement(
         limitations=list(dict.fromkeys(limitations)),
         retrieval_complete=retrieval_complete,
         baseline_complete=baseline_complete,
+        pr_change_inspection_complete=pr_change_inspection_complete,
+        baseline_candidate_inspection_complete=baseline_candidates_complete,
+        behavioural_covering_found=False,
+        changed_content_complete=_changed_content_complete(
+            files, symbols, head_map, items
+        ),
+        context_omitted=any(
+            "neighbour" in note or "baseline" in note for note in omitted
+        ),
         inspection_diagnostics=inspection_diagnostics,
         direct_evidence_count=direct,
         supporting_evidence_count=supporting,
         explanation=explanation,
     )
+    covering_found = bool(
+        _package_baseline_establishes_behaviour(package, requirement.statement)
+    )
+    return package.model_copy(update={"behavioural_covering_found": covering_found})
 
 
 
@@ -809,11 +920,15 @@ def _diff_candidates(
         # Term matching was performed against this path's diff/symbol blob.
         if path_ledger is not None:
             path_ledger.record(item.path, _PATH_OUTCOME_TERM_SCORED)
-        if score <= 0 and terms:
+        inspected_without_overlap = bool(score <= 0 and terms)
+        if inspected_without_overlap:
             if path_ledger is not None:
                 path_ledger.record(item.path, _PATH_OUTCOME_NO_TERM_OVERLAP)
-            continue
-        if score <= 0 and not terms:
+            # Keep a supporting inspectable diff so unrelated / insufficient
+            # assessments can cite the actual PR change. This is not
+            # fulfilment-capable evidence.
+            score = 1
+        elif score <= 0 and not terms:
             score = 1
         language, capability = _language_meta(item.path, intelligence)
         excerpt_terms = terms | {
@@ -821,12 +936,18 @@ def _diff_candidates(
             for symbol in introduced_symbols
             for token in retrieval_terms(symbol.name)
         }
-        excerpt = _relevant_diff_excerpt(
-            item.diff_excerpt,
-            excerpt_terms,
-            limits.max_excerpt_chars,
-            omission_notes=omission_notes,
-        )
+        raw_diff = item.diff_excerpt or ""
+        if raw_diff.strip() and len(raw_diff) <= max(limits.max_package_chars // 2, 4000):
+            # The changed hunk is decisive. Keep the full inspected diff when it
+            # fits, rather than a term window that can drop the changed lines.
+            excerpt = raw_diff
+        else:
+            excerpt = _relevant_diff_excerpt(
+                raw_diff,
+                excerpt_terms,
+                limits.max_excerpt_chars,
+                omission_notes=omission_notes,
+            )
         if not excerpt:
             if path_ledger is not None:
                 path_ledger.record(item.path, _PATH_OUTCOME_EXCERPT_EMPTY)
@@ -842,23 +963,166 @@ def _diff_candidates(
                 excerpt=excerpt,
                 selection_reason=reason,
                 selection_explanation=(
-                    "Changed-file diff matched requirement retrieval terms; "
-                    "added hunks are preferred so related criteria share the "
-                    "same PR-introduced implementation evidence."
-                    if reason == EvidenceSelectionReason.CHANGED_DIFF_MATCH
-                    else "Diff-text language evidence matched requirement terms "
-                    "(no structural AST analysis for this language)."
+                    "Inspected changed-file diff did not match requirement "
+                    "retrieval terms; retained as PR-change evidence only."
+                    if inspected_without_overlap
+                    else (
+                        "Changed-file diff matched requirement retrieval terms; "
+                        "added hunks are preferred so related criteria share the "
+                        "same PR-introduced implementation evidence."
+                        if reason == EvidenceSelectionReason.CHANGED_DIFF_MATCH
+                        else "Diff-text language evidence matched requirement terms "
+                        "(no structural AST analysis for this language)."
+                    )
                 ),
                 novelty=EvidenceNovelty.INTRODUCED_BY_PR,
-                score=score + 28,
+                score=score + (0 if inspected_without_overlap else 28),
                 language=language,
                 language_capability=capability,
+                supporting_only=inspected_without_overlap,
             )
         )
         if path_ledger is not None:
             path_ledger.record(item.path, _PATH_OUTCOME_CANDIDATE_CREATED)
     return results
 
+
+
+def _changed_content_complete(
+    files: list[ScopeFileEvidence],
+    symbols: list[ScopeSymbolEvidence],
+    head_map: dict[str, str | None],
+    items: list[RetrievedEvidenceItem],
+) -> bool:
+    """True when every changed diff and full changed-function body is packaged."""
+    excerpts = "\n".join(item.excerpt or "" for item in items)
+    for file in files:
+        diff = (file.diff_excerpt or "").strip()
+        if diff and diff[:80] not in excerpts and not any(
+            item.kind == EvidenceItemKind.DIFF and item.path == file.path
+            for item in items
+        ):
+            return False
+    changed_paths = {item.path for item in files}
+    for symbol in symbols:
+        if symbol.file_path not in changed_paths:
+            continue
+        if symbol.change_kind not in {
+            SymbolRevisionChangeKind.ADDED,
+            SymbolRevisionChangeKind.MODIFIED,
+        }:
+            continue
+        body = head_map.get(symbol.file_path)
+        if not isinstance(body, str):
+            continue
+        block = _definition_block(body, (symbol.qualname or symbol.name).split(".")[-1])
+        if block and block not in excerpts:
+            return False
+        if block:
+            for callee in _collect_call_names([block]):
+                callee_block = _definition_block(body, callee)
+                if callee_block and callee_block not in excerpts:
+                    return False
+    return True
+
+
+def _definition_block(body: str, name: str) -> str:
+    """Return the full definition named ``name`` from source text.
+
+    Python and brace languages are both handled from the text itself. When no
+    definition boundary is found, the surrounding lines are returned.
+    """
+    lines = body.splitlines()
+    start = None
+    pattern = re.compile(
+        rf"^(\s*)(?:async\s+)?(?:def|function|func|fn)\s+{re.escape(name)}\b"
+        rf"|^\s*(?:export\s+)?(?:async\s+)?function\s+{re.escape(name)}\b"
+        rf"|^\s*(?:public|private|protected)?\s*{re.escape(name)}\s*\("
+    )
+    for index, line in enumerate(lines):
+        if pattern.search(line):
+            start = index
+            break
+    if start is None:
+        return ""
+    indent = len(lines[start]) - len(lines[start].lstrip(" "))
+    block = [lines[start]]
+    for line in lines[start + 1 :]:
+        if line.strip() and (len(line) - len(line.lstrip(" "))) <= indent and not line.lstrip().startswith((")", "]", "}")):
+            break
+        block.append(line)
+    return "\n".join(block).strip()
+
+
+def _decisive_changed_bodies(
+    symbols: list[ScopeSymbolEvidence],
+    files: list[ScopeFileEvidence],
+    head_map: dict[str, str | None],
+) -> list[_Candidate]:
+    """Always package full changed-function bodies and same-file callees."""
+    changed_paths = {item.path for item in files}
+    results: list[_Candidate] = []
+    seen: set[tuple[str, str]] = set()
+    changed_symbols = [
+        symbol
+        for symbol in symbols
+        if symbol.file_path in changed_paths
+        and symbol.change_kind
+        in {SymbolRevisionChangeKind.ADDED, SymbolRevisionChangeKind.MODIFIED}
+    ]
+    for symbol in changed_symbols:
+        body = head_map.get(symbol.file_path)
+        if not isinstance(body, str):
+            continue
+        short = (symbol.qualname or symbol.name).split(".")[-1]
+        excerpt = _definition_block(body, short)
+        if not excerpt:
+            continue
+        key = (symbol.file_path, short)
+        if key in seen:
+            continue
+        seen.add(key)
+        results.append(
+            _Candidate(
+                kind=EvidenceItemKind.HEAD_SOURCE,
+                path=symbol.file_path,
+                revision_role="head",
+                excerpt=excerpt,
+                selection_reason=EvidenceSelectionReason.HEAD_IMPLEMENTATION,
+                selection_explanation=(
+                    "Full head definition of a changed function, retained as "
+                    "decisive pull-request evidence."
+                ),
+                novelty=EvidenceNovelty.INTRODUCED_BY_PR,
+                score=100,
+                symbol_name=short,
+                protected=True,
+            )
+        )
+        for callee in _collect_call_names([excerpt]):
+            callee_excerpt = _definition_block(body, callee)
+            callee_key = (symbol.file_path, callee)
+            if not callee_excerpt or callee_key in seen:
+                continue
+            seen.add(callee_key)
+            results.append(
+                _Candidate(
+                    kind=EvidenceItemKind.HEAD_SOURCE,
+                    path=symbol.file_path,
+                    revision_role="head",
+                    excerpt=callee_excerpt,
+                    selection_reason=EvidenceSelectionReason.HEAD_IMPLEMENTATION,
+                    selection_explanation=(
+                        "Full same-file function called by a changed function."
+                    ),
+                    novelty=EvidenceNovelty.UNCHANGED,
+                    score=90,
+                    symbol_name=callee,
+                    protected=True,
+                    supporting_only=True,
+                )
+            )
+    return results
 
 
 def _symbol_candidates(
@@ -1533,7 +1797,9 @@ def _behaviour_link_candidates(
                 supporting_only = True
             # Protect decisive baseline callees/state transitions under budgets;
             # PR changed-regions stay fulfilment-capable but are not "baseline protect".
-            item_protected = bool(baseline_protected) and not is_changed_region
+            item_protected = (bool(baseline_protected) and not is_changed_region) or (
+                path in changed and name.lower() in priority_call_names
+            )
             results.append(
                 _Candidate(
                     kind=kind,
@@ -1867,7 +2133,7 @@ def _apply_budgets(
 
     def _try_select(candidate: _Candidate) -> bool:
         nonlocal used_chars, decisive_omitted
-        if counts[candidate.kind] >= caps[candidate.kind]:
+        if not candidate.protected and counts[candidate.kind] >= caps[candidate.kind]:
             kind_omitted.append(
                 f"type={candidate.kind.value}; path={candidate.path}; "
                 f"symbol={candidate.symbol_name or '-'}; "
@@ -1878,7 +2144,11 @@ def _apply_budgets(
             _ledger_budget_outcome(candidate, selected_flag=False)
             return False
         size = len(candidate.excerpt)
-        if selected and used_chars + size > limits.max_package_chars:
+        if (
+            selected
+            and used_chars + size > limits.max_package_chars
+            and not candidate.protected
+        ):
             char_omitted.append(
                 f"type={candidate.kind.value}; path={candidate.path}; "
                 f"symbol={candidate.symbol_name or '-'}; "
@@ -1894,7 +2164,20 @@ def _apply_budgets(
         _ledger_budget_outcome(candidate, selected_flag=True)
         return True
 
-    # Pass 1: protected baseline/callee evidence reserves capacity first.
+    # Pass 1: reserve the inspected PR diff, then protected baseline/callee
+    # evidence. A decisive changed-file diff must not lose the package budget
+    # to neighbour excerpts; the judge needs the PR change itself.
+    for candidate in ranked:
+        if (
+            candidate.kind == EvidenceItemKind.DIFF
+            and not candidate.supporting_only
+        ):
+            _try_select(candidate)
+    # Decisive changed content: the full changed function and same-file
+    # callees must stay in the package even when the char budget is tight.
+    for candidate in ranked:
+        if candidate.kind == EvidenceItemKind.CHANGED_SYMBOL:
+            _try_select(candidate)
     for candidate in ranked:
         if candidate.protected:
             _try_select(candidate)
@@ -1917,7 +2200,15 @@ def _to_item(
 ) -> RetrievedEvidenceItem:
     start_line, end_line = _line_range(candidate.excerpt, candidate.start_line)
     raw_excerpt = candidate.excerpt or ""
-    if (
+    excerpt_limit = limits.max_excerpt_chars
+    if candidate.protected or candidate.kind in {
+        EvidenceItemKind.DIFF,
+        EvidenceItemKind.CHANGED_SYMBOL,
+    }:
+        # Changed hunks and full changed-function bodies are decisive and are
+        # not clipped to the neighbour excerpt cap.
+        excerpt_limit = max(excerpt_limit, len(raw_excerpt))
+    elif (
         omission_notes is not None
         and len(raw_excerpt) > limits.max_excerpt_chars
     ):
@@ -1927,7 +2218,7 @@ def _to_item(
         kind=candidate.kind,
         path=candidate.path,
         revision_role=candidate.revision_role,  # type: ignore[arg-type]
-        excerpt=raw_excerpt[: limits.max_excerpt_chars],
+        excerpt=raw_excerpt[:excerpt_limit],
         start_line=start_line,
         end_line=end_line,
         symbol_name=candidate.symbol_name,
@@ -2294,6 +2585,12 @@ def _share_cross_requirement_evidence(
             return (5, -len(item.excerpt or ""))
 
         def _is_decisive(item: RetrievedEvidenceItem) -> bool:
+            if (
+                item.kind == EvidenceItemKind.HEAD_SOURCE
+                and "same-file function called by a changed function"
+                in (item.selection_explanation or "")
+            ):
+                return True
             if item.supporting_only:
                 return False
             if item.kind == EvidenceItemKind.DIFF and not item.supporting_only:
@@ -2339,10 +2636,12 @@ def _share_cross_requirement_evidence(
         ) -> None:
             nonlocal used_chars
             size = len(item.excerpt or "")
-            if renumbered and used_chars + size > limits.max_package_chars:
+            if (
+                renumbered
+                and used_chars + size > limits.max_package_chars
+                and not protect
+            ):
                 dropped.append(item)
-                if protect:
-                    dropped_own_decisive.append(item)
                 return
             renumbered.append(item)
             used_chars += size
@@ -2420,17 +2719,31 @@ def _share_cross_requirement_evidence(
         # restores a flag that packaging already fail-closed (C5.1 / C5.3.1).
         retrieval_complete = package.retrieval_complete and not dropped_own_decisive
         baseline_complete = package.baseline_complete
+        updated = package.model_copy(
+            update={
+                "items": renumbered,
+                "omitted_evidence": list(dict.fromkeys(omitted)),
+                "retrieval_complete": retrieval_complete,
+                "baseline_complete": baseline_complete,
+                "changed_content_complete": (
+                    False
+                    if dropped_own_decisive
+                    else package.changed_content_complete
+                ),
+                "direct_evidence_count": direct,
+                "supporting_evidence_count": supporting,
+                "limitations": list(dict.fromkeys(limitations)),
+                "explanation": explanation,
+            }
+        )
         shared.append(
-            package.model_copy(
+            updated.model_copy(
                 update={
-                    "items": renumbered,
-                    "omitted_evidence": list(dict.fromkeys(omitted)),
-                    "retrieval_complete": retrieval_complete,
-                    "baseline_complete": baseline_complete,
-                    "direct_evidence_count": direct,
-                    "supporting_evidence_count": supporting,
-                    "limitations": list(dict.fromkeys(limitations)),
-                    "explanation": explanation,
+                    "behavioural_covering_found": bool(
+                        _package_baseline_establishes_behaviour(
+                            updated, updated.statement
+                        )
+                    )
                 }
             )
         )

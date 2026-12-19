@@ -114,20 +114,6 @@ _LIMITATIONS = (
 )
 
 
-@dataclass(frozen=True)
-class _Intent:
-    key: str
-    label: str
-    requirement_patterns: tuple[re.Pattern[str], ...]
-    evidence_patterns: tuple[re.Pattern[str], ...]
-    contradiction_patterns: tuple[re.Pattern[str], ...] = ()
-    # When True, behavioural evidence may be taken from test diffs (assertions),
-    # not production code alone. Used for test-coverage requirements.
-    evidence_from_tests: bool = False
-    # When True, only test paths are searched (never production filenames alone).
-    tests_only: bool = False
-
-
 # Domain-independent explicit rejection / disablement signals in comments or code.
 # Business-specific catalogues are not used on the primary fulfilment path.
 _NEGATION_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -141,402 +127,6 @@ _NEGATION_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bTODO:\s*implement\b", re.I),
     re.compile(r"\bpass\s+#\s*(not implemented|stub|placeholder)\b", re.I),
 )
-
-# Retained for reference only — Stage 2 does not expand this catalogue and does
-# not use it on the primary deterministic fulfilment decision path.
-_INTENTS: tuple[_Intent, ...] = (
-    _Intent(
-        key="reserve",
-        label="reserve inventory / create reservation",
-        requirement_patterns=(
-            re.compile(r"\breserv", re.I),
-            re.compile(r"\bhold\b.*\b(stock|inventory)", re.I),
-        ),
-        # Name alone is insufficient: require inventory/stock behavioural context.
-        # Do not treat the bare word "inventory" in prose/docstrings as proof.
-        evidence_patterns=(
-            re.compile(
-                r"\bdef\s+reserve\b[\s\S]{0,240}\b(STOCK_LEVELS|available\s*\(|line\.quantity|\.sku\b)",
-                re.I,
-            ),
-            re.compile(r"\breserve\s*\(\s*[^)]*\b(lines|sku|quantity)", re.I),
-            re.compile(r"\breserve_line\s*\("),
-            re.compile(r"raise\s+ReservationError\b"),
-        ),
-        contradiction_patterns=_NEGATION_PATTERNS,
-    ),
-    _Intent(
-        key="reject_insufficient",
-        label="reject or fail when stock is insufficient",
-        requirement_patterns=(
-            re.compile(
-                r"\b(reject|fail|error|raise|abort).{0,60}\b(insufficient|stock|inventory|available|quantity)",
-                re.I,
-            ),
-            re.compile(r"\binsufficient\b", re.I),
-            re.compile(r"\bwhen stock\b", re.I),
-            re.compile(r"\bexceeds?\b.{0,40}\bavailable\b", re.I),
-            re.compile(r"\bquantity\b.{0,40}\b(exceed|greater|above|over)\b", re.I),
-            re.compile(r"\bavailable units\b", re.I),
-        ),
-        evidence_patterns=(
-            re.compile(r"raise\s+(?!NotImplementedError)\w*(Error|Exception|Timeout)"),
-            re.compile(r"insufficient stock", re.I),
-            re.compile(r"available\s*\([^)]*\)\s*<"),
-            re.compile(r"if\s+available\s*\("),
-        ),
-        contradiction_patterns=_NEGATION_PATTERNS,
-    ),
-    _Intent(
-        key="decrement_stock",
-        label="decrement available stock on success",
-        requirement_patterns=(
-            re.compile(r"\bdecrement", re.I),
-            re.compile(r"\breduce\b.{0,20}\b(stock|inventory|quantity)", re.I),
-            re.compile(r"\bdecrements available stock\b", re.I),
-        ),
-        evidence_patterns=(
-            re.compile(r"STOCK_LEVELS\[[^\]]+\]\s*-="),
-            re.compile(r"\w+\s*-=\s*(quantity|line\.quantity|amount)", re.I),
-            re.compile(r"decrement", re.I),
-        ),
-    ),
-    _Intent(
-        key="call_reservation",
-        label="checkout calls inventory reservation",
-        requirement_patterns=(
-            re.compile(r"\bcalls?\b.{0,40}\breserv", re.I),
-            re.compile(r"\binventory reservation\b", re.I),
-        ),
-        evidence_patterns=(
-            re.compile(r"from\s+[\w.]*inventory[\w.]*\s+import\s+[^\n]*\breserve", re.I),
-            re.compile(r"\breserve\s*\(\s*[^)]*\b(lines|order_id|sku|quantity)", re.I),
-            re.compile(r"\breserve_line\s*\("),
-        ),
-        contradiction_patterns=_NEGATION_PATTERNS,
-    ),
-    # Plurality / collection processing — bare reserve_line(sku, qty) is not enough.
-    _Intent(
-        key="per_order_line",
-        label="process every order line",
-        requirement_patterns=(
-            re.compile(r"\b(each|every)\b.{0,40}\b(order\s+)?lines?\b", re.I),
-            re.compile(r"\bper[- ]lines?\b", re.I),
-            re.compile(r"\bfor each\b.{0,20}\bline\b", re.I),
-        ),
-        evidence_patterns=(
-            re.compile(r"\bfor\s+line\s+in\s+lines\b"),
-            re.compile(
-                r"\bfor\s+\w+\s+in\s+(lines|items|order_lines|order\.lines)\b"
-            ),
-            # Bulk reservation API that receives the collection (not a single SKU helper).
-            re.compile(r"\breserve\s*\(\s*[^)]*\blines\b"),
-        ),
-    ),
-    _Intent(
-        key="expire_reservation",
-        label="expire unconfirmed reservations on a timer",
-        requirement_patterns=(
-            re.compile(r"\bexpir", re.I),
-            re.compile(r"\bfifteen minutes\b", re.I),
-            re.compile(r"\b\d+\s*minutes?\b", re.I),
-            re.compile(r"\bttl\b", re.I),
-        ),
-        evidence_patterns=(
-            re.compile(r"\bexpir", re.I),
-            re.compile(r"timedelta\s*\(", re.I),
-            re.compile(r"\bttl\b", re.I),
-            re.compile(r"reserv\w*.{0,40}\b(expir|timeout|ttl)\b", re.I),
-        ),
-    ),
-    _Intent(
-        key="seller_inventory",
-        label="marketplace seller inventory quantities",
-        requirement_patterns=(
-            re.compile(r"\bseller\b", re.I),
-            re.compile(r"\bmarketplace\b", re.I),
-        ),
-        evidence_patterns=(
-            re.compile(r"\bseller\b", re.I),
-            re.compile(r"\bmarketplace\b", re.I),
-            re.compile(r"seller_id", re.I),
-        ),
-    ),
-    # Cart / product availability reporting (distinct from reservation enforcement).
-    _Intent(
-        key="report_availability_status",
-        label="report product availability status",
-        requirement_patterns=(
-            re.compile(r"\bavailability\s+status\b", re.I),
-            re.compile(r"\bview\b.{0,60}\bavailability\b", re.I),
-            re.compile(r"\breport\b.{0,40}\bavailability\b", re.I),
-            re.compile(r"\bavailability\s+awareness\b", re.I),
-            re.compile(r"\bproduct\s+availability\b", re.I),
-        ),
-        evidence_patterns=(
-            re.compile(r"\bavailability_status\b"),
-            re.compile(r"\bAvailabilityStatus\b"),
-            re.compile(r"\bdef\s+_availability_status\b"),
-            re.compile(r"\bis_available\s*="),
-            re.compile(
-                r'["\']available["\']\s*,\s*["\']inactive["\']|'
-                r'["\']inactive["\']\s*,\s*["\']out_of_stock["\']',
-                re.I,
-            ),
-        ),
-    ),
-    _Intent(
-        key="identify_inactive_unavailable",
-        label="identify inactive or unavailable products",
-        requirement_patterns=(
-            re.compile(r"\binactive\b", re.I),
-            re.compile(r"\bno longer active\b", re.I),
-            re.compile(r"\bunavailable\b", re.I),
-        ),
-        evidence_patterns=(
-            re.compile(r'["\']inactive["\']'),
-            re.compile(r"\bproduct_is_active\b"),
-            re.compile(r"if\s+not\s+product_is_active"),
-            re.compile(r"return\s+[\"']inactive[\"']"),
-            re.compile(r'["\']out_of_stock["\']'),
-            re.compile(r'["\']insufficient_stock["\']'),
-        ),
-    ),
-    _Intent(
-        key="detect_stock_unavailability",
-        label="detect out-of-stock or insufficient stock",
-        requirement_patterns=(
-            re.compile(r"\bout[- ]of[- ]stock\b", re.I),
-            re.compile(r"\binsufficient[- ]stock\b", re.I),
-            re.compile(r"\binsufficient\b.{0,40}\bstock\b", re.I),
-            re.compile(r"\bstock\b.{0,40}\b(unavailab|detect|status|report)", re.I),
-        ),
-        evidence_patterns=(
-            re.compile(r'["\']out_of_stock["\']'),
-            re.compile(r'["\']insufficient_stock["\']'),
-            re.compile(r"quantity_available\s*<=\s*0"),
-            re.compile(r"quantity_available\s*<\s*quantity"),
-            re.compile(
-                r"if\s+quantity_available\s*<=\s*0[\s\S]{0,120}out_of_stock",
-                re.I,
-            ),
-        ),
-    ),
-    _Intent(
-        key="communicate_unavailable_cart",
-        label="communicate unavailable cart items",
-        requirement_patterns=(
-            re.compile(r"\bindication\b.{0,60}\b(unavailab|no longer available)", re.I),
-            re.compile(r"\bcommunicate\b.{0,40}\bavailability\b", re.I),
-            re.compile(r"\bhas_unavailable\b", re.I),
-            re.compile(r"\bcart\b.{0,40}\b(unavailab|no longer available)", re.I),
-            re.compile(r"\bno longer available for purchase\b", re.I),
-        ),
-        evidence_patterns=(
-            re.compile(r"\bhas_unavailable_items\b"),
-            re.compile(r"any\s*\(\s*not\s+item\.is_available"),
-            re.compile(r"has_unavailable_items\s*="),
-        ),
-    ),
-    _Intent(
-        key="availability_tests",
-        label="unit and integration tests for availability behaviour",
-        requirement_patterns=(
-            re.compile(
-                r"\b(unit|integration)\s+tests?\b.{0,100}\bavailability\b",
-                re.I,
-            ),
-            re.compile(r"\btests?\b.{0,80}\bavailability\b.{0,60}\b(behaviour|behavior|detection)\b", re.I),
-            re.compile(r"\bcover\b.{0,40}\bavailability\b", re.I),
-        ),
-        evidence_patterns=(
-            re.compile(r"assert\s+.+\bavailability_status\b"),
-            re.compile(r"assert\s+.+\bhas_unavailable_items\b"),
-            re.compile(r'assert\s+.+\[["\']availability_status["\']\]'),
-            re.compile(r'==\s*["\']inactive["\']'),
-            re.compile(r'==\s*["\']out_of_stock["\']'),
-            re.compile(r'==\s*["\']insufficient_stock["\']'),
-            re.compile(r'==\s*["\']available["\']'),
-        ),
-        evidence_from_tests=True,
-        tests_only=True,
-    ),
-    _Intent(
-        key="inventory_qty_enforcement",
-        label="enforce quantity against available inventory",
-        requirement_patterns=(
-            re.compile(
-                r"\bquantit(?:y|ies)\b.{0,80}\b(validat|enforc|check|against).{0,40}\b(inventory|stock|available)\b",
-                re.I,
-            ),
-            re.compile(
-                r"\b(validat|enforc)\w*\b.{0,60}\bquantit(?:y|ies)\b.{0,40}\b(inventory|stock|available)\b",
-                re.I,
-            ),
-            re.compile(r"\bagainst\b.{0,40}\bavailable\s+inventory\b", re.I),
-        ),
-        # Enforcement only — reporting insufficient_stock / status literals is not
-        # fulfilment. Require reject/raise control flow, not status derivation.
-        evidence_patterns=(
-            re.compile(
-                r"raise\s+\w*(Insufficient|Inventory|Stock|Validation)\w*",
-                re.I,
-            ),
-            re.compile(
-                r"if\s+[\w.()]+\s*[<>]=?\s*[\w.]+[\s\S]{0,120}raise\s+\w*(Error|Exception)",
-                re.I,
-            ),
-            re.compile(
-                r"\breject\w*\b.{0,40}\b(quantity|stock|inventory)\b",
-                re.I,
-            ),
-        ),
-        contradiction_patterns=_NEGATION_PATTERNS,
-    ),
-    _Intent(
-        key="recalculate_cart_totals",
-        label="recalculate cart totals when availability changes",
-        requirement_patterns=(
-            re.compile(r"\brecalculat", re.I),
-            re.compile(r"\bcart\s+totals?\b", re.I),
-            re.compile(r"\btotals?\b.{0,40}\brecalculat", re.I),
-            re.compile(r"\btotals?\b.{0,60}\bavailability\b", re.I),
-        ),
-        evidence_patterns=(
-            re.compile(r"\brecalculat\w*\s*\(", re.I),
-            re.compile(r"\b(cart_)?total\s*=", re.I),
-            re.compile(r"\bsubtotal\s*=", re.I),
-            re.compile(r"\bsum\s*\(.*\b(price|quantity|line_total)", re.I),
-            re.compile(r"\bcompute_\w*total\w*\s*\(", re.I),
-            re.compile(r"\bupdate_\w*total\w*\s*\(", re.I),
-        ),
-    ),
-    _Intent(
-        key="cart_availability_consistency",
-        label="keep cart data consistent when availability changes",
-        requirement_patterns=(
-            re.compile(r"\bremains?\s+consistent\b", re.I),
-            re.compile(r"\bcart\s+data\b.{0,40}\bconsistent\b", re.I),
-            re.compile(r"\bconsistenc", re.I),
-            re.compile(r"\bavailability\s+changes\b.{0,40}\b(session|cart)\b", re.I),
-            re.compile(r"\bduring\s+a\s+shopping\s+session\b", re.I),
-        ),
-        evidence_patterns=(
-            # Dynamic remapping keeps line quantity while refreshing availability.
-            re.compile(
-                r"availability_status\s*=\s*_availability_status[\s\S]{0,200}\bquantity\s*=\s*item\.quantity",
-                re.I,
-            ),
-            re.compile(
-                r"CartItemResponse\([\s\S]{0,300}\bquantity\s*=\s*item\.quantity[\s\S]{0,200}\bavailability_status",
-                re.I,
-            ),
-            re.compile(r"\bfrom_cart\s*\("),
-            re.compile(r"\bto_cart_response\s*\("),
-            re.compile(r"\bhas_unavailable_items\b"),
-        ),
-    ),
-    # Broader intents derived from common acceptance-criteria language (Phase 8.3).
-    _Intent(
-        key="validate_input",
-        label="validate or normalise input",
-        requirement_patterns=(
-            # Prefer inventory_qty_enforcement when quantity/inventory validation is meant.
-            re.compile(r"\bvalidat(?:e|ion|ing)\b(?![\s\S]{0,80}\b(?:inventory|stock|available inventory)\b)", re.I),
-            re.compile(r"\bnormali[sz]e\b", re.I),
-            re.compile(r"\bsaniti[sz]e\b", re.I),
-            re.compile(r"\bphone\b", re.I),
-            re.compile(r"\bemail\b.{0,40}\b(format|valid)", re.I),
-        ),
-        evidence_patterns=(
-            re.compile(r"\bdef\s+normali[sz]e_\w+\b"),
-            re.compile(r"\bnormali[sz]e_\w+\s*\("),
-            re.compile(r"re\.compile\s*\("),
-            re.compile(r"raise\s+\w*(Invalid|Validation)\w*"),
-            re.compile(r"\bPHONE_PATTERN\b|\bEMAIL_PATTERN\b"),
-        ),
-        contradiction_patterns=_NEGATION_PATTERNS,
-    ),
-    _Intent(
-        key="retry_transient",
-        label="retry transient failures with backoff",
-        requirement_patterns=(
-            re.compile(r"\bretr(?:y|ies)\b", re.I),
-            re.compile(r"\bbackoff\b", re.I),
-            re.compile(r"\bmax[_ ]?attempts?\b", re.I),
-            re.compile(r"\btransient\b", re.I),
-        ),
-        evidence_patterns=(
-            re.compile(r"\bMAX_ATTEMPTS\b|\bmax_attempts\b"),
-            re.compile(r"for\s+attempt\s+in\s+range"),
-            re.compile(r"time\.sleep\s*\("),
-            re.compile(r"\bBACKOFF\b|\bbackoff\b"),
-            re.compile(r"except\s+\w*Timeout"),
-        ),
-    ),
-    _Intent(
-        key="timeout_handling",
-        label="handle timeouts explicitly",
-        requirement_patterns=(
-            re.compile(r"\btimeout\b", re.I),
-            re.compile(r"\bdeadline\b", re.I),
-        ),
-        evidence_patterns=(
-            re.compile(r"timeout\s*="),
-            re.compile(r"raise\s+\w*Timeout\w*"),
-            re.compile(r"class\s+\w*Timeout\w*"),
-            re.compile(r"except\s+\w*Timeout"),
-        ),
-    ),
-    _Intent(
-        key="persist_write",
-        label="persist or update stored state",
-        requirement_patterns=(
-            re.compile(r"\bpersist\b", re.I),
-            re.compile(r"\bsave\b", re.I),
-            re.compile(r"\bwrite\b.{0,30}\b(record|row|database|store)", re.I),
-            re.compile(r"\bupdate\b.{0,30}\b(record|row|database|store)", re.I),
-        ),
-        evidence_patterns=(
-            re.compile(r"\bdef\s+(save|persist|update|write)_\w+\b"),
-            re.compile(r"\.(save|update|insert|commit)\s*\("),
-            re.compile(r"\bUPDATE\b|\bINSERT\b|\bCOMMIT\b"),
-        ),
-    ),
-    _Intent(
-        key="publish_event",
-        label="publish or emit a domain event",
-        requirement_patterns=(
-            re.compile(r"\bpublish\b", re.I),
-            re.compile(r"\bemit\b", re.I),
-            re.compile(r"\bevent\b", re.I),
-            re.compile(r"\bnotify\b", re.I),
-        ),
-        evidence_patterns=(
-            re.compile(r"\bpublish\s*\("),
-            re.compile(r"\bemit\s*\("),
-            re.compile(r"\bnotify\s*\("),
-            re.compile(r"Event\("),
-        ),
-    ),
-    _Intent(
-        key="auth_guard",
-        label="authenticate or authorise access",
-        requirement_patterns=(
-            re.compile(r"\bauthenticat", re.I),
-            re.compile(r"\bauthori[sz]", re.I),
-            re.compile(r"\bpermission\b", re.I),
-            re.compile(r"\blog\s*?in\b", re.I),
-        ),
-        evidence_patterns=(
-            re.compile(r"\bdef\s+(authenticate|authorize|authorise|login|require_auth)\b"),
-            re.compile(r"\bauthenticate\s*\(|\bauthorize\s*\(|\bauthorise\s*\("),
-            re.compile(r"raise\s+\w*(Auth|Permission|Unauthorized|Forbidden)\w*"),
-        ),
-        contradiction_patterns=_NEGATION_PATTERNS,
-    ),
-)
-
 
 @dataclass
 class _CodeCorpus:
@@ -700,7 +290,7 @@ def _assess_requirement(
 ) -> RequirementSemanticAssessment:
     """Conservative, domain-independent fallback (Stage 2).
 
-    Does not consult ``_INTENTS``. Never awards ``implements`` /
+    Does not consult a business-intent catalogue. Never awards ``implements`` /
     ``partially_implements``. Related signals without LLM interpretation yield
     ``insufficient_evidence`` rather than positive fulfilment or absence claims
     from pattern catalogues.
@@ -858,11 +448,12 @@ def _assess_requirement(
             requirement_id=requirement.requirement_id,
             statement=statement,
             source_kind=requirement.source_kind.value,
-            classification=SemanticFulfilmentClassification.RELATED_SUPPORTING,
+            classification=SemanticFulfilmentClassification.UNRELATED,
             certainty=EvidenceCertainty.LOW,
             explanation=(
                 "Changes appear to be infrastructure or supporting configuration with "
-                "only weak relation to the requirement; they do not demonstrate fulfilment."
+                "only weak relation to the requirement; they do not demonstrate fulfilment "
+                "and are not already-implemented task behaviour."
             ),
             related_paths=sorted(item.path for item in corpus.files),
             related_symbols=sorted(related_symbols),
@@ -1094,7 +685,6 @@ def _nonfulfilment_assessment(
     corpus: _CodeCorpus,
     *,
     spine: ScopeEvidenceSpine,
-    intents: list[_Intent] | None = None,
     related_paths: set[str],
     related_symbols: set[str],
     dependency_ids: list[str],
@@ -1108,7 +698,6 @@ def _nonfulfilment_assessment(
     ``insufficient_evidence``. ``not_implemented`` is reserved for evidence-
     grounded LLM assessment against a complete Phase-2 package.
     """
-    _ = intents
     _ = corpus
     package_incomplete = _requirement_package_incomplete(
         requirement.requirement_id, spine
@@ -1203,7 +792,18 @@ def package_semantic_scope_assessments(
     # Overall PR-contribution roll-up prefers acceptance criteria when present so
     # title/description rows do not force "partially addressed".
     overall_buckets = _overall_buckets_for_roll_up(assessments)
-    overall = _overall(overall_buckets)
+    from app.change_intelligence.analysis.scope_decision import (
+        build_scope_decision,
+        overall_from_verdict,
+    )
+
+    decision = build_scope_decision(
+        assessments,
+        evidence_inspected=True,
+        evidence_complete=True,
+        limitations=list(limitations),
+    )
+    overall = overall_from_verdict(decision.scope_verdict)
     summary = SemanticScopeSummary(
         implemented_requirement_ids=buckets[SemanticFulfilmentClassification.IMPLEMENTS],
         modified_requirement_ids=buckets[SemanticFulfilmentClassification.MODIFIED],
@@ -1233,6 +833,7 @@ def package_semantic_scope_assessments(
         evaluated_requirement_count=len(assessments),
         limitations=list(dict.fromkeys(limitations)),
         explanation=summary.explanation,
+        scope_decision=decision,
     )
 
 
@@ -1361,42 +962,6 @@ def _summary_explanation(
         "requested functionality is satisfied."
     )
     return " ".join(parts)
-
-
-def _requested_intents(statement: str) -> list[_Intent]:
-    found = [
-        intent
-        for intent in _INTENTS
-        if any(p.search(statement) for p in intent.requirement_patterns)
-    ]
-    keys = {intent.key for intent in found}
-    # Inventory quantity enforcement is not generic input validation.
-    if "inventory_qty_enforcement" in keys:
-        found = [intent for intent in found if intent.key != "validate_input"]
-    # Totals recalculation / qty enforcement must not inherit reporting intents
-    # from shared "availability" vocabulary in the same sentence.
-    _reporting = {
-        "report_availability_status",
-        "identify_inactive_unavailable",
-        "detect_stock_unavailability",
-        "communicate_unavailable_cart",
-        "cart_availability_consistency",
-    }
-    if "recalculate_cart_totals" in keys:
-        found = [intent for intent in found if intent.key not in _reporting]
-    if "inventory_qty_enforcement" in keys:
-        found = [
-            intent
-            for intent in found
-            if intent.key not in _reporting and intent.key != "reject_insufficient"
-        ]
-    # Availability reporting/status intents are not stock-reservation rejection.
-    keys = {intent.key for intent in found}
-    if keys & _reporting and "reject_insufficient" in keys:
-        # Keep reject_insufficient only when the statement clearly requires failure.
-        if not re.search(r"\b(reject|fail|error|raise|abort)\b", statement, re.I):
-            found = [intent for intent in found if intent.key != "reject_insufficient"]
-    return found
 
 
 # Source kinds that must not independently drive file In-Scope classification.
@@ -1597,41 +1162,6 @@ def _executable_diff_text(text: str) -> str:
     return "\n".join(kept)
 
 
-def _find_intent_evidence(
-    intent: _Intent,
-    corpus: _CodeCorpus,
-) -> tuple[str, str] | None:
-    """Locate behavioural evidence for an intent, honouring test-path rules."""
-    if intent.tests_only:
-        return _find_pattern(
-            intent.evidence_patterns,
-            corpus,
-            executable_only=True,
-            include_tests=True,
-            tests_only=True,
-            include_corpus_fallback=False,
-        )
-    hit = _find_pattern(
-        intent.evidence_patterns,
-        corpus,
-        executable_only=True,
-        include_tests=False,
-        include_corpus_fallback=False,
-    )
-    if hit is not None:
-        return hit
-    if intent.evidence_from_tests:
-        return _find_pattern(
-            intent.evidence_patterns,
-            corpus,
-            executable_only=True,
-            include_tests=True,
-            tests_only=True,
-            include_corpus_fallback=False,
-        )
-    return None
-
-
 def _find_pattern(
     patterns: tuple[re.Pattern[str], ...],
     corpus: _CodeCorpus,
@@ -1700,27 +1230,6 @@ def _dependency_related(
         return True
     blob = f"{dep.impacted_path} {dep.changed_path or ''} {dep.explanation}".lower()
     return bool(lexical_hits and any(token in blob for token in lexical_hits))
-
-
-def _symbol_supports(
-    symbol: ScopeSymbolEvidence,
-    intents: list[_Intent],
-    lexical_hits: set[str],
-) -> bool:
-    """Legacy intent-keyed helper retained unused on the Stage 2 primary path."""
-    _ = intents
-    return _symbol_related(symbol, lexical_hits)
-
-
-def _dependency_relevant(
-    dep: ScopeDependencyEvidence,
-    related_paths: set[str],
-    lexical_hits: set[str],
-    intents: list[_Intent],
-) -> bool:
-    """Legacy intent-keyed helper retained unused on the Stage 2 primary path."""
-    _ = intents
-    return _dependency_related(dep, related_paths, lexical_hits)
 
 
 def _paths_for_tokens(corpus: _CodeCorpus, tokens: set[str]) -> list[str]:
