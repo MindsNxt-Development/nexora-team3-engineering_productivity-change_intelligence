@@ -112,6 +112,15 @@ requirement-satisfaction scores.
   non-empty ``base_map`` alone is insufficient. Unavailable baseline vs
   available-but-no-usable-item are both ``False``, with distinct limitations.
   Missing baseline is **not** proof of missing current implementation.
+- ``pr_change_inspection_complete`` — True only when every PR changed path
+  received a content-bearing diff inspection. Independent of
+  ``retrieval_complete``.
+- ``baseline_candidate_inspection_complete`` — True only when every eligible
+  baseline source path from the repository inventory has inspected contents.
+  An inventory listing is not inspection. Independent of ``baseline_complete``.
+- ``behavioural_covering_found`` — True only when inspected baseline excerpts
+  establish the requested behaviour. Missing baseline evidence is never proof
+  that the behaviour does not exist.
 
 - No base map: package limitations must record that novelty cannot be confirmed
   against the base branch; item novelty should be ``unknown`` where comparison
@@ -296,6 +305,15 @@ class RequirementEvidencePackage(CanonicalContext):
     # C5.1 / C5.3.1: usable baseline-eligible evidence inspected (not merely
     # a non-empty base_map). Default False: never silently complete.
     baseline_complete: bool = False
+    # Independent inspection/proof states. None = not observed / legacy.
+    # Do not substitute retrieval_complete or baseline_complete for these.
+    pr_change_inspection_complete: bool | None = None
+    baseline_candidate_inspection_complete: bool | None = None
+    behavioural_covering_found: bool | None = None
+    # Decisive changed content (hunks and changed-function bodies) was packaged.
+    changed_content_complete: bool | None = None
+    # Neighbour or baseline context was omitted by budget.
+    context_omitted: bool | None = None
     # D1.2: structured path/intra-file diagnostics. None = legacy / not observed.
     inspection_diagnostics: RequirementInspectionDiagnostics | None = None
     direct_evidence_count: int = Field(default=0, ge=0)

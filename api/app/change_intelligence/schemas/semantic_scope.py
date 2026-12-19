@@ -21,8 +21,10 @@ from app.change_intelligence.schemas.scope_evidence import ScopeEvidenceOrigin
 class SemanticFulfilmentClassification(StrEnum):
     """Internal wire values (backward compatible) with user-facing mapping:
 
-    - implements → In Scope — Implemented
-    - modified → In Scope — Modified
+    - implements → In Scope — Implemented (PR introduces requested behaviour
+      that baseline evidence does not already establish)
+    - modified → In Scope — Modified (requested behaviour already existed and
+      the PR materially changed that same behaviour)
     - related_supporting → Already Implemented
     - partially_implements → Partially Completed
     - not_implemented → Not Completed
@@ -71,6 +73,29 @@ class SemanticEvidenceCitation(CanonicalContext):
     detail: str | None = None
 
 
+class ScopeAssessmentOverride(CanonicalContext):
+    """One post-processing rewrite of an accepted or retained label."""
+
+    component: str = Field(min_length=1)
+    from_label: str = Field(min_length=1)
+    to_label: str = Field(min_length=1)
+    reason: str = Field(min_length=1)
+    evidence_ids: list[str] = Field(default_factory=list)
+
+
+class ScopeAssessmentTrace(CanonicalContext):
+    """Per-requirement decision trail persisted with the analysis snapshot."""
+
+    requirement_id: str = Field(min_length=1)
+    prompt: str | None = None
+    raw_llm_reply: str | None = None
+    gate_decision: str | None = None
+    label_before_post_processing: str | None = None
+    overrides: list[ScopeAssessmentOverride] = Field(default_factory=list)
+    final_label: str | None = None
+    parser_notes: list[str] = Field(default_factory=list)
+
+
 class RequirementSemanticAssessment(CanonicalContext):
     requirement_id: str = Field(min_length=1)
     statement: str = Field(min_length=1)
@@ -105,6 +130,9 @@ class RequirementSemanticAssessment(CanonicalContext):
     preexisting_behaviour: list[str] = Field(default_factory=list)
     # Alias of preexisting_behaviour for report wording ("already present before PR").
     already_present_before_pr: list[str] = Field(default_factory=list)
+    # Observability: prompt, raw LLM reply, gate, pre-post-processing label,
+    # overrides, and final label. Absent on older snapshots.
+    assessment_trace: ScopeAssessmentTrace | None = None
 
 
 class SemanticScopeSummary(CanonicalContext):
@@ -120,6 +148,21 @@ class SemanticScopeSummary(CanonicalContext):
     explanation: str = Field(min_length=1)
 
 
+class ScopeDecisionRecord(CanonicalContext):
+    """Single published scope decision. Fulfilment never feeds scope_verdict."""
+
+    scope_verdict: Literal[
+        "in_scope",
+        "partially_in_scope",
+        "out_of_scope",
+        "insufficient_evidence",
+    ]
+    fulfilment_summary: dict[str, str] = Field(default_factory=dict)
+    confidence: Literal["high", "medium", "low"] = "low"
+    overrides: list[ScopeAssessmentOverride] = Field(default_factory=list)
+    limitations: list[str] = Field(default_factory=list)
+
+
 class SemanticScopeAnalysis(CanonicalContext):
     """Additive Module 6 semantic scope result (Phase 8.2)."""
 
@@ -130,3 +173,4 @@ class SemanticScopeAnalysis(CanonicalContext):
     evaluated_requirement_count: int = Field(ge=0, default=0)
     limitations: list[str] = Field(default_factory=list)
     explanation: str = Field(min_length=1)
+    scope_decision: ScopeDecisionRecord | None = None
