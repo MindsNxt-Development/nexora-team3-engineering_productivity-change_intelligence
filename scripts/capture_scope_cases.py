@@ -95,8 +95,9 @@ async def capture(args: argparse.Namespace) -> None:
     recorder = RecordingProvider(live._provider)
     out = Path(args.output)
     out.mkdir(parents=True, exist_ok=True)
-    task = await _task_payload(args.task_id)
-    (out / "task.json").write_text(json.dumps(task, indent=2) + "\n", encoding="utf-8")
+    if not args.record_stem:
+        task = await _task_payload(args.task_id)
+        (out / "task.json").write_text(json.dumps(task, indent=2) + "\n", encoding="utf-8")
     summary = []
     try:
         for number in args.pull_requests:
@@ -120,7 +121,7 @@ async def capture(args: argparse.Namespace) -> None:
                     base_revision=base,
                     head_revision=head,
                     generated_at=datetime(2026, 12, 19, tzinfo=UTC),
-                    task_id=args.task_id,
+                    task_id=None if args.omit_task_id else args.task_id,
                 )
             )
             decision = result.impact.scope.semantic_scope.scope_decision
@@ -138,7 +139,10 @@ async def capture(args: argparse.Namespace) -> None:
                 "scope_decision": None if decision is None else decision.model_dump(mode="json"),
                 "calls": list(recorder.calls),
             }
-            (out / f"pr{number}.json").write_text(
+            stem = args.record_stem or f"pr{number}"
+            if args.record_stem and len(args.pull_requests) > 1:
+                stem = f"{args.record_stem}{number}"
+            (out / f"{stem}.json").write_text(
                 json.dumps(record, indent=2) + "\n", encoding="utf-8"
             )
             summary.append(
@@ -150,7 +154,8 @@ async def capture(args: argparse.Namespace) -> None:
             )
     finally:
         await client.aclose()
-    (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    if not args.record_stem:
+        (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
 
 
 def main() -> None:
@@ -167,6 +172,16 @@ def main() -> None:
     parser.add_argument(
         "--output",
         default=str(Path(__file__).resolve().parents[1] / "api" / "tests" / "fixtures" / "scope_cases"),
+    )
+    parser.add_argument(
+        "--omit-task-id",
+        action="store_true",
+        help="Run the pipeline without a requested task id so automatic linking is recorded.",
+    )
+    parser.add_argument(
+        "--record-stem",
+        default="",
+        help="Write each capture as {stem}.json instead of prN.json, without rewriting summary.json.",
     )
     args = parser.parse_args()
     if args.model:
