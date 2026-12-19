@@ -33,6 +33,10 @@ from app.change_intelligence.providers.hybrid_runtime import (
     require_hybrid_github_client,
     require_hybrid_repository,
 )
+from app.change_intelligence.analysis.scope_assessment_utils import (
+    _baseline_item_eligible,
+    _package_baseline_establishes_behaviour,
+)
 from app.change_intelligence.analysis.semantic_scope import derive_semantic_file_scope_groups
 from app.change_intelligence.schemas.context import PullRequestBundle, PullRequestContext
 from app.change_intelligence.schemas.impact import ImpactAnalysisStatus, ImpactCoverageGapKind
@@ -101,7 +105,7 @@ _MOCK_EVIDENCE_LIMITATIONS = [
 
 _HYBRID_EVIDENCE_LIMITATIONS = [
     "Team 1 (organisation / team / employee) remains mock-backed.",
-    "Team 2 (project / task) remains mock-backed; PR→task links come only from the explicit hybrid mapping configuration.",
+    "Team 2 (project / task) remains mock-backed; PR→task links use an explicit task id, then the configured map as a fallback.",
     "GitHub pull requests, repository snapshots (Contents/Trees), and Checks are live.",
     "Historical reliability and some validation-record fixtures may remain mock.",
     "Live GitHub actors are never treated as Team 1 employees.",
@@ -162,8 +166,9 @@ def _cache_tuple(
     mode: CiDataMode,
     repository: str | None,
     pull_request_number: int | None,
+    task_id: str | None = None,
 ) -> tuple[object, ...]:
-    return (mode, repository or "", pull_request_number or 0)
+    return (mode, repository or "", pull_request_number or 0, task_id or "")
 
 
 async def get_poc_dashboard(
@@ -172,15 +177,17 @@ async def get_poc_dashboard(
     repository: str | None = None,
     pull_request_number: int | None = None,
     data_mode: CiDataMode | None = None,
+    task_id: str | None = None,
 ) -> PocDashboardResponse:
     mode = data_mode or resolve_ci_data_mode(get_settings())
-    key = _cache_tuple(mode, repository, pull_request_number)
+    key = _cache_tuple(mode, repository, pull_request_number, task_id)
     if not refresh and key in _cache:
         return _cache[key]
     dashboard = await build_poc_dashboard(
         data_mode=mode,
         repository=repository,
         pull_request_number=pull_request_number,
+        task_id=task_id,
     )
     _cache[key] = dashboard
     return dashboard
@@ -200,6 +207,7 @@ async def build_poc_dashboard(
     repository: str | None = None,
     pull_request_number: int | None = None,
     github_client: GitHubClient | None = None,
+    task_id: str | None = None,
 ) -> PocDashboardResponse:
     """Run Modules 1–12 for the selected pull requests in the active data mode."""
     settings = get_settings()
@@ -213,6 +221,7 @@ async def build_poc_dashboard(
             pull_request_number=pull_request_number,
             github_client=github_client,
             records=records,
+            task_id=task_id,
         )
     return await _build_mock_dashboard(
         records=records,
@@ -281,6 +290,7 @@ async def _build_hybrid_dashboard(
     pull_request_number: int | None,
     github_client: GitHubClient | None,
     records: CheckoutSourceRecords | None,
+    task_id: str | None = None,
 ) -> PocDashboardResponse:
     hybrid_repo = require_hybrid_repository(settings)
     raw_selected = (repository or "").strip()
@@ -295,14 +305,9 @@ async def _build_hybrid_dashboard(
             ) from exc
     else:
         selected_repo = hybrid_repo
-    if selected_repo != hybrid_repo:
-        # Hybrid allowlist is a single dedicated repository; reject other names clearly.
-        from app.change_intelligence.providers.hybrid_runtime import HybridConfigurationError
-
-        raise HybridConfigurationError(
-            f"Hybrid mode is limited to CI_HYBRID_REPOSITORY={hybrid_repo!r}; "
-            f"requested repository={selected_repo!r}."
-        )
+    # An explicit repository query may name any owner/repo the GitHub token can read.
+    # The configured hybrid repository remains the default when none is supplied.
+    hybrid_repo = selected_repo
 
     owns_client = github_client is None
     client = github_client or require_hybrid_github_client(settings)
@@ -427,6 +432,7 @@ async def _build_hybrid_dashboard(
                     pull_request_id=live_pull_request_id_for(hybrid_repo, number),
                     base_revision=bundle.base.commit_sha,
                     head_revision=bundle.head.commit_sha,
+                    task_id=task_id,
                 )
             )
             presented = _present(result)
@@ -686,19 +692,32 @@ def _scope(result: AcceptancePipelineResult, analysis) -> PocScopeView:
             declared = list(context.task.dependency_task_ids)
     semantic = _semantic_scope(result)
     if analysis is None:
+        decision = None if semantic is None else semantic.scope_decision
+        verdict = (
+            decision.get("scope_verdict")
+            if isinstance(decision, dict)
+            else (None if decision is None else decision.scope_verdict)
+        )
         return PocScopeView(
             other_tasks=related,
             declared_task_dependencies=declared,
             semantic=semantic,
+            scope_verdict=verdict,
         )
     overall = analysis.overall
     functional = {
         item.requirement_id: item.statement
         for item in [*overall.requirements_covered, *overall.requirements_not_demonstrably_covered]
     }
+    decision = None if semantic is None else semantic.scope_decision
+    if isinstance(decision, dict):
+        verdict = decision.get("scope_verdict")
+    else:
+        verdict = None if decision is None else decision.scope_verdict
     return PocScopeView(
-        within_scope=overall.overall_scope_classification.value,
-        summary=overall.summary,
+        within_scope=verdict,
+        scope_verdict=verdict,
+        summary=overall.summary if verdict is None else (semantic.summary if semantic else overall.summary),
         task_requirements=list(functional.values()),
         files=[_file_scope(item, functional, result) for item in analysis.file_analyses],
         out_of_scope_paths=list(overall.out_of_scope_paths),
@@ -794,6 +813,15 @@ def _semantic_scope(result: AcceptancePipelineResult) -> PocSemanticScopeView | 
         # D1.2: completeness + diagnostics from package only (no limitation parse).
         retrieval_complete = None if package is None else package.retrieval_complete
         baseline_complete = None if package is None else package.baseline_complete
+        pr_change_inspection_complete = (
+            None if package is None else package.pr_change_inspection_complete
+        )
+        baseline_candidate_inspection_complete = (
+            None if package is None else package.baseline_candidate_inspection_complete
+        )
+        behavioural_covering_found = (
+            None if package is None else package.behavioural_covering_found
+        )
         inspection_diagnostics = (
             None if package is None else package.inspection_diagnostics
         )
@@ -832,7 +860,17 @@ def _semantic_scope(result: AcceptancePipelineResult) -> PocSemanticScopeView | 
                 evidence_items=evidence_items,
                 retrieval_complete=retrieval_complete,
                 baseline_complete=baseline_complete,
+                pr_change_inspection_complete=pr_change_inspection_complete,
+                baseline_candidate_inspection_complete=(
+                    baseline_candidate_inspection_complete
+                ),
+                behavioural_covering_found=behavioural_covering_found,
                 inspection_diagnostics=inspection_diagnostics,
+                assessment_trace=(
+                    None
+                    if item.assessment_trace is None
+                    else item.assessment_trace.model_dump(mode="json")
+                ),
             )
         )
     file_groups = derive_semantic_file_scope_groups(list(semantic.requirements))
@@ -845,6 +883,11 @@ def _semantic_scope(result: AcceptancePipelineResult) -> PocSemanticScopeView | 
         partially_in_scope_files=list(file_groups.get("partially_in_scope", [])),
         out_of_scope_files=list(file_groups.get("out_of_scope", [])),
         limitations=list(semantic.limitations or []),
+        scope_decision=(
+            None
+            if semantic.scope_decision is None
+            else semantic.scope_decision.model_dump(mode="json")
+        ),
     )
 
 
@@ -931,12 +974,24 @@ def _evidence_items_for_requirement(
     seen: set[tuple[str | None, str | None, str | None]] = set()
 
     package_by_id = {}
+    covering_ids: set[str] = set()
     if package is not None:
         package_by_id = {item.evidence_id: item for item in package.items}
+        covering_ids = {
+            item.evidence_id
+            for item in _package_baseline_establishes_behaviour(
+                package, assessment.statement
+            )
+        }
 
     for citation in assessment.evidence or []:
         kind = _value(citation.kind)
         if kind == "lexical_overlap":
+            continue
+        package_item = package_by_id.get(getattr(citation, "evidence_id", None))
+        if _omit_noncovering_baseline_helper(
+            package_item, covering_ids, assessment.classification
+        ):
             continue
         origin = _value(citation.origin)
         role = "supporting" if origin == "indirect" or kind == "dependency_relation" else "direct"
@@ -944,7 +999,6 @@ def _evidence_items_for_requirement(
         if kind == "dependency_relation":
             note = "Supporting dependency — not fulfilment proof."
             role = "supporting"
-        package_item = package_by_id.get(getattr(citation, "evidence_id", None))
         # C3: expose canonical package novelty only — never invent from citation kind.
         novelty = None if package_item is None else _value(package_item.novelty)
         provenance = None
@@ -984,6 +1038,10 @@ def _evidence_items_for_requirement(
             kind = _value(package_item.kind)
             evidence_id = package_item.evidence_id
             if any(row.evidence_id == evidence_id for row in items):
+                continue
+            if _omit_noncovering_baseline_helper(
+                package_item, covering_ids, assessment.classification
+            ):
                 continue
             supporting = bool(package_item.supporting_only) or kind in {
                 "dependency",
@@ -1032,6 +1090,31 @@ def _evidence_items_for_requirement(
             )
         )
     return items
+
+
+def _omit_noncovering_baseline_helper(
+    package_item,
+    covering_ids: set[str],
+    classification,
+) -> bool:
+    """Drop baseline helpers that do not establish the requested behaviour."""
+    if package_item is None:
+        return False
+    if package_item.evidence_id in covering_ids:
+        return False
+    kind = _value(package_item.kind)
+    classification_value = _value(classification)
+    baseline_helper = kind in {"baseline_source", "neighbour_context"} or (
+        _baseline_item_eligible(package_item) and kind == "head_source"
+    )
+    if not baseline_helper:
+        return False
+    # related_supporting keeps genuine covering baseline evidence only.
+    if classification_value == "related_supporting":
+        return True
+    if classification_value in {"insufficient_evidence", "ambiguous", "unrelated"}:
+        return True
+    return False
 
 
 def _semantic_citation_text(citation, symbol_names: dict[str, str]) -> str | None:

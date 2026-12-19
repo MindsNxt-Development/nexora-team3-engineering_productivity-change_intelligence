@@ -94,7 +94,11 @@ class ChangeIntelligenceService:
         return await self.providers.pull_request.list_pull_requests(repository_id)
 
     async def get_context(
-        self, repository_id: str, pull_request_number: int
+        self,
+        repository_id: str,
+        pull_request_number: int,
+        *,
+        task_id: str | None = None,
     ) -> AnalysisContext:
         now = datetime.now(UTC)
         provider_events: dict[SourceSystem, tuple[ProviderState, str | None]] = {}
@@ -113,6 +117,20 @@ class ChangeIntelligenceService:
             )
         bundle = self._normalize_bundle_contributors(bundle, quality_issues)
         self._record_success(provider_events, SourceSystem.GITHUB)
+        requested_task = (task_id or "").strip()
+        if requested_task:
+            from app.change_intelligence.schemas.context import TaskReferenceContext
+
+            refs = list(bundle.pull_request.task_references)
+            if not any(item.task_id == requested_task for item in refs):
+                refs.append(TaskReferenceContext(task_id=requested_task))
+            bundle = bundle.model_copy(
+                update={
+                    "pull_request": bundle.pull_request.model_copy(
+                        update={"task_references": refs}
+                    )
+                }
+            )
 
         association = await self.relationship_mapping.resolve_task_for_bundle(
             bundle,

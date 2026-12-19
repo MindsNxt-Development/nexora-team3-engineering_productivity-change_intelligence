@@ -121,8 +121,13 @@ class PocSemanticRequirementView(BaseModel):
     # D1.2: pass-through from RequirementEvidencePackage (None = no package).
     retrieval_complete: bool | None = None
     baseline_complete: bool | None = None
+    # Independent inspection/proof states from the evidence package.
+    pr_change_inspection_complete: bool | None = None
+    baseline_candidate_inspection_complete: bool | None = None
+    behavioural_covering_found: bool | None = None
     # None = legacy package / diagnostics not observed; zeros mean observed none.
     inspection_diagnostics: RequirementInspectionDiagnostics | None = None
+    assessment_trace: dict | None = None
 
 
 class PocSemanticScopeView(BaseModel):
@@ -138,10 +143,13 @@ class PocSemanticScopeView(BaseModel):
     partially_in_scope_files: list[str] = Field(default_factory=list)
     out_of_scope_files: list[str] = Field(default_factory=list)
     limitations: list[str] = Field(default_factory=list)
+    scope_decision: dict | None = None
 
 
 class PocScopeView(BaseModel):
+    # Deprecated lexical Module 5 copy. Never used for scope decisions.
     within_scope: str | None = None
+    scope_verdict: str | None = None
     summary: str | None = None
     task_requirements: list[str] = Field(default_factory=list)
     files: list[PocFileScope] = Field(default_factory=list)

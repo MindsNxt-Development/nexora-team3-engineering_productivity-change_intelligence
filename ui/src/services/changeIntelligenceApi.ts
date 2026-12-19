@@ -76,6 +76,7 @@ export interface GetDashboardParams {
   refresh?: boolean;
   repository?: string | null;
   pullRequest?: number | null;
+  taskId?: string | null;
   /** Per-request override; when omitted the API uses process CI_DATA_MODE. */
   dataMode?: ChangeIntelligenceDataMode | null;
 }
@@ -96,6 +97,9 @@ export function getChangeIntelligenceDashboard(
   }
   if (params.pullRequest != null) {
     search.set("pull_request", String(params.pullRequest));
+  }
+  if (params.taskId) {
+    search.set("task_id", params.taskId);
   }
   if (params.dataMode === "mock" || params.dataMode === "hybrid") {
     search.set("data_mode", params.dataMode);

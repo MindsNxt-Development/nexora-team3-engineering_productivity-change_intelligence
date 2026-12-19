@@ -346,6 +346,13 @@ async def get_change_intelligence_poc_dashboard(
         ge=1,
         description="Optional pull request number filter.",
     ),
+    task_id: str | None = Query(
+        default=None,
+        description=(
+            "Optional explicit task id. Used when the pull request does not "
+            "already carry a task id. The configured PR-to-task map is only a fallback."
+        ),
+    ),
     data_mode: str | None = Query(
         default=None,
         description=(
@@ -365,6 +372,7 @@ async def get_change_intelligence_poc_dashboard(
         repository=repository,
         pull_request_number=pull_request,
         data_mode=resolved_mode,
+        task_id=task_id,
     )
 
 

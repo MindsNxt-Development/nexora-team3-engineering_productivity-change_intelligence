@@ -21,17 +21,19 @@ function selectionKey(
   dataMode?: string | null,
   repository?: string | null,
   pullRequest?: number | null,
+  taskId?: string | null,
 ): string {
-  return `${dataMode ?? ""}|${repository ?? ""}#${pullRequest ?? ""}`;
+  return `${dataMode ?? ""}|${repository ?? ""}#${pullRequest ?? ""}|${taskId ?? ""}`;
 }
 
 function requestDashboard(options: {
   refresh?: boolean;
   repository?: string | null;
   pullRequest?: number | null;
+  taskId?: string | null;
   dataMode?: ChangeIntelligenceDataMode | null;
 }): Promise<PocDashboardResponse> {
-  const key = selectionKey(options.dataMode, options.repository, options.pullRequest);
+  const key = selectionKey(options.dataMode, options.repository, options.pullRequest, options.taskId);
   if (!options.refresh && inflight && cachedKey === key) {
     return inflight;
   }
@@ -39,6 +41,7 @@ function requestDashboard(options: {
     refresh: Boolean(options.refresh),
     repository: options.repository,
     pullRequest: options.pullRequest,
+    taskId: options.taskId,
     dataMode: options.dataMode,
   }).then((response) => {
     cached = response;
@@ -58,12 +61,14 @@ function requestDashboard(options: {
 export function useChangeIntelligenceDashboard(options?: {
   repository?: string | null;
   pullRequest?: number | null;
+  taskId?: string | null;
   dataMode?: ChangeIntelligenceDataMode | null;
 }) {
   const repository = options?.repository ?? null;
   const pullRequest = options?.pullRequest ?? null;
+  const taskId = options?.taskId ?? null;
   const dataMode = options?.dataMode ?? null;
-  const key = selectionKey(dataMode, repository, pullRequest);
+  const key = selectionKey(dataMode, repository, pullRequest, taskId);
   const [dashboard, setDashboard] = useState<PocDashboardResponse | null>(
     cachedKey === key ? cached : null,
   );
@@ -86,6 +91,7 @@ export function useChangeIntelligenceDashboard(options?: {
             refresh,
             repository,
             pullRequest,
+            taskId,
             dataMode,
           }),
         );
@@ -100,14 +106,14 @@ export function useChangeIntelligenceDashboard(options?: {
         setRefreshing(false);
       }
     },
-    [repository, pullRequest, dataMode],
+    [repository, pullRequest, taskId, dataMode],
   );
 
   useEffect(() => {
-    if (cached === null || cachedKey !== selectionKey(dataMode, repository, pullRequest)) {
+    if (cached === null || cachedKey !== selectionKey(dataMode, repository, pullRequest, taskId)) {
       void load();
     }
-  }, [load, repository, pullRequest, dataMode]);
+  }, [load, repository, pullRequest, taskId, dataMode]);
 
   return { dashboard, loading, refreshing, error, load };
 }

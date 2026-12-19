@@ -227,6 +227,10 @@ export interface PocSemanticEvidenceItemView {
   provenance?: string | null;
   evidence_id?: string | null;
   note?: string | null;
+  start_line?: number | null;
+  end_line?: number | null;
+  source_url?: string | null;
+  html_url?: string | null;
 }
 
 /**
@@ -288,6 +292,9 @@ export interface PocSemanticRequirementView {
   retrieval_complete?: boolean | null;
   /** From evidence package; null when no package for this requirement. */
   baseline_complete?: boolean | null;
+  pr_change_inspection_complete?: boolean | null;
+  baseline_candidate_inspection_complete?: boolean | null;
+  behavioural_covering_found?: boolean | null;
   /** Packaging diagnostics; null when legacy/unavailable. */
   inspection_diagnostics?: RequirementInspectionDiagnostics | null;
 }
@@ -302,10 +309,18 @@ export interface PocSemanticScopeView {
   partially_in_scope_files?: string[];
   out_of_scope_files?: string[];
   limitations?: string[];
+  scope_decision?: {
+    scope_verdict: "in_scope" | "partially_in_scope" | "out_of_scope" | "insufficient_evidence";
+    fulfilment_summary?: Record<string, string>;
+    confidence?: "high" | "medium" | "low";
+    limitations?: string[];
+  } | null;
 }
 
 export interface PocScopeView {
+  /** @deprecated Lexical Module 5 copy. Never used for scope decisions. */
   within_scope: string | null;
+  scope_verdict?: string | null;
   summary: string | null;
   out_of_scope_paths: string[];
   in_scope_paths: string[];

@@ -9,7 +9,8 @@ GitHub fallback.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import os
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Literal
 
 from app.change_intelligence.providers.contracts import ChangeIntelligenceProviders
@@ -112,8 +113,9 @@ def describe_data_mode(
                 summary=(
                     "Hybrid mode. Team 1 and Team 2 remain mock; GitHub uses "
                     "live PR, snapshot (Contents/Trees), and Checks adapters. "
-                    "PR→task links come only from the explicit hybrid mapping "
-                    "configuration. History/test fixtures may remain mock."
+                    "PR→task links use an explicit task id in the pull request, "
+                    "then the configured map as a fallback. History/test fixtures "
+                    "may remain mock."
                 ),
             )
         return DataModeProvenance(
@@ -159,6 +161,13 @@ def create_mock_mode_providers(
         )
 
         return create_e2e_checkout_providers(options, records=records)
+    if (os.environ.get("CI_TASK_PROVIDER") or "mock").strip().lower() == "monday":
+        from app.change_intelligence.providers.monday_tasks import (
+            MondayProjectTaskProvider,
+        )
+
+        providers = create_mock_providers()
+        return replace(providers, project_task=MondayProjectTaskProvider())
     return create_mock_providers()
 
 
@@ -175,8 +184,8 @@ def create_hybrid_providers(
 
     ``github_client`` is mandatory — hybrid never falls back to mock GitHub.
     Live adapters cover pull requests, repository snapshots, and Checks.
-    History / validation-record fixtures may remain mock. Task association uses
-    ``HybridMappedProjectTaskProvider`` only — never title/author inference.
+    History / validation-record fixtures may remain mock. Task association
+    prefers an explicit task id in the pull request, then the configured map.
     """
     resolved_settings = settings or get_settings()
     client = assert_hybrid_github_client(github_client)

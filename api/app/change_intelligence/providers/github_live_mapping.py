@@ -1,8 +1,8 @@
 """Map live GitHub REST payloads into Change Intelligence canonical contexts.
 
 IDs are deterministic and reversible for ``owner/repo`` identities. Task
-references are never inferred from titles, branch names, or actors — live PRs
-carry an empty ``task_references`` list until an explicit map is supplied later.
+references are taken only from an explicit task id in the title, body, or
+head branch. Domain words and repository names are never treated as a link.
 """
 
 from __future__ import annotations
@@ -10,6 +10,9 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
+from app.change_intelligence.providers.task_link import (
+    task_references_from_pull_request,
+)
 from app.change_intelligence.schemas.context import (
     BranchContext,
     ChangedFileContext,
@@ -184,7 +187,11 @@ def map_pull_request(
         merged_at=parse_datetime(payload.get("merged_at")),
         creator=creator,
         contributors=[creator] if creator is not None else [],
-        task_references=[],
+        task_references=task_references_from_pull_request(
+            title=title,
+            body=None if body is None else str(body),
+            head_branch=head_branch,
+        ),
         base_branch=base_branch,
         head_branch=head_branch,
         source=SourceSystem.GITHUB,

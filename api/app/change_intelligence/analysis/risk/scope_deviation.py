@@ -130,50 +130,19 @@ class ScopeDeviationEvaluator:
             1 for f in files if f.classification == ChangeClassification.IN_SCOPE
         )
 
-        file_pts = (
-            out_n * thresholds.scope_out_of_scope_points_per_file
-            + partial_n * thresholds.scope_partial_points_per_file
-            + uncertain_n * thresholds.scope_uncertain_points_per_file
-        )
         overall_pts = 0.0
-        overall = scope.overall_classification
-        if overall == OverallScopeClassification.OUT_OF_SCOPE:
+        decision = (
+            None if scope.semantic_scope is None else scope.semantic_scope.scope_decision
+        )
+        verdict = None if decision is None else decision.scope_verdict
+        if verdict == "out_of_scope":
             overall_pts = thresholds.scope_overall_out_of_scope_points
-        elif overall == OverallScopeClassification.PARTIALLY_IN_SCOPE:
+        elif verdict == "partially_in_scope":
             overall_pts = thresholds.scope_overall_partial_points
-        elif overall == OverallScopeClassification.UNCERTAIN:
+        elif verdict in {None, "insufficient_evidence"}:
             overall_pts = thresholds.scope_overall_uncertain_points
-        elif overall in {
-            OverallScopeClassification.UNRESOLVED,
-            OverallScopeClassification.INCOMPLETE,
-        }:
-            # Usable availability but unresolved overall — do not invent deviation.
-            return unscored(
-                dimension=self.dimension,
-                weight=weight,
-                status=DimensionEvidenceStatus.INSUFFICIENT_EVIDENCE,
-                confidence=RiskConfidence.LOW,
-                explanation=(
-                    f"Overall scope classification is '{overall.value}' — not treated "
-                    "as confirmed deviation."
-                ),
-                limitations=[
-                    "Unresolved/incomplete overall scope is insufficient evidence",
-                    *scope.limitations,
-                ],
-                evidence=[
-                    RiskEvidence(
-                        evidence_id=evidence_id("scope", "overall", str(overall)),
-                        dimension=self.dimension,
-                        source_kind=RiskEvidenceSourceKind.SCOPE_COMPARISON,
-                        reference=str(overall),
-                        summary=scope.explanation,
-                        confidence=RiskConfidence.LOW,
-                    )
-                ],
-            )
-
-        score = min(file_pts + overall_pts, thresholds.scope_score_cap)
+        # File-level Module 5 overlap is a retrieval hint, not a verdict.
+        score = min(overall_pts, thresholds.scope_score_cap)
 
         evidence = [
             RiskEvidence(

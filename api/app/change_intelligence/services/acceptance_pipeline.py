@@ -119,6 +119,7 @@ class AcceptancePipelineRequest(CanonicalContext):
     pull_request_id: str | None = None
     generated_at: datetime | None = None
     override: AcceptanceStageOverride | None = None
+    task_id: str | None = None
 
 
 class AcceptancePipelineResult(CanonicalContext):
@@ -183,7 +184,9 @@ class AcceptancePipelineService:
             executions,
             "context",
             lambda: self._context.get_context(
-                request.repository_id, request.pull_request_number
+                request.repository_id,
+                request.pull_request_number,
+                task_id=request.task_id,
             ),
         )
         task_id = None

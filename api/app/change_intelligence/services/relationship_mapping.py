@@ -260,7 +260,8 @@ class RelationshipMappingService:
             candidates,
             pr_references,
             branch_refs,
-            provider_resolution.message or "Team 2 did not resolve the task association.",
+            provider_resolution.message
+            or "no task linked",
             None,
         )
 

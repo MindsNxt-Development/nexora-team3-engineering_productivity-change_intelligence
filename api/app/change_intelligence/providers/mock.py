@@ -385,7 +385,7 @@ class MockProjectTaskProvider:
         if task_id is None:
             return ReferenceResolution(
                 status=ResolutionStatus.MISSING,
-                message="Team 2 has no task association for this pull request.",
+                message="no task linked",
             )
         task = self._tasks.get(task_id)
         if task is None:

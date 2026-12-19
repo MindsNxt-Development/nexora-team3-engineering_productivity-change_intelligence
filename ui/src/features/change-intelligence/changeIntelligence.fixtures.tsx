@@ -221,6 +221,7 @@ const pr88 = pullRequest({
     semantic: {
       available: true,
       overall: "fully_addressed",
+      scope_decision: { scope_verdict: "in_scope", confidence: "high", fulfilment_summary: {}, limitations: [] },
       summary:
         "Evaluated 5 functional requirement(s). Overall semantic scope: fully_addressed. Counts of matched requirements are not treated as implementation completeness.",
       in_scope_files: ["shopcore/checkout.py", "shopcore/inventory.py"],
@@ -745,6 +746,7 @@ const pr91 = pullRequest({
     semantic: {
       available: true,
       overall: "unsupported",
+      scope_decision: { scope_verdict: "out_of_scope", confidence: "medium", fulfilment_summary: {}, limitations: [] },
       summary: "Evaluated functional requirements against changed-code behaviour.",
       in_scope_files: [],
       partially_in_scope_files: [],

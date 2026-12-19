@@ -818,7 +818,9 @@ def _evaluate_scope(
             evidence=sorted(a.analysis_id for a in selected),
         )
         return
-    _evaluate_scope_analysis(policy, out, selected[0], effective_task)
+    _evaluate_scope_analysis(
+        policy, out, selected[0], effective_task, impact=request.impact
+    )
 
 
 def _evaluate_scope_analysis(
@@ -826,6 +828,7 @@ def _evaluate_scope_analysis(
     out: _Collector,
     analysis: CodeChangeAnalysisResult,
     task_id: str,
+    impact=None,
 ) -> None:
     dim = Dim.SCOPE
     aid = analysis.analysis_id
@@ -910,11 +913,19 @@ def _evaluate_scope_analysis(
         out.warn(dim, "diff_empty", task_id, "Pull request diff is empty", result_id=aid)
 
     overall = analysis.overall
+    decision = None
+    if (
+        impact is not None
+        and impact.scope is not None
+        and impact.scope.semantic_scope is not None
+    ):
+        decision = impact.scope.semantic_scope.scope_decision
+    verdict = None if decision is None else decision.scope_verdict
     classification = overall.overall_scope_classification
-    out.find(dim, f"Overall scope classification: {classification.value}")
-    if classification == OverallScopeClassification.IN_SCOPE:
+    out.find(dim, f"Scope verdict: {verdict or 'insufficient_evidence'}")
+    if verdict == "in_scope":
         pass
-    elif classification == OverallScopeClassification.OUT_OF_SCOPE:
+    elif verdict == "out_of_scope":
         uncertain = any(
             fa.certainty in {EvidenceCertainty.LOW, EvidenceCertainty.NONE}
             for fa in analysis.file_analyses
@@ -946,13 +957,14 @@ def _evaluate_scope_analysis(
                 result_id=aid,
                 evidence=[aid, *overall.out_of_scope_paths],
             )
-    elif classification in {
-        OverallScopeClassification.PARTIALLY_IN_SCOPE,
-        OverallScopeClassification.UNCERTAIN,
-    }:
+    elif verdict in {"partially_in_scope", "insufficient_evidence", None}:
         out.condition(
             dim, f"scope_{classification.value}", task_id,
-            description=f"Scope is {classification.value}",
+            description=(
+                "Scope is partially in scope"
+                if verdict == "partially_in_scope"
+                else "Scope could not be judged from the available evidence"
+            ),
             reason="Some changes are not demonstrably related to the mapped task",
             action="Review out-of-scope / uncertain paths with the task owner",
             human_review=True,
@@ -972,7 +984,7 @@ def _evaluate_scope_analysis(
             action="Resolve mapping / task gaps and re-run scope analysis",
             result_id=aid,
         )
-    if classification == OverallScopeClassification.IN_SCOPE and (
+    if verdict == "in_scope" and (
         overall.out_of_scope_paths or overall.uncertain_paths
     ):
         out.condition(
@@ -1031,17 +1043,18 @@ def _evaluate_semantic_scope(
         if item.classification.value == "contradicts"
     ]
     if contradicted and "semantic_requirement_contradicted" not in existing_categories:
-        statements = [item.statement for item in contradicted[:3]]
-        out.condition(
+        statements = [
+            f"Change contradicts acceptance criterion {item.requirement_id}"
+            for item in contradicted
+        ]
+        out.block(
             dim,
             "semantic_requirement_contradicted",
             task_id,
-            description=(
-                f"{len(contradicted)} task requirement(s) contradict observed code behaviour"
-            ),
+            severity=BlockerSeverity.HIGH,
+            description=statements[0],
             reason="; ".join(statements),
-            action="Reconcile the contradicting requirement with the changed code before merge",
-            human_review=True,
+            action="Reconcile the contradicting change with the acceptance criterion before merge",
             result_id=result_id,
             evidence=[item.requirement_id for item in contradicted],
         )
@@ -1051,16 +1064,14 @@ def _evaluate_semantic_scope(
         for item in semantic.requirements
         if item.classification.value == "partially_implements" and item.unsupported_intents
     ]
-    lexical_partial_already = existing_categories.intersection(
-        {
-            "scope_partially_in_scope",
-            "scope_uncertain",
-            "scope_paths_need_review",
-        }
+    # Module 5 lexical buckets are retrieval hints and do not suppress this condition.
+    decision = semantic.scope_decision
+    scope_already_partial = (
+        decision is not None and decision.scope_verdict == "partially_in_scope"
     )
     if (
         partial
-        and not lexical_partial_already
+        and not scope_already_partial
         and "semantic_requirement_partial" not in existing_categories
     ):
         unsupported = sorted(
