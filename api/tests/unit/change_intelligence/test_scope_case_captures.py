@@ -26,6 +26,13 @@ EXPECTED = {
     4: "out_of_scope",
 }
 
+EXPECTED_FULFILMENT = {
+    1: ("delivered_by_pr", "delivered_by_pr", "delivered_by_pr", "already_on_base"),
+    2: ("not_delivered", "not_delivered", "not_delivered", "already_on_base"),
+    3: ("delivered_by_pr", "delivered_by_pr", "delivered_by_pr", "already_on_base"),
+    4: ("not_delivered", "not_delivered", "not_delivered", "already_on_base"),
+}
+
 
 def _load(number: int) -> dict:
     path = CAPTURE_ROOT / f"pr{number}.json"
@@ -63,6 +70,12 @@ def test_captured_hunk_attribution_matches_acceptance_verdict(number: int) -> No
     task = json.loads((CAPTURE_ROOT / "task.json").read_text(encoding="utf-8"))
     decision = record["scope_decision"]
     assert decision["scope_verdict"] == EXPECTED[number]
+    task_id = task["task_id"]
+    summary = decision["fulfilment_summary"]
+    assert [
+        summary[f"req:ac:{task_id}:{index}"]
+        for index in range(1, 5)
+    ] == list(EXPECTED_FULFILMENT[number])
     attribution_calls = [
         call
         for call in record.get("calls") or []
