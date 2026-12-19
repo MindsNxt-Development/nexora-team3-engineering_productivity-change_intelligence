@@ -19,6 +19,10 @@ from pathlib import Path
 API_ROOT = Path(__file__).resolve().parents[1] / "api"
 sys.path.insert(0, str(API_ROOT))
 
+from dotenv import load_dotenv  # noqa: E402
+
+load_dotenv(API_ROOT / ".env")
+
 from app.change_intelligence.persistence.memory_analysis_report_store import (  # noqa: E402
     InMemoryAnalysisReportStore,
 )

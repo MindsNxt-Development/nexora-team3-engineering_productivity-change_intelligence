@@ -1,0 +1,22 @@
+[
+  {
+    "pull_request": 1,
+    "task_id": "team2:task:enforce-member-borrowing-limits",
+    "scope_verdict": "in_scope"
+  },
+  {
+    "pull_request": 2,
+    "task_id": "team2:task:enforce-member-borrowing-limits",
+    "scope_verdict": "out_of_scope"
+  },
+  {
+    "pull_request": 3,
+    "task_id": "team2:task:enforce-member-borrowing-limits",
+    "scope_verdict": "partially_in_scope"
+  },
+  {
+    "pull_request": 4,
+    "task_id": "team2:task:enforce-member-borrowing-limits",
+    "scope_verdict": "out_of_scope"
+  }
+]

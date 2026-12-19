@@ -1,0 +1,21 @@
+{
+  "task_id": "team2:task:enforce-member-borrowing-limits",
+  "project_id": "monday:board:5033024870",
+  "parent_task_id": null,
+  "repository_ids": [],
+  "title": "Enforce Member Borrowing Limits",
+  "description": "Implement borrowing limits so members cannot borrow more than three books simultaneously.",
+  "acceptance_criteria": [
+    "A member can borrow a maximum of 3 active books.",
+    "Borrowing a fourth book must be rejected.",
+    "Returning a book restores borrowing capacity.",
+    "Inactive members cannot borrow books."
+  ],
+  "allowed_paths": [],
+  "dependency_task_ids": [],
+  "status": "To Do",
+  "assignee_employee_id": null,
+  "created_by_employee_id": null,
+  "updated_at": null,
+  "source": "team2"
+}
