@@ -183,14 +183,42 @@ async def get_poc_dashboard(
     key = _cache_tuple(mode, repository, pull_request_number, task_id)
     if not refresh and key in _cache:
         return _cache[key]
+    previous = _cache.get(key)
     dashboard = await build_poc_dashboard(
         data_mode=mode,
         repository=repository,
         pull_request_number=pull_request_number,
         task_id=task_id,
     )
+    if _dashboard_analysis_failed(dashboard) and previous is not None and not _dashboard_analysis_failed(previous):
+        reason = _dashboard_failure_reason(dashboard)
+        return previous.model_copy(
+            update={
+                "latest_refresh_failed": True,
+                "latest_refresh_failure_reason": reason,
+                "showing_cached_result": True,
+            }
+        )
     _cache[key] = dashboard
     return dashboard
+
+
+def _dashboard_analysis_failed(dashboard: PocDashboardResponse) -> bool:
+    for item in dashboard.pull_requests:
+        semantic = item.scope.semantic
+        decision = None if semantic is None else semantic.scope_decision
+        if isinstance(decision, dict) and decision.get("analysis_status") == "analysis_failed":
+            return True
+    return False
+
+
+def _dashboard_failure_reason(dashboard: PocDashboardResponse) -> str:
+    for item in dashboard.pull_requests:
+        semantic = item.scope.semantic
+        decision = None if semantic is None else semantic.scope_decision
+        if isinstance(decision, dict) and decision.get("analysis_failure_reason"):
+            return str(decision.get("analysis_failure_reason"))
+    return "AI provider unavailable"
 
 
 def clear_poc_dashboard_cache() -> None:

@@ -14,6 +14,7 @@ from app.core.config import get_settings
 @dataclass(frozen=True)
 class ScopeJudgeSettings:
     model: str
+    fallback_model: str
     temperature: float
     max_tokens: int
     timeout_seconds: float
@@ -41,8 +42,10 @@ def load_scope_judge_settings() -> ScopeJudgeSettings:
     settings = get_settings()
     override = (settings.ci_scope_judge_model or "").strip()
     model = override or _provider_model()
+    fallback = (settings.judge_fallback_model or "").strip()
     return ScopeJudgeSettings(
         model=model,
+        fallback_model=fallback,
         temperature=float(settings.ci_scope_judge_temperature),
         max_tokens=int(settings.ci_scope_judge_max_tokens),
         timeout_seconds=float(settings.ci_scope_judge_timeout_seconds),

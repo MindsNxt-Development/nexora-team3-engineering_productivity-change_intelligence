@@ -310,7 +310,9 @@ export interface PocSemanticScopeView {
   out_of_scope_files?: string[];
   limitations?: string[];
   scope_decision?: {
-    scope_verdict: "in_scope" | "partially_in_scope" | "out_of_scope" | "insufficient_evidence";
+    scope_verdict: "in_scope" | "partially_in_scope" | "out_of_scope" | "insufficient_evidence" | null;
+    analysis_status?: "ok" | "analysis_failed";
+    analysis_failure_reason?: string | null;
     fulfilment_summary?: Record<string, string>;
     confidence?: "high" | "medium" | "low";
     limitations?: string[];
@@ -605,4 +607,7 @@ export interface PocDashboardResponse {
   evidence_limitations?: string[];
   hierarchy_notes: string[];
   pull_requests: PocPullRequest[];
+  latest_refresh_failed?: boolean;
+  latest_refresh_failure_reason?: string | null;
+  showing_cached_result?: boolean;
 }

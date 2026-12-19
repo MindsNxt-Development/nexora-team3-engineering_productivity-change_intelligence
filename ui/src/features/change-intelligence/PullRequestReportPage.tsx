@@ -22,6 +22,7 @@ import {
   fileCount,
   impactStatusLabel,
   impactSummary,
+  analysisFailureReason,
   primaryScopeDecision,
   primaryScopeLabel,
   readableFor,
@@ -52,6 +53,7 @@ import {
 } from "@/features/change-intelligence/reportUi";
 import { useChangeIntelligenceDashboard } from "@/features/change-intelligence/useChangeIntelligenceDashboard";
 import type {
+  PocDashboardResponse,
   PocPullRequest,
   PocSemanticEvidenceItemView,
   PocSemanticRequirementView,
@@ -139,7 +141,13 @@ export function PullRequestReportPage() {
         </div>
       ) : null}
 
-      {pullRequest ? <Report pullRequest={pullRequest} /> : null}
+      {pullRequest ? (
+        <Report
+          pullRequest={pullRequest}
+          dashboard={dashboard}
+          onRetry={() => void load({ refresh: true })}
+        />
+      ) : null}
     </section>
   );
 }
@@ -172,11 +180,44 @@ function BackToList() {
   );
 }
 
-function Report({ pullRequest }: { pullRequest: PocPullRequest }) {
+function Report({
+  pullRequest,
+  dashboard,
+  onRetry,
+}: {
+  pullRequest: PocPullRequest;
+  dashboard: PocDashboardResponse | null;
+  onRetry: () => void;
+}) {
   const readable = useMemo(() => readableFor(pullRequest), [pullRequest]);
   const props = { pullRequest, readable };
+  const failureReason = analysisFailureReason(pullRequest.scope.semantic);
+  const failed = primaryScopeDecision(pullRequest.scope.semantic) === "analysis_failed";
   return (
     <article className="cid-report-body" data-testid="pr-report">
+      {dashboard?.latest_refresh_failed ? (
+        <div className="ci-error-banner" data-testid="refresh-failed-banner">
+          <p>
+            Latest refresh failed
+            {dashboard.latest_refresh_failure_reason
+              ? ` — ${dashboard.latest_refresh_failure_reason}`
+              : ""}
+            . Showing the last successful result
+            {pullRequest.last_run_at ? ` from ${formatAnalysisDateTime(pullRequest.last_run_at)}` : ""}.
+          </p>
+          <button type="button" className="button" data-testid="analysis-retry" onClick={onRetry}>
+            Retry
+          </button>
+        </div>
+      ) : null}
+      {failed ? (
+        <div className="ci-error-banner" data-testid="analysis-failed-banner">
+          <p>{primaryScopeLabel("analysis_failed", failureReason)}</p>
+          <button type="button" className="button" data-testid="analysis-retry" onClick={onRetry}>
+            Retry
+          </button>
+        </div>
+      ) : null}
       <Overview {...props} />
       <nav className="cid-jump" aria-label="Report sections">
         {SECTIONS.map((section) => (
@@ -274,7 +315,10 @@ function Overview({ pullRequest }: SectionProps) {
         />
         <Stat
           label="Scope"
-          value={primaryScopeLabel(primaryScopeDecision(pullRequest.scope.semantic))}
+          value={primaryScopeLabel(
+            primaryScopeDecision(pullRequest.scope.semantic),
+            analysisFailureReason(pullRequest.scope.semantic),
+          )}
           tone={scopeTone(primaryScopeDecision(pullRequest.scope.semantic))}
         />
         <Stat label="Recommended tests" value={pullRequest.tests.length} />
@@ -451,7 +495,10 @@ function FileNote({
 function ScopeSection({ pullRequest }: SectionProps) {
   const semantic = pullRequest.scope.semantic;
   const decision = primaryScopeDecision(semantic);
-  const decisionLabel = primaryScopeLabel(decision);
+  const decisionLabel = primaryScopeLabel(
+    decision,
+    analysisFailureReason(semantic),
+  );
   const counts = semanticCriterionCounts(semantic);
   const metrics = scopeDashboardMetrics(counts);
   const criteria = scopeAcceptanceCriteria(semantic);

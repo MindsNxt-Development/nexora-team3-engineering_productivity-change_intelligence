@@ -527,12 +527,15 @@ async def test_timeout_keeps_deterministic_results_and_records_the_limitation() 
     assert [item.classification for item in result.impact.scope.semantic_scope.requirements] == [
         item.classification for item in baseline.impact.scope.semantic_scope.requirements
     ]
+    decision = result.impact.scope.semantic_scope.scope_decision
+    assert decision is not None
+    assert decision.analysis_status == "analysis_failed"
+    assert decision.scope_verdict is None
+    assert decision.analysis_failure_reason == "AI provider unavailable: timeout"
     assert any(
-        "timed out" in item
+        "timeout" in item
         for item in result.impact.scope.semantic_scope.limitations
     )
-    assert _dump(result.readiness) == _dump(baseline.readiness)
-    assert _dump(result.risk) == _dump(baseline.risk)
     assert _dump(result.tests) == _dump(baseline.tests)
     assert result.snapshot is not None
 

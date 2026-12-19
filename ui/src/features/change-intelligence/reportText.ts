@@ -394,7 +394,8 @@ export type PrimaryScopeDecision =
   | "in_scope"
   | "partially_in_scope"
   | "out_of_scope"
-  | "insufficient_evidence";
+  | "insufficient_evidence"
+  | "analysis_failed";
 
 /**
  * Map semantic overall → primary UI decision.
@@ -403,6 +404,9 @@ export type PrimaryScopeDecision =
 export function primaryScopeDecision(
   semantic: PocPullRequest["scope"]["semantic"] | null | undefined,
 ): PrimaryScopeDecision {
+  if (semantic?.scope_decision?.analysis_status === "analysis_failed") {
+    return "analysis_failed";
+  }
   const verdict = semantic?.scope_decision?.scope_verdict;
   if (
     verdict === "in_scope" ||
@@ -415,7 +419,10 @@ export function primaryScopeDecision(
   return "insufficient_evidence";
 }
 
-export function primaryScopeLabel(decision: PrimaryScopeDecision): string {
+export function primaryScopeLabel(
+  decision: PrimaryScopeDecision,
+  reason?: string | null,
+): string {
   switch (decision) {
     case "in_scope":
       return "In Scope";
@@ -425,7 +432,18 @@ export function primaryScopeLabel(decision: PrimaryScopeDecision): string {
       return "Out of Scope";
     case "insufficient_evidence":
       return "Insufficient Evidence";
+    case "analysis_failed":
+      return reason?.trim()
+        ? `Analysis failed — ${reason.trim()}`
+        : "Analysis failed";
   }
+}
+
+export function analysisFailureReason(
+  semantic: PocPullRequest["scope"]["semantic"] | null | undefined,
+): string | null {
+  const reason = semantic?.scope_decision?.analysis_failure_reason;
+  return reason?.trim() ? reason.trim() : null;
 }
 
 export type SemanticFileScopeBucket = "in_scope" | "partially_in_scope" | "out_of_scope";
@@ -1538,6 +1556,15 @@ export function scopeAnswerBanner(
   const satisfiedByMix = prDelivered > 0 && already > 0;
 
   const decision = primaryScopeDecision(semantic);
+  if (decision === "analysis_failed") {
+    const reason = analysisFailureReason(semantic);
+    return {
+      headline: reason
+        ? `Analysis failed — ${reason}`
+        : "Analysis failed",
+      detail: "The latest judge call did not complete, so no scope verdict was published.",
+    };
+  }
   if (decision === "insufficient_evidence") {
     return {
       headline: "Evidence is insufficient to judge whether requested behaviour was implemented.",

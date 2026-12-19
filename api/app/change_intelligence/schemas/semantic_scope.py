@@ -157,7 +157,9 @@ class ScopeDecisionRecord(CanonicalContext):
         "partially_in_scope",
         "out_of_scope",
         "insufficient_evidence",
-    ]
+    ] | None = None
+    analysis_status: Literal["ok", "analysis_failed"] = "ok"
+    analysis_failure_reason: str | None = None
     fulfilment_summary: dict[str, str] = Field(default_factory=dict)
     confidence: Literal["high", "medium", "low"] = "low"
     overrides: list[ScopeAssessmentOverride] = Field(default_factory=list)

@@ -318,6 +318,9 @@ describe("recommendation, impact and risk summaries", () => {
     expect(primaryScopeLabel("in_scope")).toBe("In Scope");
     expect(primaryScopeLabel("out_of_scope")).toBe("Out of Scope");
     expect(primaryScopeLabel("insufficient_evidence")).toBe("Insufficient Evidence");
+    expect(primaryScopeLabel("analysis_failed", "AI provider unavailable: no credits")).toBe(
+      "Analysis failed — AI provider unavailable: no credits",
+    );
   });
 
   it("prefers authoritative backend file groups when present", () => {

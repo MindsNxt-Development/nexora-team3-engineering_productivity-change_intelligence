@@ -25,6 +25,7 @@ class HunkAttribution:
     path_kind: str
     enclosing_symbol: str | None = None
     judged: bool = True
+    evidence_by_criterion: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
 @dataclass

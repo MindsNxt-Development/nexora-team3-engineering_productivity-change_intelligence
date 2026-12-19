@@ -116,6 +116,7 @@ export function scopeTone(status: string | null): Tone {
   }
   if (
     status === "insufficient_evidence" ||
+    status === "analysis_failed" ||
     status === "ambiguous" ||
     status === "not_evaluated" ||
     status === "partially_in_scope" ||

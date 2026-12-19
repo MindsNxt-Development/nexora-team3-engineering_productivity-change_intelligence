@@ -829,6 +829,40 @@ describe("PullRequestReportPage", () => {
     expect(card).not.toHaveTextContent("No direct evidence was returned for this requirement.");
   });
 
+  it("shows analysis failed with a retry button instead of a scope verdict", async () => {
+    const patched = structuredClone(dashboard);
+    const semantic = patched.pull_requests[0]?.scope.semantic;
+    expect(semantic).toBeTruthy();
+    if (!semantic?.scope_decision) {
+      return;
+    }
+    semantic.scope_decision.scope_verdict = null;
+    semantic.scope_decision.analysis_status = "analysis_failed";
+    semantic.scope_decision.analysis_failure_reason = "AI provider unavailable: no credits";
+    vi.mocked(getChangeIntelligenceDashboard).mockResolvedValue(patched);
+    await openReport(88);
+    expect(screen.getByTestId("analysis-failed-banner")).toHaveTextContent(
+      "Analysis failed — AI provider unavailable: no credits",
+    );
+    expect(screen.getByTestId("analysis-retry")).toBeInTheDocument();
+    expect(screen.getByTestId("report-section-overview")).not.toHaveTextContent("Insufficient Evidence");
+  });
+
+  it("keeps the last successful result visible when the latest refresh failed", async () => {
+    const patched = structuredClone(dashboard);
+    patched.latest_refresh_failed = true;
+    patched.latest_refresh_failure_reason = "AI provider unavailable: no credits";
+    patched.showing_cached_result = true;
+    vi.mocked(getChangeIntelligenceDashboard).mockResolvedValue(patched);
+    await openReport(88);
+    expect(screen.getByTestId("refresh-failed-banner")).toHaveTextContent(
+      "Latest refresh failed — AI provider unavailable: no credits",
+    );
+    expect(screen.getByTestId("refresh-failed-banner")).toHaveTextContent("Showing the last successful result");
+    expect(screen.getByTestId("analysis-retry")).toBeInTheDocument();
+    expect(screen.getByTestId("pr-report")).toBeInTheDocument();
+  });
+
   it("shows the loading state and recovers from a failed request", async () => {
     const user = userEvent.setup();
     vi.mocked(getChangeIntelligenceDashboard)

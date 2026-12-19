@@ -119,6 +119,36 @@ def test_attribution_validation_accepts_verbatim_lines() -> None:
     assert error is None
     assert attributions is not None
     assert attributions[0].role == "implements"
+    assert attributions[0].evidence_by_criterion == (
+        ("req:ac:example:1", ("+    if member.active_count >= 3:",)),
+    )
+
+
+def test_attribution_validation_rejects_invented_criterion_evidence() -> None:
+    hunk = _hunk()
+    invented, error = validate_attribution_payload(
+        {
+            "hunks": [
+                {
+                    "hunk_id": hunk.hunk_id,
+                    "what_it_does": "Changes a limit check.",
+                    "role": "implements",
+                    "serves_criteria": ["req:ac:example:1"],
+                    "evidence_lines": ["+    if member.active_count >= 3:"],
+                    "evidence_by_criterion": [
+                        {
+                            "criterion_id": "req:ac:example:1",
+                            "evidence_lines": ["+    invented line"],
+                        }
+                    ],
+                }
+            ]
+        },
+        [hunk],
+        {"req:ac:example:1"},
+    )
+    assert invented is None
+    assert error is not None
 
 
 def test_attribution_validation_rejects_unknown_criterion_and_invented_lines() -> None:

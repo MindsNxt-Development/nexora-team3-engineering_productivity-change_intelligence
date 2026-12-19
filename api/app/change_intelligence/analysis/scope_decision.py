@@ -211,7 +211,9 @@ def build_scope_decision(
     )
 
 
-def overall_from_verdict(verdict: str) -> OverallSemanticScopeClassification:
+def overall_from_verdict(verdict: str | None) -> OverallSemanticScopeClassification:
+    if not verdict:
+        return OverallSemanticScopeClassification.INSUFFICIENT_EVIDENCE
     return _VERDICT_TO_OVERALL.get(
         verdict, OverallSemanticScopeClassification.INSUFFICIENT_EVIDENCE
     )
@@ -219,7 +221,7 @@ def overall_from_verdict(verdict: str) -> OverallSemanticScopeClassification:
 
 def missing_tests_limitation(
     *,
-    scope_verdict: str,
+    scope_verdict: str | None,
     changed_paths: list[str],
 ) -> str | None:
     if scope_verdict not in {"in_scope", "partially_in_scope"}:

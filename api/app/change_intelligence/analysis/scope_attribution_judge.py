@@ -41,6 +41,9 @@ _SYSTEM_PROMPT = (
     "Do not answer unknown when the hunk was fully provided; the hunk is the evidence. "
     "For a test hunk, role is test and serves_criteria lists the criteria whose "
     "behaviour the test asserts. That list may be empty. "
+    "For each served criterion, evidence_by_criterion lists the verbatim changed "
+    "lines from that hunk that support that criterion. Prefer logic lines over "
+    "docstrings or import lines when both are present. "
     "Return JSON only, matching the supplied schema."
 )
 
@@ -65,6 +68,7 @@ _RESPONSE_SCHEMA: dict[str, Any] = {
                             "role",
                             "serves_criteria",
                             "evidence_lines",
+                            "evidence_by_criterion",
                         ],
                         "properties": {
                             "hunk_id": {"type": "string"},
@@ -80,6 +84,21 @@ _RESPONSE_SCHEMA: dict[str, Any] = {
                             "evidence_lines": {
                                 "type": "array",
                                 "items": {"type": "string"},
+                            },
+                            "evidence_by_criterion": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "additionalProperties": False,
+                                    "required": ["criterion_id", "evidence_lines"],
+                                    "properties": {
+                                        "criterion_id": {"type": "string"},
+                                        "evidence_lines": {
+                                            "type": "array",
+                                            "items": {"type": "string"},
+                                        },
+                                    },
+                                },
                             },
                         },
                     },
@@ -128,6 +147,14 @@ def build_attribution_prompt(
                     "role": "implements|supports|test|unrelated",
                     "serves_criteria": ["acceptance criterion ids"],
                     "evidence_lines": ["verbatim changed lines from that hunk"],
+                    "evidence_by_criterion": [
+                        {
+                            "criterion_id": "acceptance criterion id",
+                            "evidence_lines": [
+                                "verbatim changed lines that support that criterion"
+                            ],
+                        }
+                    ],
                 }
             ]
         },
@@ -213,6 +240,15 @@ def validate_attribution_payload(
         allowed_lines = _changed_line_forms(by_id[hunk_id])
         if any(line not in allowed_lines for line in evidence):
             return None, f"evidence_lines are not verbatim changed lines for {hunk_id}"
+        by_criterion, criterion_error = _validated_evidence_by_criterion(
+            raw.get("evidence_by_criterion"),
+            serves=serves,
+            allowed_lines=allowed_lines,
+            fallback=tuple(evidence),
+            hunk_id=hunk_id,
+        )
+        if criterion_error:
+            return None, criterion_error
         what = str(raw.get("what_it_does") or "").strip()
         if not what:
             return None, f"what_it_does is empty for {hunk_id}"
@@ -228,12 +264,53 @@ def validate_attribution_payload(
                 path_kind=hunk.path_kind,
                 enclosing_symbol=hunk.enclosing_symbol,
                 judged=True,
+                evidence_by_criterion=by_criterion,
             )
         )
     missing = [hunk.hunk_id for hunk in hunks if hunk.hunk_id not in seen]
     if missing:
         return None, "reply omitted hunk ids"
     return attributions, None
+
+
+def _validated_evidence_by_criterion(
+    raw: Any,
+    *,
+    serves: list[str],
+    allowed_lines: set[str],
+    fallback: tuple[str, ...],
+    hunk_id: str,
+) -> tuple[tuple[tuple[str, tuple[str, ...]], ...], str | None]:
+    if raw is None:
+        return tuple((criterion_id, fallback) for criterion_id in serves), None
+    items: list[tuple[str, Any]] = []
+    if isinstance(raw, dict):
+        items = [(str(key), lines) for key, lines in raw.items()]
+    elif isinstance(raw, list):
+        for entry in raw:
+            if not isinstance(entry, dict):
+                return (), f"evidence_by_criterion is invalid for {hunk_id}"
+            items.append((str(entry.get("criterion_id") or ""), entry.get("evidence_lines")))
+    else:
+        return (), f"evidence_by_criterion is invalid for {hunk_id}"
+    rows: list[tuple[str, tuple[str, ...]]] = []
+    served = set(serves)
+    for criterion_id, lines in items:
+        if criterion_id not in served:
+            return (), f"evidence_by_criterion has an unserved criterion for {hunk_id}"
+        if not isinstance(lines, list) or any(not isinstance(item, str) for item in lines):
+            return (), f"evidence_by_criterion is invalid for {hunk_id}"
+        if any(line not in allowed_lines for line in lines):
+            return (
+                (),
+                f"evidence_by_criterion lines are not verbatim changed lines for {hunk_id}",
+            )
+        rows.append((criterion_id, tuple(lines)))
+    present = {item[0] for item in rows}
+    for criterion_id in serves:
+        if criterion_id not in present:
+            rows.append((criterion_id, fallback))
+    return tuple(rows), None
 
 
 def insufficient_attributions(hunks: list[DiffHunk]) -> list[HunkAttribution]:
@@ -268,8 +345,11 @@ async def _complete_once(
     prompt: str,
     settings: ScopeJudgeSettings,
 ) -> str:
+    from app.change_intelligence.analysis.judge_runtime import llm_for_judge_model
+
+    service = llm_for_judge_model(settings.model, llm)
     logger.info("scope attribution judge model=%s", settings.model)
-    completion = await llm.complete(
+    completion = await service.complete(
         LLMCompletionRequest(
             messages=(
                 LLMMessage(role="system", content=_SYSTEM_PROMPT),
@@ -297,7 +377,13 @@ async def judge_hunk_chunk(
     criteria: list[tuple[str, str]],
     allowed_paths: list[str] | None,
     settings: ScopeJudgeSettings,
-) -> tuple[list[HunkAttribution], str, str | None]:
+) -> tuple[list[HunkAttribution], str, str | None, str | None, str]:
+    from app.change_intelligence.analysis.judge_runtime import (
+        fallback_settings,
+        is_provider_error,
+        provider_failure_reason,
+    )
+
     prompt = build_attribution_prompt(
         title=title,
         description=description,
@@ -309,6 +395,8 @@ async def judge_hunk_chunk(
     last_reply = ""
     last_error = "judge did not run"
     attempt_prompt = prompt
+    used_model = settings.model
+    provider_reason = None
     for attempt in (1, 2):
         try:
             last_reply = await _complete_once(llm, attempt_prompt, settings)
@@ -316,10 +404,13 @@ async def judge_hunk_chunk(
         except (LLMNotConfiguredError, LLMTimeoutError, LLMError, json.JSONDecodeError, TypeError, ValueError) as exc:
             last_error = str(exc) or exc.__class__.__name__
             logger.info("scope attribution attempt %s failed: %s", attempt, last_error)
+            if is_provider_error(exc):
+                provider_reason = provider_failure_reason(exc)
+                break
             continue
         attributions, error = validate_attribution_payload(payload, hunks, criterion_ids)
         if attributions is not None:
-            return attributions, prompt, last_reply
+            return attributions, prompt, last_reply, None, used_model
         last_error = error or "validation failed"
         logger.info("scope attribution attempt %s rejected: %s", attempt, last_error)
         attempt_prompt = (
@@ -329,7 +420,37 @@ async def judge_hunk_chunk(
             + ". Return a corrected JSON object. Copy every evidence line exactly "
             "from that hunk's changed_lines."
         )
-    return insufficient_attributions(hunks), prompt, last_reply or last_error
+    if provider_reason:
+        fallback = fallback_settings(settings)
+        if fallback is not None:
+            try:
+                last_reply = await _complete_once(llm, prompt, fallback)
+                payload = _parse_json_object(last_reply)
+                attributions, error = validate_attribution_payload(
+                    payload, hunks, criterion_ids
+                )
+                if attributions is not None:
+                    return attributions, prompt, last_reply, None, fallback.model
+                last_error = error or "validation failed"
+            except (
+                LLMNotConfiguredError,
+                LLMTimeoutError,
+                LLMError,
+                json.JSONDecodeError,
+                TypeError,
+                ValueError,
+            ) as exc:
+                last_error = str(exc) or exc.__class__.__name__
+                if is_provider_error(exc):
+                    provider_reason = provider_failure_reason(exc)
+        return (
+            insufficient_attributions(hunks),
+            prompt,
+            last_reply or last_error,
+            provider_reason,
+            used_model,
+        )
+    return insufficient_attributions(hunks), prompt, last_reply or last_error, None, used_model
 
 
 def majority_attributions(
@@ -381,6 +502,8 @@ async def attribute_hunks(
             "disagreement": False,
             "limitations": ["No changed hunks were available to judge."],
             "normalisations": [],
+            "analysis_failed": False,
+            "analysis_failure_reason": None,
         }
     if llm is None:
         return {
@@ -391,6 +514,8 @@ async def attribute_hunks(
             "disagreement": False,
             "limitations": ["Scope attribution judge was not configured."],
             "normalisations": [],
+            "analysis_failed": False,
+            "analysis_failure_reason": None,
         }
     chunks = chunk_hunks(
         hunks,
@@ -403,10 +528,12 @@ async def attribute_hunks(
     runs: list[list[HunkAttribution]] = []
     prompts: list[str] = []
     replies: list[str] = []
+    used_model = resolved.model
+    failure_reason = None
     for _ in range(resolved.self_consistency_runs):
         run_rows: list[HunkAttribution] = []
         for chunk in chunks:
-            attributions, prompt, reply = await judge_hunk_chunk(
+            attributions, prompt, reply, provider_reason, model = await judge_hunk_chunk(
                 llm,
                 chunk,
                 title=title,
@@ -419,6 +546,10 @@ async def attribute_hunks(
             prompts.append(prompt)
             if reply:
                 replies.append(reply)
+            if provider_reason:
+                failure_reason = provider_reason
+            if model:
+                used_model = model
         runs.append(run_rows)
     attributions, disagreed = majority_attributions(runs)
     from app.change_intelligence.analysis.hunk_scope_verdict import (
@@ -427,7 +558,10 @@ async def attribute_hunks(
 
     attributions, normalisations = normalize_contribution_labels(attributions)
     limitations: list[str] = []
-    if any(not item.judged for item in attributions):
+    analysis_failed = bool(failure_reason) and any(not item.judged for item in attributions)
+    if analysis_failed:
+        limitations.append(failure_reason or "AI provider unavailable")
+    elif any(not item.judged for item in attributions):
         limitations.append("One or more hunks could not be judged.")
     for note in normalisations:
         limitations.append(
@@ -439,8 +573,10 @@ async def attribute_hunks(
         "attributions": attributions,
         "prompt": "\n\n".join(prompts),
         "raw_reply": "\n\n".join(replies) if replies else None,
-        "model": resolved.model,
+        "model": used_model,
         "disagreement": disagreed,
         "limitations": limitations,
         "normalisations": normalisations,
+        "analysis_failed": analysis_failed,
+        "analysis_failure_reason": failure_reason if analysis_failed else None,
     }

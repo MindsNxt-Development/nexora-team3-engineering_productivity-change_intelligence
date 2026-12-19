@@ -499,6 +499,10 @@ async def _assess_hunk_fulfilment(
             description=description,
             criteria=pending,
         )
+        if judge_error and str(judge_error).startswith("AI provider unavailable"):
+            attribution["analysis_failed"] = True
+            attribution["analysis_failure_reason"] = judge_error
+            return _publish_analysis_failed(result, attribution)
     elif pending:
         judge_error = "fulfilment judge was not configured"
 
@@ -623,9 +627,14 @@ async def assess_scope_fulfilment(
 ) -> TaskScopeComparisonResult:
     """Attribute scope from hunks, then judge fulfilment from those hunks."""
     attributed, attribution = await _attribute_scope_hunks(result, llm)
+    if attribution.get("analysis_failed"):
+        return _publish_analysis_failed(attributed, attribution)
     attributions = list(attribution.get("attributions") or [])
     if attributions and all(item.judged for item in attributions):
         fulfilled = await _assess_hunk_fulfilment(attributed, attribution, llm)
+        decision = None if fulfilled.semantic_scope is None else fulfilled.semantic_scope.scope_decision
+        if decision is not None and decision.analysis_status == "analysis_failed":
+            return fulfilled
         return _publish_hunk_scope_decision(fulfilled, attribution)
     judge_input, held = _fulfilment_input_for_attributed_criteria(attributed, attribution)
     fulfilled = await _assess_scope_fulfilment_batched(judge_input, llm)
@@ -1589,6 +1598,8 @@ async def _attribute_scope_hunks(
         "limitations": [],
         "allowed_paths": [],
         "normalisations": [],
+        "analysis_failed": False,
+        "analysis_failure_reason": None,
     }
     if result.availability != ScopeComparisonAvailability.AVAILABLE:
         return result, empty
@@ -1719,6 +1730,10 @@ def _publish_hunk_scope_decision(
                 "serves_criteria": list(item.serves_criteria),
                 "what_it_does": item.what_it_does,
                 "evidence_lines": list(item.evidence_lines),
+                "evidence_by_criterion": {
+                    criterion_id: list(lines)
+                    for criterion_id, lines in item.evidence_by_criterion
+                },
                 "path_kind": item.path_kind,
                 "enclosing_symbol": item.enclosing_symbol,
             }
@@ -1726,6 +1741,8 @@ def _publish_hunk_scope_decision(
     decision = semantic.scope_decision.model_copy(
         update={
             "scope_verdict": verdict.scope_verdict,
+            "analysis_status": "ok",
+            "analysis_failure_reason": None,
             "confidence": verdict.confidence,
             "limitations": limitations,
             "fulfilment_summary": fulfilment_rollup(list(semantic.requirements)),
@@ -1750,6 +1767,37 @@ def _publish_hunk_scope_decision(
             "scope_decision": decision,
             "overall_classification": overall_from_verdict(verdict.scope_verdict),
             "requirements": traced,
+            "limitations": limitations,
+        }
+    )
+    return result.model_copy(update={"semantic_scope": updated})
+
+
+def _publish_analysis_failed(
+    result: TaskScopeComparisonResult,
+    attribution: dict,
+) -> TaskScopeComparisonResult:
+    semantic = result.semantic_scope
+    if semantic is None or semantic.scope_decision is None:
+        return result
+    reason = str(attribution.get("analysis_failure_reason") or "AI provider unavailable")
+    limitations = list(semantic.scope_decision.limitations)
+    if reason not in limitations:
+        limitations.append(reason)
+    model = str(attribution.get("model") or "") or None
+    decision = semantic.scope_decision.model_copy(
+        update={
+            "scope_verdict": None,
+            "analysis_status": "analysis_failed",
+            "analysis_failure_reason": reason,
+            "confidence": "low",
+            "limitations": limitations,
+            "judge_model": model,
+        }
+    )
+    updated = semantic.model_copy(
+        update={
+            "scope_decision": decision,
             "limitations": limitations,
         }
     )

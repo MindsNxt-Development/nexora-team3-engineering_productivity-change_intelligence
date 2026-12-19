@@ -417,3 +417,6 @@ class PocDashboardResponse(BaseModel):
     )
     hierarchy_notes: list[str] = Field(default_factory=list)
     pull_requests: list[PocPullRequest] = Field(default_factory=list)
+    latest_refresh_failed: bool = False
+    latest_refresh_failure_reason: str | None = None
+    showing_cached_result: bool = False

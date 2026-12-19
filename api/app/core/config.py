@@ -142,6 +142,14 @@ class Settings(BaseSettings):
             "Empty falls back to the active LLM_PROVIDER model from settings."
         ),
     )
+    judge_fallback_model: str = Field(
+        default="",
+        validation_alias="JUDGE_FALLBACK_MODEL",
+        description=(
+            "Optional fallback judge model used once after a provider error. "
+            "Validation errors do not trigger this fallback."
+        ),
+    )
     ci_scope_judge_temperature: float = Field(default=0.0, ge=0.0, le=2.0)
     ci_scope_judge_max_tokens: int = Field(default=8000, ge=256, le=128000)
     ci_scope_judge_timeout_seconds: float = Field(default=240.0, ge=1.0, le=600.0)

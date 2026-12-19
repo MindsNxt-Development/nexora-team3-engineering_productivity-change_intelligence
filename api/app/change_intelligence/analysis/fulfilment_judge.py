@@ -93,7 +93,25 @@ _RESPONSE_SCHEMA: dict[str, Any] = {
 }
 
 
-def _hunk_payload(hunk: DiffHunk, attribution: HunkAttribution | None) -> dict[str, Any]:
+def _criterion_lines(
+    attribution: HunkAttribution | None,
+    hunk: DiffHunk,
+    requirement_id: str | None,
+) -> list[str]:
+    if attribution is not None and requirement_id:
+        for criterion_id, lines in attribution.evidence_by_criterion:
+            if criterion_id == requirement_id and lines:
+                return list(lines)
+    if attribution is None or not attribution.evidence_lines:
+        return list(hunk.changed_lines)
+    return list(attribution.evidence_lines)
+
+
+def _hunk_payload(
+    hunk: DiffHunk,
+    attribution: HunkAttribution | None,
+    requirement_id: str | None = None,
+) -> dict[str, Any]:
     return {
         "hunk_id": hunk.hunk_id,
         "path": hunk.path,
@@ -104,11 +122,7 @@ def _hunk_payload(hunk: DiffHunk, attribution: HunkAttribution | None) -> dict[s
         "role": None if attribution is None else attribution.role,
         "what_it_does": None if attribution is None else attribution.what_it_does,
         "serves_criteria": [] if attribution is None else list(attribution.serves_criteria),
-        "evidence_lines": (
-            list(hunk.changed_lines)
-            if attribution is None or not attribution.evidence_lines
-            else list(attribution.evidence_lines)
-        ),
+        "evidence_lines": _criterion_lines(attribution, hunk, requirement_id),
     }
 
 
@@ -129,7 +143,7 @@ def criterion_evidence(
         hunk = hunk_by_id.get(attribution.hunk_id)
         if hunk is None:
             continue
-        payload = _hunk_payload(hunk, attribution)
+        payload = _hunk_payload(hunk, attribution, requirement_id)
         if is_test_hunk(attribution):
             tests.append(payload)
         elif attribution.role in {"implements", "supports"}:
@@ -294,10 +308,19 @@ async def judge_fulfilment_batch(
     last_reply = ""
     last_error = "judge did not run"
     attempt_prompt = prompt
+    provider_reason = None
+    used = resolved
+    from app.change_intelligence.analysis.judge_runtime import (
+        fallback_settings,
+        is_provider_error,
+        llm_for_judge_model,
+        provider_failure_reason,
+    )
+
     for attempt in (1, 2):
         try:
-            logger.info("fulfilment judge model=%s", resolved.model)
-            completion = await llm.complete(
+            logger.info("fulfilment judge model=%s", used.model)
+            completion = await llm_for_judge_model(used.model, llm).complete(
                 LLMCompletionRequest(
                     messages=(
                         LLMMessage(role="system", content=_SYSTEM_PROMPT),
@@ -306,9 +329,9 @@ async def judge_fulfilment_batch(
                     temperature=resolved.fulfilment_temperature,
                     max_tokens=resolved.fulfilment_max_tokens,
                     disable_thinking=True,
-                    timeout_seconds=resolved.fulfilment_timeout_seconds,
+                    timeout_seconds=used.fulfilment_timeout_seconds,
                     response_format=_RESPONSE_SCHEMA,
-                    model=resolved.model,
+                    model=used.model,
                     call_kind="fulfilment",
                 )
             )
@@ -324,6 +347,9 @@ async def judge_fulfilment_batch(
         ) as exc:
             last_error = str(exc) or exc.__class__.__name__
             logger.info("fulfilment attempt %s failed: %s", attempt, last_error)
+            if is_provider_error(exc):
+                provider_reason = provider_failure_reason(exc)
+                break
             continue
         parsed, error = validate_fulfilment_payload(payload, expected)
         if parsed is not None:
@@ -336,11 +362,49 @@ async def judge_fulfilment_batch(
             + last_error
             + ". Return a corrected JSON object with one row per requirement_id."
         )
-    fallback = {
+    if provider_reason:
+        fallback = fallback_settings(resolved)
+        if fallback is not None:
+            try:
+                completion = await llm_for_judge_model(fallback.model, llm).complete(
+                    LLMCompletionRequest(
+                        messages=(
+                            LLMMessage(role="system", content=_SYSTEM_PROMPT),
+                            LLMMessage(role="user", content=prompt),
+                        ),
+                        temperature=fallback.fulfilment_temperature,
+                        max_tokens=fallback.fulfilment_max_tokens,
+                        disable_thinking=True,
+                        timeout_seconds=fallback.fulfilment_timeout_seconds,
+                        response_format=_RESPONSE_SCHEMA,
+                        model=fallback.model,
+                        call_kind="fulfilment",
+                    )
+                )
+                last_reply = completion.content
+                parsed, error = validate_fulfilment_payload(
+                    _parse_json_object(last_reply), expected
+                )
+                if parsed is not None:
+                    return parsed, prompt, last_reply, None
+                last_error = error or "validation failed"
+            except (
+                LLMNotConfiguredError,
+                LLMTimeoutError,
+                LLMError,
+                json.JSONDecodeError,
+                TypeError,
+                ValueError,
+            ) as exc:
+                last_error = str(exc) or exc.__class__.__name__
+                if is_provider_error(exc):
+                    provider_reason = provider_failure_reason(exc)
+        last_error = provider_reason
+    fallback_rows = {
         requirement_id: {
             "label": "unproven",
             "rationale": "Fulfilment evidence could not be judged.",
         }
         for requirement_id in expected
     }
-    return fallback, prompt, last_reply or last_error, last_error
+    return fallback_rows, prompt, last_reply or last_error, last_error
