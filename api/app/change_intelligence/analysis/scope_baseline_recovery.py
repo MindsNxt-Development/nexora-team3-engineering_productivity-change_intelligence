@@ -28,6 +28,7 @@ from app.change_intelligence.schemas.analysis import (
 from app.change_intelligence.schemas.requirement_evidence import (
     RequirementEvidencePackage,
 )
+from app.change_intelligence.analysis.scope_assessment_trace import append_override
 from app.change_intelligence.schemas.semantic_scope import (
     RequirementSemanticAssessment,
     SemanticEvidenceCitation,
@@ -43,8 +44,12 @@ def _recover_related_supporting_from_baseline(
     """Deterministic recovery: complete baseline package → related_supporting.
 
     Never awards implements / partially_implements. Does not call the LLM.
+    Unrelated rows are never recovered. Accepted LLM labels are never rewritten.
     """
     if package is None:
+        return None
+    # Accepted LLM labels are never rewritten. UNRELATED is never recovered.
+    if assessment.assessment_method in {"llm", "llm_coerced"}:
         return None
     if assessment.classification not in {
         SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE,
@@ -57,6 +62,11 @@ def _recover_related_supporting_from_baseline(
         expected_behaviour=assessment.expected_behaviour or "",
     )
     if not covering:
+        # Incomplete retrieval without inspected behavioural proof stays
+        # unknown. Do not rewrite the prior to related_supporting, unrelated,
+        # or not_implemented.
+        return None
+    if not package.baseline_complete:
         return None
 
     catalogue = _package_catalogue(package)
@@ -99,7 +109,14 @@ def _recover_related_supporting_from_baseline(
         "Evidence: " + ", ".join(refs)
     )
     origin = _requirement_origin_for_source(str(assessment.source_kind or ""))
-    return assessment.model_copy(
+    # Keep the incoming method when it was an accepted LLM label so the
+    # recovery override stays visible. Deterministic priors stay deterministic.
+    preserved_method = (
+        assessment.assessment_method
+        if assessment.assessment_method in {"llm", "llm_coerced"}
+        else "deterministic"
+    )
+    recovered = assessment.model_copy(
         update={
             "classification": SemanticFulfilmentClassification.RELATED_SUPPORTING,
             "certainty": EvidenceCertainty.MEDIUM,
@@ -110,7 +127,15 @@ def _recover_related_supporting_from_baseline(
             "unsupported_intents": [],
             "dependency_finding_ids": [],
             "evidence": citations,
-            "assessment_method": "deterministic",
+            "assessment_method": preserved_method,
+            "original_classification": (
+                assessment.original_classification or assessment.classification
+            ),
+            "resolution_reason": (
+                assessment.resolution_reason
+                or "scope_baseline_recovery rewrote the retained label to "
+                "related_supporting from validated baseline evidence."
+            ),
             "direct_implementation": [],
             "supporting_functionality": supporting_claims,
             "missing_functionality": [],
@@ -131,4 +156,15 @@ def _recover_related_supporting_from_baseline(
             "preexisting_behaviour": supporting_claims,
             "already_present_before_pr": supporting_claims,
         }
+    )
+    return append_override(
+        recovered,
+        component="scope_baseline_recovery",
+        from_label=assessment.classification,
+        to_label=SemanticFulfilmentClassification.RELATED_SUPPORTING,
+        reason=(
+            "Baseline recovery rewrote the retained assessment to "
+            "related_supporting from validated pre-existing package evidence."
+        ),
+        evidence_ids=refs,
     )

@@ -18,7 +18,9 @@ from app.change_intelligence.analysis.scope_assessment_gate import (
     _baseline_covers_requirement_behaviour,
     _fulfilment_lacks_requirement_relevant_pr_contribution,
     _has_requirement_relevant_behavioural_delta,
+    _has_requirement_relevant_pr_contribution,
     _is_test_coverage_requirement,
+    _package_indicates_unreliable_baseline,
 )
 from app.change_intelligence.analysis.scope_assessment_utils import (
     _catalogue_entry_is_preexisting_or_supporting,
@@ -93,12 +95,13 @@ def _resolve_preexisting_assessment(
     requirement_statement: str,
     package: RequirementEvidencePackage | None,
 ) -> tuple[_RequirementResult, _AssessmentResolution]:
-    """Apply pre-existing-behaviour policy and return an observable resolution.
+    """Observe pre-existing-behaviour policy without rewriting an accepted LLM label.
 
-    Eligibility and evidence requirements match the former silent coerce path.
-    When policy does not apply, or preexisting refs cannot be retained from the
-    candidate/package catalogue, the LLM proposal is left unchanged.
+    Resolution may record a flag reason. It never changes the candidate
+    classification.
     """
+    _ = (catalogue, requirement_statement, package)
+    return candidate, _passthrough_resolution(candidate.classification)
     original_classification = candidate.classification
     should_coerce = False
     reason = ""
@@ -155,6 +158,46 @@ def _resolve_preexisting_assessment(
             "Baseline or unchanged helper evidence already shows the "
             "distinctive requirement behaviour; this is already implemented "
             "before the PR rather than missing from the PR."
+        )
+    elif (
+        candidate.classification == "modified"
+        and package is not None
+        and not _package_indicates_unreliable_baseline(package)
+        and not _baseline_covers_requirement_behaviour(
+            catalogue=catalogue,
+            requirement_statement=requirement_statement,
+            package=package,
+            candidate=candidate,
+        )
+        and (
+            _has_requirement_relevant_pr_contribution(
+                candidate,
+                catalogue,
+                requirement_statement=requirement_statement,
+                package=package,
+                test_coverage=test_coverage,
+            )
+            or _has_requirement_relevant_behavioural_delta(
+                candidate,
+                catalogue,
+                requirement_statement=requirement_statement,
+                package=package,
+            )
+        )
+    ):
+        # Existing function ≠ existing requirement behaviour. When the baseline
+        # does not establish the requested behaviour and the PR introduces it,
+        # the fulfilment classification is implements rather than modified.
+        rewritten = candidate.model_copy(update={"classification": "implements"})
+        return rewritten, _AssessmentResolution(
+            original_classification=original_classification,
+            final_classification="implements",
+            method="llm_coerced",
+            reason=(
+                "Requested behaviour was absent from baseline evidence and is "
+                "introduced by this PR; editing an existing function does not "
+                "make the requirement already implemented or merely modified."
+            ),
         )
     if not should_coerce:
         return candidate, _passthrough_resolution(original_classification)
@@ -234,10 +277,26 @@ def _apply_assessment_resolution(
         original = SemanticFulfilmentClassification(resolution.original_classification)
     except ValueError:
         original = assessment.classification
-    return assessment.model_copy(
+    updated = assessment.model_copy(
         update={
             "assessment_method": resolution.method,
             "original_classification": original,
             "resolution_reason": resolution.reason,
         }
     )
+    if resolution.changed:
+        from app.change_intelligence.analysis.scope_assessment_trace import append_override
+
+        updated = append_override(
+            updated,
+            component="scope_assessment_resolution",
+            from_label=resolution.original_classification,
+            to_label=resolution.final_classification,
+            reason=resolution.reason or "Preexisting-behaviour resolution changed the LLM label.",
+            evidence_ids=[
+                citation.evidence_id
+                for citation in updated.evidence
+                if citation.evidence_id
+            ],
+        )
+    return updated
