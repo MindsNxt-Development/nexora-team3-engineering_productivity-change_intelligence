@@ -1,0 +1,177 @@
+"""Deterministic scope verdict from judged hunk attributions.
+
+Fulfilment labels never enter this roll-up.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+
+_CONTRIBUTING_ROLES = {"implements", "supports"}
+_JUDGED_ROLES = {"implements", "supports", "test", "unrelated"}
+
+
+@dataclass(frozen=True)
+class HunkAttribution:
+    hunk_id: str
+    path: str
+    role: str
+    serves_criteria: tuple[str, ...]
+    what_it_does: str
+    evidence_lines: tuple[str, ...]
+    path_kind: str
+    enclosing_symbol: str | None = None
+    judged: bool = True
+
+
+@dataclass
+class HunkScopeVerdict:
+    scope_verdict: str
+    confidence: str
+    limitations: list[str] = field(default_factory=list)
+    file_labels: dict[str, str] = field(default_factory=dict)
+    outside_allowed_paths: list[str] = field(default_factory=list)
+
+
+def path_is_allowed(path: str, allowed_paths: list[str] | None) -> bool:
+    if not allowed_paths:
+        return True
+    normalized = path.replace("\\", "/").lstrip("./")
+    for raw in allowed_paths:
+        allowed = (raw or "").replace("\\", "/").strip().lstrip("./")
+        if not allowed:
+            continue
+        if allowed.endswith("/"):
+            if normalized == allowed[:-1] or normalized.startswith(allowed):
+                return True
+            continue
+        if normalized == allowed or normalized.startswith(allowed.rstrip("/") + "/"):
+            return True
+    return False
+
+
+def is_test_hunk(item: HunkAttribution) -> bool:
+    """A test path stays a test hunk even if the judge labels its role otherwise."""
+    return item.path_kind == "test" or item.role == "test"
+
+
+def file_labels_from_hunks(attributions: list[HunkAttribution]) -> dict[str, str]:
+    grouped: dict[str, list[HunkAttribution]] = {}
+    for item in attributions:
+        grouped.setdefault(item.path, []).append(item)
+    labels: dict[str, str] = {}
+    for path, rows in grouped.items():
+        if any(not item.judged or item.role == "insufficient_evidence" for item in rows):
+            labels[path] = "insufficient_evidence"
+            continue
+        contributing = any(
+            not is_test_hunk(item)
+            and item.role in _CONTRIBUTING_ROLES
+            and item.serves_criteria
+            for item in rows
+        )
+        unrelated = any(
+            not is_test_hunk(item) and item.role == "unrelated" for item in rows
+        )
+        tests = any(is_test_hunk(item) for item in rows)
+        if contributing and unrelated:
+            labels[path] = "partially_in_scope"
+        elif contributing:
+            labels[path] = "in_scope"
+        elif unrelated:
+            labels[path] = "out_of_scope"
+        elif tests:
+            labels[path] = "test"
+        else:
+            labels[path] = "out_of_scope"
+    return labels
+
+
+def scope_verdict_from_hunks(
+    attributions: list[HunkAttribution],
+    *,
+    allowed_paths: list[str] | None = None,
+    disagreement: bool = False,
+    context_omitted: bool = False,
+) -> HunkScopeVerdict:
+    """Apply the hunk truth table.
+
+    - in_scope: at least one non-test hunk implements or supports a criterion,
+      and no non-test hunk is unrelated.
+    - partially_in_scope: at least one contributing non-test hunk and at least
+      one unrelated non-test hunk.
+    - out_of_scope: no non-test hunk contributes to any criterion.
+    - insufficient_evidence: a hunk could not be judged.
+    """
+    limitations: list[str] = []
+    if not attributions:
+        return HunkScopeVerdict(
+            scope_verdict="insufficient_evidence",
+            confidence="low",
+            limitations=["No changed hunks were available to judge."],
+            file_labels={},
+        )
+    unjudged = [
+        item
+        for item in attributions
+        if not item.judged or item.role not in _JUDGED_ROLES
+    ]
+    if unjudged:
+        return HunkScopeVerdict(
+            scope_verdict="insufficient_evidence",
+            confidence="low",
+            limitations=["One or more hunks could not be judged."],
+            file_labels=file_labels_from_hunks(attributions),
+        )
+
+    non_test = [item for item in attributions if not is_test_hunk(item)]
+    contributing = [
+        item
+        for item in non_test
+        if item.role in _CONTRIBUTING_ROLES and item.serves_criteria
+    ]
+    unrelated = [item for item in non_test if item.role == "unrelated"]
+    if contributing and unrelated:
+        verdict = "partially_in_scope"
+    elif contributing:
+        verdict = "in_scope"
+    else:
+        verdict = "out_of_scope"
+
+    outside: list[str] = []
+    if allowed_paths:
+        for item in contributing:
+            if not path_is_allowed(item.path, allowed_paths) and item.path not in outside:
+                outside.append(item.path)
+        if outside:
+            limitations.append("change outside allowed paths")
+
+    test_serves = any(
+        is_test_hunk(item) and item.serves_criteria for item in attributions
+    )
+    if contributing and not test_serves:
+        limitations.append("No tests added for in-scope changes")
+
+    if outside or disagreement or context_omitted:
+        confidence = "medium" if verdict != "insufficient_evidence" else "low"
+    else:
+        confidence = "high"
+    if disagreement:
+        limitations.append("Hunk attribution disagreed across repeated judge runs.")
+
+    return HunkScopeVerdict(
+        scope_verdict=verdict,
+        confidence=confidence,
+        limitations=limitations,
+        file_labels=file_labels_from_hunks(attributions),
+        outside_allowed_paths=outside,
+    )
+
+
+def attributed_criteria(attributions: list[HunkAttribution]) -> set[str]:
+    served: set[str] = set()
+    for item in attributions:
+        if item.role in _CONTRIBUTING_ROLES or is_test_hunk(item):
+            served.update(item.serves_criteria)
+    return served
