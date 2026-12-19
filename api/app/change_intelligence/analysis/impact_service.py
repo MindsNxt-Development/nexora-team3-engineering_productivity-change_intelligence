@@ -255,6 +255,18 @@ class RepositoryImpactService:
                 base_symbols=base_extraction.symbols,
             )
             limitations.extend(traversal.limitations)
+            findings, caller_notes = await self._attach_symbol_callers(
+                repository_id=repository_id,
+                head_revision=head_revision,
+                findings=findings,
+                change_summary=change_summary,
+                head_graph=head_graph,
+                head_content=content_maps["head_content"],
+                inventory_paths=list(
+                    getattr(head_extraction.coverage, "inventory_paths", None) or []
+                ),
+            )
+            limitations.extend(caller_notes)
 
         coverage = self._merge_coverage(
             base_extraction.coverage,
@@ -501,6 +513,125 @@ class RepositoryImpactService:
             "Scope Validation inspected additional baseline candidate files "
             "without expanding repository impact extraction."
         )
+        return merged, notes
+
+    async def _attach_symbol_callers(
+        self,
+        *,
+        repository_id: str,
+        head_revision: str,
+        findings: list,
+        change_summary,
+        head_graph,
+        head_content: dict,
+        inventory_paths: list[str],
+    ) -> tuple[list, list[str]]:
+        from app.change_intelligence.analysis.symbol_callers import (
+            callers_from_graph,
+            changed_symbol_pairs,
+            merge_caller_findings,
+            python_callers_in_source,
+            text_search_callers,
+        )
+        from app.change_intelligence.analysis.repository_intelligence import (
+            classify_file_role,
+        )
+        from app.change_intelligence.schemas.repository_intelligence import (
+            RepositoryFileRole,
+        )
+
+        notes: list[str] = []
+        pairs = changed_symbol_pairs(change_summary)
+        extra = callers_from_graph(head_graph, pairs)
+        names = {name for _, name in pairs}
+        changed_paths = {path for path, _ in pairs}
+        inspected = {
+            path: body
+            for path, body in dict(head_content or {}).items()
+            if isinstance(body, str)
+        }
+        inventory = list(inventory_paths)
+        if not inventory and head_graph is not None:
+            inventory = sorted(
+                {
+                    node.file_path
+                    for node in head_graph.nodes
+                    if getattr(node, "file_path", None)
+                }
+            )
+        missing = [
+            path
+            for path in inventory
+            if path not in inspected
+            and classify_file_role(path) == RepositoryFileRole.SOURCE
+        ][:40]
+        if not pairs:
+            missing = []
+        if missing:
+            extra_maps = await self._load_content_maps(
+                repository_id=repository_id,
+                base_revision=head_revision,
+                head_revision=head_revision,
+                paths=missing,
+            )
+            for path, body in dict(extra_maps.get("head_content") or {}).items():
+                if isinstance(body, str):
+                    inspected[path] = body
+            notes.append(
+                "Impact fetched additional source files to locate reverse callers."
+            )
+        python_hits = []
+        for path, body in inspected.items():
+            if path in changed_paths or not path.endswith(".py"):
+                continue
+            for caller, callee in python_callers_in_source(path, body, names):
+                from app.change_intelligence.schemas.impact import (
+                    ImpactConfidence,
+                    ImpactEffectKind,
+                    ImpactEvidenceReference,
+                    ImpactFinding,
+                    ImpactRelationshipKind,
+                )
+
+                python_hits.append(
+                    ImpactFinding(
+                        finding_id=f"caller:{path}:{caller}:{callee}",
+                        impacted_path=path,
+                        relationship_kind=ImpactRelationshipKind.CONFIRMED_CALL,
+                        confidence=ImpactConfidence.HIGH,
+                        explanation=(
+                            f"{path}::{caller} calls changed symbol {callee}."
+                        ),
+                        evidence=[
+                            ImpactEvidenceReference(
+                                source_file_path=path,
+                                symbol_name=callee,
+                                relationship_kind=ImpactRelationshipKind.CONFIRMED_CALL,
+                                method="python_ast_caller_scan",
+                            )
+                        ],
+                        changed_path=next(
+                            (item[0] for item in pairs if item[1] == callee), None
+                        ),
+                        depth=1,
+                        impact_effect=ImpactEffectKind.DIRECT,
+                    )
+                )
+        text_hits = []
+        if not extra and not python_hits and names:
+            text_hits = text_search_callers(
+                inspected, symbol_names=names, exclude_paths=changed_paths
+            )
+            if text_hits:
+                notes.append(
+                    "Reverse callers used language-agnostic text search at lower confidence."
+                )
+        merged = merge_caller_findings(findings, [*extra, *python_hits, *text_hits])
+        if extra or python_hits or text_hits:
+            notes.append(
+                f"Impact recorded {len(extra) + len(python_hits) + len(text_hits)} "
+                "reverse importer/caller finding(s) for changed symbols."
+            )
         return merged, notes
 
     async def _scope_from_phase4(

@@ -92,10 +92,11 @@ async def test_analyze_reuses_extraction_paths_instead_of_full_inventory() -> No
     )
     assert result is not None
     # Content snapshots must request the extraction-scoped paths, not 1000 files.
-    assert snapshots.get_snapshot.await_count == 2
+    assert snapshots.get_snapshot.await_count >= 2
     for call in snapshots.get_snapshot.await_args_list:
         request = call.args[0]
-        assert set(request.paths) == set(analyzed)
+        assert set(request.paths) <= set(analyzed)
+        assert len(request.paths) < 1000
     assert any(
         "extraction path set" in item.lower() or "limited to the extraction" in item.lower()
         for item in result.limitations
