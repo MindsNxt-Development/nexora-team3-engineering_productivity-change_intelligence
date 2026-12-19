@@ -43,7 +43,7 @@ from app.change_intelligence.storage.mapping_review_store import (  # noqa: E402
     create_in_memory_mapping_review_store,
 )
 from app.core.config import get_settings  # noqa: E402
-from app.llm.factory import build_llm_service  # noqa: E402
+from app.llm.factory import build_llm_service, build_nvidia_llm_service  # noqa: E402
 from app.llm.models import LLMCompletion, LLMCompletionRequest  # noqa: E402
 from app.llm.service import LLMService  # noqa: E402
 
@@ -91,7 +91,11 @@ async def capture(args: argparse.Namespace) -> None:
     get_settings.cache_clear()
     settings = get_settings()
     client = require_hybrid_github_client(settings)
-    live = build_llm_service(settings)
+    judge_model = (settings.ci_scope_judge_model or "").strip()
+    if judge_model.startswith("nvidia/") or judge_model == (settings.nvidia_model or "").strip():
+        live = build_nvidia_llm_service(settings)
+    else:
+        live = build_llm_service(settings)
     recorder = RecordingProvider(live._provider)
     out = Path(args.output)
     out.mkdir(parents=True, exist_ok=True)
