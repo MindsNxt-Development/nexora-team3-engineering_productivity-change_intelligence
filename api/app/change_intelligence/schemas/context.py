@@ -142,6 +142,7 @@ class TaskContext(CanonicalContext):
     # information by Task Understanding; analysis must not invent them.
     description: str | None = None
     acceptance_criteria: list[str] = Field(default_factory=list)
+    allowed_paths: list[str] = Field(default_factory=list)
     dependency_task_ids: list[str] = Field(default_factory=list)
     status: str = Field(min_length=1)
     assignee_employee_id: str | None = None

@@ -111,11 +111,11 @@ def describe_data_mode(
                 provider_world=world,
                 hybrid_repository=repo,
                 summary=(
-                    "Hybrid mode. Team 1 and Team 2 remain mock; GitHub uses "
-                    "live PR, snapshot (Contents/Trees), and Checks adapters. "
-                    "PR→task links use an explicit task id in the pull request, "
-                    "then the configured map as a fallback. History/test fixtures "
-                    "may remain mock."
+                    "Hybrid mode. Team 1 remains mock; Team 2 is mock unless "
+                    "CI_TASK_PROVIDER=monday. GitHub uses live PR, snapshot "
+                    "(Contents/Trees), and Checks adapters. PR→task links use "
+                    "an explicit task id in the pull request, then the configured "
+                    "map as a fallback. History/test fixtures may remain mock."
                 ),
             )
         return DataModeProvenance(
@@ -195,7 +195,14 @@ def create_hybrid_providers(
     mapping = pr_task_mapping
     if mapping is None:
         mapping = require_hybrid_pr_task_mapping(resolved_settings)
-    project_task = HybridMappedProjectTaskProvider(base.project_task, mapping)
+    task_source = base.project_task
+    if (os.environ.get("CI_TASK_PROVIDER") or "mock").strip().lower() == "monday":
+        from app.change_intelligence.providers.monday_tasks import (
+            MondayProjectTaskProvider,
+        )
+
+        task_source = MondayProjectTaskProvider()
+    project_task = HybridMappedProjectTaskProvider(task_source, mapping)
 
     from app.change_intelligence.providers.github_live import (
         create_live_pull_request_provider,

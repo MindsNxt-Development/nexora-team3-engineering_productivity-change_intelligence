@@ -375,6 +375,7 @@ def _task_evidence(understanding: TaskUnderstandingResult | None) -> ScopeTaskEv
         title=understanding.title,
         description=understanding.description,
         acceptance_criteria=acceptance,
+        allowed_paths=list(getattr(understanding, "allowed_paths", []) or []),
         requirements=requirements,
         missing_information=list(understanding.missing_information),
         ambiguous_information=list(understanding.ambiguous_information),

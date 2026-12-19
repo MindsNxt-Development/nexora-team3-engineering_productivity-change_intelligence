@@ -368,6 +368,7 @@ class TaskUnderstandingService:
             created_by_employee_id=task.created_by_employee_id,
             requirements=requirements,
             acceptance_criteria=acceptance,
+            allowed_paths=list(task.allowed_paths),
             missing_information=missing,
             ambiguous_information=ambiguous,
             completeness=completeness,  # type: ignore[arg-type]

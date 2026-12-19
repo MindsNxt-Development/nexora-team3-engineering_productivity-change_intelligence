@@ -118,6 +118,7 @@ class TaskUnderstandingResult(CanonicalContext):
     created_by_employee_id: str | None = None
     requirements: list[StructuredRequirement] = Field(default_factory=list)
     acceptance_criteria: list[StructuredRequirement] = Field(default_factory=list)
+    allowed_paths: list[str] = Field(default_factory=list)
     missing_information: list[TaskInformationGap] = Field(default_factory=list)
     ambiguous_information: list[TaskInformationGap] = Field(default_factory=list)
     completeness: Literal["complete", "partial", "insufficient"] = "partial"

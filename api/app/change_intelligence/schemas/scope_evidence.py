@@ -93,6 +93,7 @@ class ScopeTaskEvidence(CanonicalContext):
     title: str | None = None
     description: str | None = None
     acceptance_criteria: list[str] = Field(default_factory=list)
+    allowed_paths: list[str] = Field(default_factory=list)
     requirements: list[ScopeRequirementEvidence] = Field(default_factory=list)
     missing_information: list[TaskInformationGap] = Field(default_factory=list)
     ambiguous_information: list[TaskInformationGap] = Field(default_factory=list)
