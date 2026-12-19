@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 
+from app.change_intelligence.analysis.hunk_inventory import path_kind
+
 
 _CONTRIBUTING_ROLES = {"implements", "supports"}
 _JUDGED_ROLES = {"implements", "supports", "test", "unrelated"}
@@ -51,9 +53,14 @@ def path_is_allowed(path: str, allowed_paths: list[str] | None) -> bool:
     return False
 
 
+def is_test_file_path(path: str, path_kind_value: str | None = None) -> bool:
+    """True when generic path conventions classify the file as a test file."""
+    return (path_kind_value or "") == "test" or path_kind(path) == "test"
+
+
 def is_test_hunk(item: HunkAttribution) -> bool:
-    """A test path stays a test hunk even if the judge labels its role otherwise."""
-    return item.path_kind == "test" or item.role == "test"
+    """A test-file hunk stays a test hunk even if the judge labels its role otherwise."""
+    return item.role == "test" or is_test_file_path(item.path, item.path_kind)
 
 
 def file_labels_from_hunks(attributions: list[HunkAttribution]) -> dict[str, str]:
@@ -172,14 +179,29 @@ def scope_verdict_from_hunks(
 def normalize_contribution_labels(
     attributions: list[HunkAttribution],
 ) -> tuple[list[HunkAttribution], list[dict[str, str]]]:
-    """implements/supports require at least one served criterion.
+    """Keep test-file hunks as tests. Non-test implements/supports need a criterion.
 
-    Empty serves_criteria is normalised to unrelated and recorded. The change
-    is not silent.
+    Empty serves_criteria on a non-test hunk is normalised to unrelated and
+    recorded. The change is not silent. Test-file hunks are never rewritten to
+    unrelated.
     """
     normalised: list[HunkAttribution] = []
     notes: list[dict[str, str]] = []
     for item in attributions:
+        if item.judged and is_test_file_path(item.path, item.path_kind):
+            if item.role != "test":
+                notes.append(
+                    {
+                        "hunk_id": item.hunk_id,
+                        "from_role": item.role,
+                        "to_role": "test",
+                        "reason": "hunks in test files keep role test",
+                    }
+                )
+                normalised.append(replace(item, role="test"))
+            else:
+                normalised.append(item)
+            continue
         if (
             item.judged
             and item.role in _CONTRIBUTING_ROLES

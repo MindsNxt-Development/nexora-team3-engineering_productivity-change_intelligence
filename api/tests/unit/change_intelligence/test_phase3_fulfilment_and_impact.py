@@ -34,6 +34,73 @@ def test_implements_without_criteria_normalises_to_unrelated() -> None:
     assert verdict.scope_verdict == "out_of_scope"
 
 
+def test_supports_without_criteria_on_non_test_hunk_normalises_to_unrelated() -> None:
+    rows, notes = normalize_contribution_labels(
+        [
+            HunkAttribution(
+                hunk_id="src#1",
+                path="src/service.py",
+                role="implements",
+                serves_criteria=("req:ac:example:1",),
+                what_it_does="Adds the requested behaviour.",
+                evidence_lines=("+    return compute()",),
+                path_kind="source",
+            ),
+            HunkAttribution(
+                hunk_id="src#2",
+                path="src/helpers.py",
+                role="supports",
+                serves_criteria=(),
+                what_it_does="Changes a helper.",
+                evidence_lines=("+x = 1",),
+                path_kind="source",
+            ),
+        ]
+    )
+    assert rows[1].role == "unrelated"
+    assert notes[0]["from_role"] == "supports"
+    assert notes[0]["to_role"] == "unrelated"
+    verdict = scope_verdict_from_hunks(rows)
+    assert verdict.scope_verdict == "partially_in_scope"
+
+
+def test_test_file_helper_keeps_role_test_and_stays_in_scope() -> None:
+    rows, notes = normalize_contribution_labels(
+        [
+            HunkAttribution(
+                hunk_id="src#1",
+                path="src/service.py",
+                role="implements",
+                serves_criteria=("req:ac:example:1",),
+                what_it_does="Adds the requested behaviour.",
+                evidence_lines=("+    return compute()",),
+                path_kind="source",
+            ),
+            HunkAttribution(
+                hunk_id="test#1",
+                path="tests/test_service.py",
+                role="supports",
+                serves_criteria=(),
+                what_it_does="Adds a helper used by the tests.",
+                evidence_lines=("+def _fixture():",),
+                path_kind="test",
+            ),
+        ]
+    )
+    assert rows[1].role == "test"
+    assert rows[1].serves_criteria == ()
+    assert notes[0]["from_role"] == "supports"
+    assert notes[0]["to_role"] == "test"
+    verdict = scope_verdict_from_hunks(rows)
+    assert verdict.scope_verdict == "in_scope"
+    unrelated_non_test = [
+        item
+        for item in rows
+        if item.role == "unrelated" and item.path_kind != "test"
+    ]
+    assert unrelated_non_test == []
+
+
 def test_unproven_only_when_evidence_was_not_inspected() -> None:
     label, _, guard = apply_fulfilment_guards(
         {

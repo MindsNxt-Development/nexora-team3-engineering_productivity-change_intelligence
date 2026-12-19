@@ -432,7 +432,8 @@ async def attribute_hunks(
     for note in normalisations:
         limitations.append(
             "Normalised hunk "
-            f"{note['hunk_id']} from {note['from_role']} to unrelated: {note['reason']}."
+            f"{note['hunk_id']} from {note['from_role']} to {note['to_role']}: "
+            f"{note['reason']}."
         )
     return {
         "attributions": attributions,

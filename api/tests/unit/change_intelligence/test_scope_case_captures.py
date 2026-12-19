@@ -11,7 +11,10 @@ from pathlib import Path
 import pytest
 
 from app.change_intelligence.analysis.hunk_inventory import DiffHunk
-from app.change_intelligence.analysis.hunk_scope_verdict import scope_verdict_from_hunks
+from app.change_intelligence.analysis.hunk_scope_verdict import (
+    normalize_contribution_labels,
+    scope_verdict_from_hunks,
+)
 from app.change_intelligence.analysis.scope_attribution_judge import (
     _parse_json_object,
     validate_attribution_payload,
@@ -90,6 +93,7 @@ def test_captured_hunk_attribution_matches_acceptance_verdict(number: int) -> No
     attributions, error = validate_attribution_payload(reply, judged_hunks, criteria)
     assert error is None, error
     assert attributions is not None
+    attributions, _notes = normalize_contribution_labels(attributions)
     verdict = scope_verdict_from_hunks(
         attributions,
         allowed_paths=task.get("allowed_paths") or None,
@@ -124,3 +128,26 @@ def test_captured_hunk_attribution_matches_acceptance_verdict(number: int) -> No
         ]
         assert source_hunks
         assert all(not item.serves_criteria for item in source_hunks)
+
+
+def _linking_capture(name: str) -> dict:
+    path = CAPTURE_ROOT / name
+    if not path.exists():
+        pytest.skip(f"automatic linking capture {name} has not been recorded yet")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_capture_without_task_id_uses_provider_map() -> None:
+    record = _linking_capture("pr1-provider-link.json")
+    assert record["pull_request"] == 1
+    assert record["task_id"] == "team2:task:enforce-member-borrowing-limits"
+    assert record["linking_method"] == "team2_provider"
+    assert record["scope_decision"]["scope_verdict"] == "in_scope"
+
+
+def test_capture_without_task_id_uses_pull_request_task_line() -> None:
+    record = _linking_capture("pr3-metadata-link.json")
+    assert record["pull_request"] == 3
+    assert record["task_id"] == "team2:task:enforce-member-borrowing-limits"
+    assert record["linking_method"] == "pull_request_metadata"
+    assert record["scope_decision"]["scope_verdict"] == "partially_in_scope"
