@@ -12,6 +12,7 @@ from app.change_intelligence.schemas.context import AnalysisContext, CanonicalCo
 from app.change_intelligence.schemas.readiness import ReadinessDecisionResult
 from app.change_intelligence.schemas.repository_impact import UnifiedImpactAnalysisResult
 from app.change_intelligence.schemas.risk import ChangeRiskAssessment
+from app.change_intelligence.schemas.semantic_scope import ScopeAssessmentTrace
 from app.change_intelligence.schemas.test_pipeline import TestRecommendationPipelineResult
 from app.change_intelligence.schemas.validation_evidence import ValidationEvidenceResult
 
@@ -116,6 +117,8 @@ class AnalysisReportSnapshot(CanonicalContext):
     limitations: list[str] = Field(default_factory=list)
     report_sections: list[ReportSection] = Field(default_factory=list)
     stage_executions: list[StageExecutionRecord] = Field(default_factory=list)
+    # Per-AC scope decision trail copied from Module 6 semantic assessments.
+    scope_assessment_traces: list[ScopeAssessmentTrace] = Field(default_factory=list)
 
 
 class AnalysisReportPage(CanonicalContext):

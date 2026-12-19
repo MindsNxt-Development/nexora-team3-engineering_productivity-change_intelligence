@@ -124,15 +124,17 @@ def content_payload(
     *,
     report_sections: list[dict[str, Any]] | None = None,
     stage_executions: list[dict[str, Any]] | None = None,
+    scope_assessment_traces: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Exact ``content_hash`` input.
 
     Keys: ``schema_version``, ``identity`` (the analysis-id object),
-    ``stages`` in ``STAGE_SPECS`` order, ``report_sections``, and
-    ``stage_executions``. Each stage has ``module``, ``name``, ``present``,
-    ``result_id``, ``schema_version``, ``status``, ``identity_status``, and
-    ``evidence_digest``. Persisted report sections and execution records are
-    part of the hash. ``generated_at`` is absent.
+    ``stages`` in ``STAGE_SPECS`` order, ``report_sections``,
+    ``stage_executions``, and ``scope_assessment_traces``. Each stage has
+    ``module``, ``name``, ``present``, ``result_id``, ``schema_version``,
+    ``status``, ``identity_status``, and ``evidence_digest``. Persisted
+    report sections, execution records, and per-AC scope traces are part of
+    the hash. ``generated_at`` is absent.
     """
     return {
         "schema_version": SCHEMA_VERSION,
@@ -140,6 +142,9 @@ def content_payload(
         "stages": stages,
         "report_sections": [] if report_sections is None else report_sections,
         "stage_executions": [] if stage_executions is None else stage_executions,
+        "scope_assessment_traces": (
+            [] if scope_assessment_traces is None else scope_assessment_traces
+        ),
     }
 
 

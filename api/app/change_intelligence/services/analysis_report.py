@@ -222,11 +222,16 @@ def _build_snapshot(request: AnalysisReportRequest) -> AnalysisReportSnapshot:
             for section in request.report_sections
         ]
     execution_payload = [evidence_document(item) for item in executions]
+    trace_payload = [
+        evidence_document(item.model_dump(mode="json"))
+        for item in _scope_assessment_traces(request)
+    ]
     payload = content_payload(
         identity,
         stages,
         report_sections=section_payload,
         stage_executions=execution_payload,
+        scope_assessment_traces=trace_payload,
     )
     analysis_id = make_analysis_id(identity)
     content_hash = make_content_hash(payload)
@@ -251,7 +256,21 @@ def _build_snapshot(request: AnalysisReportRequest) -> AnalysisReportSnapshot:
         stage_executions=[
             StageExecutionRecord.model_validate(item) for item in execution_payload
         ],
+        scope_assessment_traces=_scope_assessment_traces(request),
     )
+
+
+def _scope_assessment_traces(request: AnalysisReportRequest):
+    impact = request.impact
+    scope = None if impact is None else impact.scope
+    semantic = None if scope is None else scope.semantic_scope
+    if semantic is None:
+        return []
+    traces = []
+    for item in semantic.requirements:
+        if item.assessment_trace is not None:
+            traces.append(item.assessment_trace)
+    return traces
 
 
 def _execution_payload(request: AnalysisReportRequest, stages: list[dict[str, object]]) -> list[dict[str, object]]:
