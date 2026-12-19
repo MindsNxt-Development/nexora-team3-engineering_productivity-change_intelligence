@@ -205,12 +205,70 @@ async def explain_scope_comparison(
     )
 
 
+def _fulfilment_input_for_attributed_criteria(
+    result: TaskScopeComparisonResult,
+    attribution: dict,
+) -> tuple[TaskScopeComparisonResult, dict[str, RequirementSemanticAssessment]]:
+    """Drop criteria with no attributed hunk so the fulfilment judge is not asked."""
+    from app.change_intelligence.analysis.hunk_scope_verdict import attributed_criteria
+
+    held: dict[str, RequirementSemanticAssessment] = {}
+    semantic = result.semantic_scope
+    attributions = list(attribution.get("attributions") or [])
+    if semantic is None or not attributions or any(not item.judged for item in attributions):
+        return result, held
+    served = attributed_criteria(attributions)
+    kept: list[RequirementSemanticAssessment] = []
+    for item in semantic.requirements:
+        source = (item.source_kind or "").strip().lower()
+        if (
+            source in {"acceptance_criterion", "inferred_from_task", ""}
+            and item.requirement_id not in served
+        ):
+            held[item.requirement_id] = item
+        else:
+            kept.append(item)
+    if not held:
+        return result, held
+    return (
+        result.model_copy(
+            update={"semantic_scope": semantic.model_copy(update={"requirements": kept})}
+        ),
+        held,
+    )
+
+
+def _restore_unattributed_fulfilment(
+    fulfilled: TaskScopeComparisonResult,
+    attributed: TaskScopeComparisonResult,
+    held: dict[str, RequirementSemanticAssessment],
+) -> TaskScopeComparisonResult:
+    if not held or fulfilled.semantic_scope is None or attributed.semantic_scope is None:
+        return fulfilled
+    judged = {item.requirement_id: item for item in fulfilled.semantic_scope.requirements}
+    merged = [
+        held.get(item.requirement_id) or judged.get(item.requirement_id) or item
+        for item in attributed.semantic_scope.requirements
+    ]
+    packaged = package_semantic_scope_assessments(
+        merged, list(fulfilled.semantic_scope.limitations)
+    )
+    packaged = packaged.model_copy(
+        update={"scope_decision": fulfilled.semantic_scope.scope_decision}
+    )
+    return fulfilled.model_copy(update={"semantic_scope": packaged})
+
+
 async def assess_scope_fulfilment(
     result: TaskScopeComparisonResult,
     llm: LLMService | None,
 ) -> TaskScopeComparisonResult:
-    """Apply evidence-validated fulfilment to Phase 8.2 only, preserving legacy fields."""
-    return await _assess_scope_fulfilment_batched(result, llm)
+    """Attribute scope from hunks, then judge fulfilment only for attributed criteria."""
+    attributed, attribution = await _attribute_scope_hunks(result, llm)
+    judge_input, held = _fulfilment_input_for_attributed_criteria(attributed, attribution)
+    fulfilled = await _assess_scope_fulfilment_batched(judge_input, llm)
+    restored = _restore_unattributed_fulfilment(fulfilled, attributed, held)
+    return _publish_hunk_scope_decision(restored, attribution)
 
 
 async def _run_scope_llm(
@@ -1107,3 +1165,216 @@ def _semantic_limitation(
         update={"limitations": [*semantic.limitations, message]}
     )
     return result.model_copy(update={"semantic_scope": updated_semantic})
+
+
+def _acceptance_criteria(result: TaskScopeComparisonResult) -> list[tuple[str, str]]:
+    semantic = result.semantic_scope
+    if semantic is None:
+        return []
+    rows: list[tuple[str, str]] = []
+    for item in semantic.requirements:
+        source = (item.source_kind or "").strip().lower()
+        if source in {"acceptance_criterion", "inferred_from_task", ""}:
+            rows.append((item.requirement_id, item.statement))
+    return rows
+
+
+def _inventory_from_result(result: TaskScopeComparisonResult):
+    from app.change_intelligence.analysis.hunk_inventory import inventory_changed_files
+    from app.change_intelligence.analysis.scope_judge_settings import load_scope_judge_settings
+
+    spine = result.evidence_spine
+    settings = load_scope_judge_settings()
+    files: list[tuple[str, str | None]] = []
+    sources: dict[str, str] = {}
+    if spine is not None:
+        for item in spine.files:
+            files.append((item.path, item.diff_excerpt))
+        for item in spine.repository_context:
+            sources[item.path] = item.content
+    if not files and result.phase4_analysis is not None:
+        for item in result.phase4_analysis.file_analyses:
+            files.append((item.path, item.diff_excerpt))
+    return inventory_changed_files(
+        files,
+        head_sources=sources,
+        context_lines=settings.hunk_context_lines,
+    )
+
+
+async def _attribute_scope_hunks(
+    result: TaskScopeComparisonResult,
+    llm: LLMService | None,
+) -> tuple[TaskScopeComparisonResult, dict]:
+    from app.change_intelligence.analysis.hunk_scope_verdict import attributed_criteria
+    from app.change_intelligence.analysis.scope_attribution_judge import attribute_hunks
+    from app.change_intelligence.analysis.scope_judge_settings import load_scope_judge_settings
+
+    empty = {
+        "attributions": [],
+        "hunks": [],
+        "prompt": "",
+        "raw_reply": None,
+        "model": load_scope_judge_settings().model,
+        "disagreement": False,
+        "limitations": [],
+        "allowed_paths": [],
+    }
+    if result.availability != ScopeComparisonAvailability.AVAILABLE:
+        return result, empty
+    spine = result.evidence_spine
+    semantic = result.semantic_scope
+    if spine is None or semantic is None:
+        return result, empty
+    hunks = _inventory_from_result(result)
+    task = spine.task
+    criteria = _acceptance_criteria(result)
+    allowed_paths = list(getattr(task, "allowed_paths", []) or []) if task is not None else []
+    judged = await attribute_hunks(
+        llm,
+        hunks,
+        title=(task.title if task is not None and task.title else ""),
+        description=None if task is None else task.description,
+        criteria=criteria,
+        allowed_paths=allowed_paths or None,
+    )
+    judged["hunks"] = hunks
+    judged["allowed_paths"] = allowed_paths
+    attributions = list(judged.get("attributions") or [])
+    if not attributions or any(not item.judged for item in attributions):
+        # Fulfilment still runs when hunks could not be judged. Scope stays insufficient.
+        return result, judged
+    served = attributed_criteria(attributions)
+    packages = []
+    for package in spine.requirement_evidence_packages or []:
+        if package.requirement_id not in {item[0] for item in criteria}:
+            packages.append(package)
+            continue
+        if package.requirement_id not in served:
+            continue
+        hunk_notes = [
+            (
+                "PR-introduced hunk "
+                f"{item.hunk_id} ({item.role}) at {item.path}: {item.what_it_does}"
+            )
+            for item in judged["attributions"]
+            if package.requirement_id in item.serves_criteria
+        ]
+        packages.append(
+            package.model_copy(
+                update={"limitations": [*hunk_notes, *package.limitations]}
+            )
+        )
+    updated_requirements = []
+    packages_by_id = {
+        package.requirement_id: package
+        for package in spine.requirement_evidence_packages or []
+    }
+    for item in semantic.requirements:
+        source = (item.source_kind or "").strip().lower()
+        if source in {"acceptance_criterion", "inferred_from_task", ""} and item.requirement_id not in served:
+            package = packages_by_id.get(item.requirement_id)
+            baseline = []
+            if package is not None:
+                baseline = _package_baseline_establishes_behaviour(package, item.statement)
+            if baseline:
+                classification = SemanticFulfilmentClassification.RELATED_SUPPORTING
+                explanation = (
+                    "No pull-request hunk was attributed to this criterion. "
+                    "Baseline evidence already establishes the requested behaviour."
+                )
+            else:
+                classification = SemanticFulfilmentClassification.NOT_IMPLEMENTED
+                explanation = (
+                    "No pull-request hunk was attributed to this criterion, "
+                    "so the pull request contribution is none."
+                )
+            updated_requirements.append(
+                item.model_copy(
+                    update={
+                        "classification": classification,
+                        "certainty": EvidenceCertainty.MEDIUM,
+                        "explanation": explanation,
+                        "assessment_method": "deterministic",
+                        "pr_contribution": [],
+                    }
+                )
+            )
+        else:
+            updated_requirements.append(item)
+    updated_spine = spine.model_copy(update={"requirement_evidence_packages": packages})
+    updated_semantic = semantic.model_copy(update={"requirements": updated_requirements})
+    return (
+        result.model_copy(
+            update={"evidence_spine": updated_spine, "semantic_scope": updated_semantic}
+        ),
+        judged,
+    )
+
+
+def _publish_hunk_scope_decision(
+    result: TaskScopeComparisonResult,
+    attribution: dict,
+) -> TaskScopeComparisonResult:
+    from app.change_intelligence.analysis.hunk_scope_verdict import scope_verdict_from_hunks
+    from app.change_intelligence.analysis.scope_decision import overall_from_verdict
+    from app.change_intelligence.analysis.scope_judge_settings import load_scope_judge_settings
+
+    semantic = result.semantic_scope
+    if semantic is None or semantic.scope_decision is None:
+        return result
+    settings = load_scope_judge_settings()
+    verdict = scope_verdict_from_hunks(
+        list(attribution.get("attributions") or []),
+        allowed_paths=list(attribution.get("allowed_paths") or []) or None,
+        disagreement=bool(attribution.get("disagreement")),
+    )
+    limitations = list(semantic.scope_decision.limitations)
+    for note in [*verdict.limitations, *list(attribution.get("limitations") or [])]:
+        if note not in limitations:
+            limitations.append(note)
+    model = str(attribution.get("model") or settings.model)
+    logger.info("scope decision judge model=%s verdict=%s", model, verdict.scope_verdict)
+    attributions = []
+    for item in attribution.get("attributions") or []:
+        attributions.append(
+            {
+                "hunk_id": item.hunk_id,
+                "path": item.path,
+                "role": item.role,
+                "serves_criteria": list(item.serves_criteria),
+                "what_it_does": item.what_it_does,
+                "evidence_lines": list(item.evidence_lines),
+                "path_kind": item.path_kind,
+                "enclosing_symbol": item.enclosing_symbol,
+            }
+        )
+    decision = semantic.scope_decision.model_copy(
+        update={
+            "scope_verdict": verdict.scope_verdict,
+            "confidence": verdict.confidence,
+            "limitations": limitations,
+            "hunk_attributions": attributions,
+            "file_labels": verdict.file_labels,
+            "judge_model": model,
+            "attribution_prompt": attribution.get("prompt") or None,
+            "attribution_raw_reply": attribution.get("raw_reply"),
+        }
+    )
+    traced = []
+    for item in semantic.requirements:
+        trace = item.assessment_trace
+        if trace is not None and trace.judge_model is None:
+            item = item.model_copy(
+                update={"assessment_trace": trace.model_copy(update={"judge_model": model})}
+            )
+        traced.append(item)
+    updated = semantic.model_copy(
+        update={
+            "scope_decision": decision,
+            "overall_classification": overall_from_verdict(verdict.scope_verdict),
+            "requirements": traced,
+            "limitations": limitations,
+        }
+    )
+    return result.model_copy(update={"semantic_scope": updated})

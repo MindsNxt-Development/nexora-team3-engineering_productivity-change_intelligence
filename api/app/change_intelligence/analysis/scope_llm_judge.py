@@ -50,6 +50,7 @@ from app.change_intelligence.schemas.semantic_scope import (
 from app.llm.errors import LLMError, LLMNotConfiguredError, LLMTimeoutError
 from app.llm.models import LLMCompletionRequest, LLMMessage
 from app.llm.service import LLMService
+from app.change_intelligence.analysis.scope_judge_settings import load_scope_judge_settings
 
 # Decisive hunks and full changed-function bodies are not clipped. The previous
 # 52k cap skipped the judge on otherwise valid packages from larger pull requests.
@@ -202,7 +203,7 @@ def _package_requirement_batches(
             catalogue,
             notes,
         )
-        if len(_SYSTEM_PROMPT) + len(prompt) > _MAX_PROMPT_CHARS:
+        if len(_SYSTEM_PROMPT) + len(prompt) > load_scope_judge_settings().fulfilment_prompt_max_chars:
             oversized.append(requirement.requirement_id)
             continue
         batches.append(
@@ -282,6 +283,11 @@ def _package_prompt(
                 "omitted_evidence": list(package.omitted_evidence)[:8],
                 "limitations": list(package.limitations)[:8],
                 "limitation_count": len(package.limitations),
+                "pr_introduced_hunks": [
+                    note
+                    for note in package.limitations
+                    if str(note).startswith("PR-introduced hunk ")
+                ],
                 "direct_evidence_count": package.direct_evidence_count,
                 "supporting_evidence_count": package.supporting_evidence_count,
                 "explanation": package.explanation,
@@ -811,7 +817,8 @@ async def _run_package_judgement_batches(
         selection_notes,
         prompt,
     ) in batches:
-        if len(_SYSTEM_PROMPT) + len(prompt) > _MAX_PROMPT_CHARS:
+        judge_settings = load_scope_judge_settings()
+        if len(_SYSTEM_PROMPT) + len(prompt) > judge_settings.fulfilment_prompt_max_chars:
             oversized.extend(item.requirement_id for item in batch_requirements)
             results.append(
                 _PackageJudgeBatchResult(
@@ -834,12 +841,15 @@ async def _run_package_judgement_batches(
                         LLMMessage(role="system", content=_SYSTEM_PROMPT),
                         LLMMessage(role="user", content=prompt),
                     ),
-                    temperature=0,
-                    max_tokens=16000,
+                    temperature=judge_settings.fulfilment_temperature,
+                    max_tokens=judge_settings.fulfilment_max_tokens,
                     disable_thinking=True,
-                    timeout_seconds=240,
+                    timeout_seconds=judge_settings.fulfilment_timeout_seconds,
+                    model=judge_settings.model,
                 )
             )
+            logger = __import__("logging").getLogger(__name__)
+            logger.info("fulfilment judge model=%s", completion.model or judge_settings.model)
         except LLMNotConfiguredError:
             failure_notes.append(
                 "Phase 8.2 LLM request was not sent because the model is not configured; "

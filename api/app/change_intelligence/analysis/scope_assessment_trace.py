@@ -100,5 +100,8 @@ def attach_trace(
             if parser_notes is not None
             else ([] if existing is None else existing.parser_notes)
         ),
+        judge_model=(
+            None if existing is None else existing.judge_model
+        ),
     )
     return assessment.model_copy(update={"assessment_trace": trace})

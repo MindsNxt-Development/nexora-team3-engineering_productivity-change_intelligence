@@ -94,6 +94,7 @@ class ScopeAssessmentTrace(CanonicalContext):
     overrides: list[ScopeAssessmentOverride] = Field(default_factory=list)
     final_label: str | None = None
     parser_notes: list[str] = Field(default_factory=list)
+    judge_model: str | None = None
 
 
 class RequirementSemanticAssessment(CanonicalContext):
@@ -161,6 +162,11 @@ class ScopeDecisionRecord(CanonicalContext):
     confidence: Literal["high", "medium", "low"] = "low"
     overrides: list[ScopeAssessmentOverride] = Field(default_factory=list)
     limitations: list[str] = Field(default_factory=list)
+    hunk_attributions: list[dict[str, object]] = Field(default_factory=list)
+    file_labels: dict[str, str] = Field(default_factory=dict)
+    judge_model: str | None = None
+    attribution_prompt: str | None = None
+    attribution_raw_reply: str | None = None
 
 
 class SemanticScopeAnalysis(CanonicalContext):
