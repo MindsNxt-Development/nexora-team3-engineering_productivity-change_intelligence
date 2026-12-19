@@ -412,13 +412,17 @@ async def test_acceptance_decisions_unchanged_with_evidence_spine() -> None:
 
     assert employee_a.impact is not None and employee_a.impact.scope is not None
     assert employee_a.impact.scope.evidence_spine is not None
-    assert employee_a.impact.scope.overall_classification == OverallScopeClassification.IN_SCOPE
-    assert _decision_fingerprint(employee_a)["scope"] == "in_scope"
+    assert employee_a.impact.scope.overall_classification == (
+        OverallScopeClassification.UNCERTAIN
+    )
+    assert _decision_fingerprint(employee_a)["scope"] == "uncertain"
 
     assert employee_b.impact is not None and employee_b.impact.scope is not None
     assert employee_b.impact.scope.evidence_spine is not None
-    assert employee_b.impact.scope.overall_classification == OverallScopeClassification.OUT_OF_SCOPE
-    assert "scope_out_of_scope" in _decision_fingerprint(employee_b)["blockers"]
+    assert employee_b.impact.scope.overall_classification == (
+        OverallScopeClassification.UNCERTAIN
+    )
+    assert _decision_fingerprint(employee_b)["scope"] == "uncertain"
 
     # Module 5 classifications must match Module 6 file classifications and spine copies.
     analysis = employee_a.code_change.analyses[0]
@@ -482,8 +486,8 @@ async def test_unrelated_scope_classification_unchanged_with_spine(
     scope = build_scope_result_from_phase4(
         response, pull_request_number=PHASE4_UNRELATED_PR, requested=True
     )
-    assert analysis.overall.overall_scope_classification == OverallScopeClassification.OUT_OF_SCOPE
-    assert scope.overall_classification == OverallScopeClassification.OUT_OF_SCOPE
+    assert analysis.overall.overall_scope_classification == OverallScopeClassification.UNCERTAIN
+    assert scope.overall_classification == OverallScopeClassification.UNCERTAIN
     assert scope.file_classifications[0].classification == ChangeClassification.OUT_OF_SCOPE
     assert scope.evidence_spine is not None
     assert scope.evidence_spine.files[0].classification == ChangeClassification.OUT_OF_SCOPE

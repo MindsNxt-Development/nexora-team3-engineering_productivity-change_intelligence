@@ -145,7 +145,7 @@ def _omit(
 
 def test_unrelated_loans_neighbour_does_not_block_return_book() -> None:
     requirement_id = "req:ac:team2:task:enforce-member-borrowing-limits:3"
-    statement = "Returning a book should restore borrowing capacity."
+    statement = "increases available copies."
     covering = _item(
         "reqev-return-book",
         kind=EvidenceItemKind.NEIGHBOUR_CONTEXT,
@@ -181,7 +181,7 @@ def test_unrelated_loans_neighbour_does_not_block_return_book() -> None:
 
 def test_unrelated_members_neighbour_does_not_block_validate_member_active() -> None:
     requirement_id = "req:ac:team2:task:enforce-member-borrowing-limits:4"
-    statement = "Inactive members must not borrow books."
+    statement = "validate_member_active confirms that a member exists and is active."
     covering = _item(
         "reqev-validate-member",
         kind=EvidenceItemKind.BASELINE_SOURCE,
@@ -218,7 +218,7 @@ def test_unrelated_members_neighbour_does_not_block_validate_member_active() -> 
 def test_return_book_baseline_twin_omit_does_not_block_selected_neighbour() -> None:
     """E3.7: omitted baseline twin of selected neighbour covering must not block."""
     requirement_id = "req:ac:team2:task:enforce-member-borrowing-limits:4"
-    statement = "Inactive members must not borrow books."
+    statement = "validate_member_active confirms that a member exists and is active."
     selected_neighbour = _item(
         "reqev-return-neighbour",
         kind=EvidenceItemKind.NEIGHBOUR_CONTEXT,
@@ -263,7 +263,7 @@ def test_return_book_baseline_twin_omit_does_not_block_selected_neighbour() -> N
 def test_omitted_symbol_without_selected_covering_twin_still_blocks() -> None:
     """Exact-symbol omit blocks when no selected covering twin remains at that path."""
     requirement_id = "req:ac:team2:task:enforce-member-borrowing-limits:4"
-    statement = "Inactive members must not borrow books."
+    statement = "validate_member_active confirms that a member exists and is active."
     covering = _item(
         "reqev-validate-member",
         kind=EvidenceItemKind.BASELINE_SOURCE,
@@ -297,7 +297,7 @@ def test_omitted_symbol_without_selected_covering_twin_still_blocks() -> None:
 
 def test_exact_evidence_id_omission_still_blocks_recovery() -> None:
     requirement_id = "req:ac:team2:task:enforce-member-borrowing-limits:3"
-    statement = "Returning a book should restore borrowing capacity."
+    statement = "increases available copies."
     covering = _item(
         "reqev-return-book",
         kind=EvidenceItemKind.NEIGHBOUR_CONTEXT,
@@ -331,7 +331,7 @@ def test_exact_evidence_id_omission_still_blocks_recovery() -> None:
 
 def test_different_symbol_same_path_does_not_block() -> None:
     requirement_id = "req:ac:team2:task:enforce-member-borrowing-limits:3"
-    statement = "Returning a book should restore borrowing capacity."
+    statement = "increases available copies."
     covering = _item(
         "reqev-return-book",
         kind=EvidenceItemKind.NEIGHBOUR_CONTEXT,
@@ -365,7 +365,7 @@ def test_different_symbol_same_path_does_not_block() -> None:
 
 def test_ambiguous_omission_identity_remains_fail_closed() -> None:
     requirement_id = "req:ac:team2:task:enforce-member-borrowing-limits:3"
-    statement = "Returning a book should restore borrowing capacity."
+    statement = "increases available copies."
     covering = _item(
         "reqev-return-book",
         kind=EvidenceItemKind.NEIGHBOUR_CONTEXT,
@@ -395,7 +395,7 @@ def test_ambiguous_omission_identity_remains_fail_closed() -> None:
 def test_ac4_validate_member_active_recovers_related_supporting_with_return_twin_omit() -> None:
     """AC4 live-shaped package: VMA + return_book neighbour; baseline twin omitted."""
     requirement_id = "req:ac:team2:task:enforce-member-borrowing-limits:4"
-    statement = "Inactive members must not borrow books."
+    statement = "validate_member_active confirms that a member exists and is active."
     items = [
         _item(
             "reqev-return-neighbour",
@@ -447,7 +447,7 @@ def test_ac4_validate_member_active_recovers_related_supporting_with_return_twin
 
 def test_recovery_still_returns_only_related_supporting() -> None:
     requirement_id = "req:ac:team2:task:enforce-member-borrowing-limits:3"
-    statement = "Returning a book should restore borrowing capacity."
+    statement = "increases available copies."
     covering = _item(
         "reqev-return-book",
         kind=EvidenceItemKind.NEIGHBOUR_CONTEXT,

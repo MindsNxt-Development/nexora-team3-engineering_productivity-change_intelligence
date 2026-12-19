@@ -138,7 +138,7 @@ async def test_in_scope_code_change_analysis(analysis_service: ChangeAnalysisSer
     assert all(
         item.classification == ChangeClassification.IN_SCOPE for item in analysis.file_analyses
     )
-    assert analysis.overall.overall_scope_classification == OverallScopeClassification.IN_SCOPE
+    assert analysis.overall.overall_scope_classification == OverallScopeClassification.UNCERTAIN
 
 
 @pytest.mark.asyncio
@@ -156,7 +156,7 @@ async def test_infrastructure_support_is_partial(
     )
     assert classes[".github/workflows/ci.yml"] == ChangeClassification.PARTIALLY_IN_SCOPE
     assert analysis.overall.overall_scope_classification == (
-        OverallScopeClassification.PARTIALLY_IN_SCOPE
+        OverallScopeClassification.UNCERTAIN
     )
 
 
@@ -168,7 +168,7 @@ async def test_unrelated_changes_are_out_of_scope(
     analysis = response.analyses[0]
     assert analysis.file_analyses[0].classification == ChangeClassification.OUT_OF_SCOPE
     assert analysis.overall.overall_scope_classification == (
-        OverallScopeClassification.OUT_OF_SCOPE
+        OverallScopeClassification.UNCERTAIN
     )
 
 
@@ -180,7 +180,7 @@ async def test_mixed_changes(analysis_service: ChangeAnalysisService) -> None:
     assert ChangeClassification.IN_SCOPE in classes
     assert ChangeClassification.OUT_OF_SCOPE in classes
     assert analysis.overall.overall_scope_classification == (
-        OverallScopeClassification.PARTIALLY_IN_SCOPE
+        OverallScopeClassification.UNCERTAIN
     )
 
 

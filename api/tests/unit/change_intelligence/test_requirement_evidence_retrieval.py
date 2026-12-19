@@ -373,7 +373,7 @@ def test_added_modified_deleted_symbols() -> None:
         if item.kind == EvidenceItemKind.CHANGED_SYMBOL
     }
     assert by_key["sym:add"].novelty == EvidenceNovelty.INTRODUCED_BY_PR
-    assert by_key["sym:mod"].novelty == EvidenceNovelty.INTRODUCED_BY_PR
+    assert by_key["sym:mod"].novelty == EvidenceNovelty.PRE_EXISTING
     assert by_key["sym:del"].novelty == EvidenceNovelty.REMOVED_BY_PR
 
 

@@ -327,7 +327,7 @@ class TaskUnderstandingService:
             item.source_kind == RequirementSourceKind.INFERRED_FROM_TASK
             for item in requirements
         )
-        if not task.description and not task.acceptance_criteria and not has_inferred:
+        if not task.description and not task.acceptance_criteria:
             completeness: str = "insufficient"
             summary = (
                 "Task understanding is insufficient for confident scope analysis because "

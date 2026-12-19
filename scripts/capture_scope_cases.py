@@ -120,6 +120,7 @@ async def capture(args: argparse.Namespace) -> None:
                     base_revision=base,
                     head_revision=head,
                     generated_at=datetime(2026, 12, 19, tzinfo=UTC),
+                    task_id=args.task_id,
                 )
             )
             decision = result.impact.scope.semantic_scope.scope_decision

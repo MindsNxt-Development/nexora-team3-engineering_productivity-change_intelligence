@@ -34,7 +34,6 @@ from app.change_intelligence.providers.mock import (
     REPOSITORY_ID,
     create_mock_providers,
 )
-from app.change_intelligence.schemas.analysis import CodeChangeAnalysisResponse
 from app.change_intelligence.schemas.ci_validation import (
     ContinuousIntegrationCheckEvidence,
     ContinuousIntegrationCheckRequirement,
@@ -54,12 +53,25 @@ from app.change_intelligence.schemas.impact import (
     RepositoryImpactAnalysisResult,
 )
 from app.change_intelligence.schemas.readiness import ReadinessDecisionRequest
+from app.change_intelligence.analysis.scope_comparison import (
+    build_scope_result_from_phase4,
+)
+from app.change_intelligence.schemas.analysis import (
+    ChangeClassification,
+    CodeChangeAnalysisResponse,
+)
 from app.change_intelligence.schemas.repository_impact import (
     BaseHeadChangeSummary,
     TraversalCompleteness,
     TraversalReport,
     UnifiedImpactAnalysisResult,
     UnresolvedDependencyNote,
+)
+from app.change_intelligence.schemas.semantic_scope import (
+    OverallSemanticScopeClassification,
+    ScopeDecisionRecord,
+    SemanticScopeAnalysis,
+    SemanticScopeSummary,
 )
 from app.change_intelligence.schemas.risk import (
     DEFAULT_RISK_DIMENSION_WEIGHTS,
@@ -160,6 +172,46 @@ def rebase_identity(model: BaseModel, world: ReadinessWorld) -> BaseModel:
 # ------------------------------------------------------------------ impact
 
 
+def _fixture_scope(world: ReadinessWorld):
+    """Attach a published scope verdict from Module 5 file classifications.
+
+    Readiness consumes ``scope_decision``. These fixtures do not run the live
+    hunk judge, so the verdict is derived from the already-computed file labels.
+    """
+    scope = build_scope_result_from_phase4(
+        world.code_change,
+        pull_request_number=world.pull_request_number,
+        requested=True,
+    )
+    files = list(scope.file_classifications)
+    labels = {item.classification for item in files}
+    if not files or scope.availability.value != "available":
+        verdict = "insufficient_evidence"
+        overall = OverallSemanticScopeClassification.INSUFFICIENT_EVIDENCE
+    elif labels <= {ChangeClassification.IN_SCOPE}:
+        verdict = "in_scope"
+        overall = OverallSemanticScopeClassification.FULLY_ADDRESSED
+    elif ChangeClassification.IN_SCOPE in labels or ChangeClassification.PARTIALLY_IN_SCOPE in labels:
+        verdict = "partially_in_scope"
+        overall = OverallSemanticScopeClassification.PARTIALLY_ADDRESSED
+    elif labels <= {ChangeClassification.OUT_OF_SCOPE}:
+        verdict = "out_of_scope"
+        overall = OverallSemanticScopeClassification.UNSUPPORTED
+    else:
+        verdict = "insufficient_evidence"
+        overall = OverallSemanticScopeClassification.INSUFFICIENT_EVIDENCE
+    semantic = SemanticScopeAnalysis(
+        overall_classification=overall,
+        summary=SemanticScopeSummary(explanation="Fixture scope roll-up for readiness."),
+        explanation="Fixture semantic scope for readiness scenarios.",
+        scope_decision=ScopeDecisionRecord(
+            scope_verdict=verdict,  # type: ignore[arg-type]
+            confidence="high" if verdict != "insufficient_evidence" else "low",
+        ),
+    )
+    return scope.model_copy(update={"semantic_scope": semantic})
+
+
 def impact_result(
     world: ReadinessWorld,
     *,
@@ -243,6 +295,7 @@ def impact_result(
             for index in range(unresolved)
         ],
         coverage=coverage,
+        scope=_fixture_scope(world),
         explanation="fixture unified impact",
     )
 

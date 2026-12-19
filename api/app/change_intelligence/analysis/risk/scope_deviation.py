@@ -216,7 +216,7 @@ class ScopeDeviationEvaluator:
         explanation = (
             f"Scope deviation score {score:.0f}/100 from confirmed classifications "
             f"(out={out_n}, partial={partial_n}, uncertain={uncertain_n}, "
-            f"overall={overall.value if overall else 'n/a'}). "
+            f"overall={verdict or 'n/a'}). "
             "Unusable mappings never produce a confirmed deviation score. "
             "Not a production failure probability."
         )

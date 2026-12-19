@@ -244,7 +244,7 @@ class HybridMappedProjectTaskProvider:
                 status=ResolutionStatus.MISSING,
                 candidate_source_ids=task_ids,
                 message=entry.message
-                or "no task linked",
+                or "unmapped: no task linked",
             )
         if forced == ResolutionStatus.UNAVAILABLE:
             return ReferenceResolution(
