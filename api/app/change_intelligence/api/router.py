@@ -350,7 +350,7 @@ async def get_change_intelligence_poc_dashboard(
         default=None,
         description=(
             "Optional explicit task id. Used when the pull request does not "
-            "already carry a task id. The configured PR-to-task map is only a fallback."
+            "already carry a task id. Overrides the configured PR-to-task map."
         ),
     ),
     data_mode: str | None = Query(

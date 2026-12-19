@@ -118,24 +118,11 @@ class ChangeIntelligenceService:
         bundle = self._normalize_bundle_contributors(bundle, quality_issues)
         self._record_success(provider_events, SourceSystem.GITHUB)
         requested_task = (task_id or "").strip()
-        if requested_task:
-            from app.change_intelligence.schemas.context import TaskReferenceContext
-
-            refs = list(bundle.pull_request.task_references)
-            if not any(item.task_id == requested_task for item in refs):
-                refs.append(TaskReferenceContext(task_id=requested_task))
-            bundle = bundle.model_copy(
-                update={
-                    "pull_request": bundle.pull_request.model_copy(
-                        update={"task_references": refs}
-                    )
-                }
-            )
-
         association = await self.relationship_mapping.resolve_task_for_bundle(
             bundle,
             self.providers.project_task,
             requested_at=now,
+            requested_task_id=requested_task or None,
         )
         quality_issues.extend(association.data_quality_issues)
         if association.provider_error is not None:

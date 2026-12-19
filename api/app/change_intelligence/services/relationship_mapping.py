@@ -47,6 +47,7 @@ class RelationshipMappingService:
         provider: ProjectTaskProvider,
         *,
         requested_at: datetime | None = None,
+        requested_task_id: str | None = None,
     ) -> TaskAssociationResult:
         return await self.resolve_task_for_pull_request(
             bundle.pull_request,
@@ -56,6 +57,7 @@ class RelationshipMappingService:
                 *bundle.head.task_references,
             ],
             requested_at=requested_at,
+            requested_task_id=requested_task_id,
         )
 
     async def resolve_task_for_pull_request(
@@ -65,8 +67,10 @@ class RelationshipMappingService:
         *,
         branch_references: list[TaskReferenceContext] | None = None,
         requested_at: datetime | None = None,
+        requested_task_id: str | None = None,
     ) -> TaskAssociationResult:
         resolved_at = requested_at or datetime.now(UTC)
+        requested = (requested_task_id or "").strip()
         pr_references = [
             reference.model_copy(
                 update={"location": TaskReferenceLocation.PULL_REQUEST_METADATA}
@@ -173,6 +177,51 @@ class RelationshipMappingService:
                     pull_request_references=pr_references,
                     branch_references=branch_refs,
                     explanation="Resolved from an explicit source-owned task ID.",
+                    resolved_at=resolved_at,
+                ),
+                task=task,
+                provider_error=provider_error,
+            )
+
+        if requested:
+            try:
+                task = await provider.get_task(requested)
+            except ProviderError as exc:
+                return self._unresolved(
+                    pull_request,
+                    resolved_at,
+                    ResolutionStatus.UNAVAILABLE,
+                    TaskResolutionMethod.REQUESTED_TASK,
+                    [requested],
+                    pr_references,
+                    branch_refs,
+                    "A requested task ID was supplied, but Team 2 could not verify it.",
+                    exc,
+                )
+            if task is None:
+                return self._unresolved(
+                    pull_request,
+                    resolved_at,
+                    ResolutionStatus.MISSING,
+                    TaskResolutionMethod.REQUESTED_TASK,
+                    [requested],
+                    pr_references,
+                    branch_refs,
+                    "The requested task ID was not found by Team 2.",
+                    provider_error,
+                )
+            return TaskAssociationResult(
+                context=TaskAssociationContext(
+                    task_id=task.task_id,
+                    status=ResolutionStatus.RESOLVED,
+                    method=TaskResolutionMethod.REQUESTED_TASK,
+                    candidate_task_ids=[task.task_id],
+                    pull_request_references=pr_references,
+                    branch_references=branch_refs,
+                    explanation=(
+                        "Resolved from the requested task ID. "
+                        "The configured PR-to-task map is only a fallback."
+                    ),
                     resolved_at=resolved_at,
                 ),
                 task=task,

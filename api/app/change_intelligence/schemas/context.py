@@ -43,6 +43,7 @@ class TaskReferenceLocation(StrEnum):
 class TaskResolutionMethod(StrEnum):
     PULL_REQUEST_METADATA = "pull_request_metadata"
     BRANCH_METADATA = "branch_metadata"
+    REQUESTED_TASK = "requested_task"
     TEAM2_PROVIDER = "team2_provider"
     NONE = "none"
 
