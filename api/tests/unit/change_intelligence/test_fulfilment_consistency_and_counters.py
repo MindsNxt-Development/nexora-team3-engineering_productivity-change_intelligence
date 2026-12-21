@@ -299,8 +299,9 @@ def test_already_on_base_requires_a_cited_baseline_line() -> None:
         excerpts,
         criterion_has_own_implementation=False,
     )
-    assert label == "unproven"
+    assert label == "not_delivered"
     assert change is not None and change["from_label"] == "already_on_base"
+    assert "already-on-main not verified" in change["reason"]
 
     label, _, change = apply_baseline_consistency(
         "already_on_base",
@@ -322,7 +323,7 @@ def test_already_on_base_requires_a_cited_baseline_line() -> None:
         ["def check(item):", "def check("],
         excerpts,
         criterion_has_own_implementation=False,
-    )[0] == "unproven"
+    )[0] == "not_delivered"
 
     clipped = [{"excerpt": "    Raises:\n        BlockedError: If the item is inact"}]
     assert apply_baseline_consistency(
@@ -335,7 +336,7 @@ def test_already_on_base_requires_a_cited_baseline_line() -> None:
 
 
 @pytest.mark.asyncio
-async def test_uncited_already_on_base_without_own_hunk_is_unproven() -> None:
+async def test_uncited_already_on_base_without_own_hunk_is_not_delivered() -> None:
     model = _ScriptedModel(
         {
             _REQ1: {"label": "delivered_by_pr"},
@@ -350,19 +351,58 @@ async def test_uncited_already_on_base_without_own_hunk_is_unproven() -> None:
     item = next(
         row for row in result.semantic_scope.requirements if row.requirement_id == _REQ2
     )
-    assert item.classification == SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE
-    assert item.missing_functionality == []
+    assert item.classification == SemanticFulfilmentClassification.NOT_IMPLEMENTED
+    assert item.fulfilment_notes == ["already-on-main not verified"]
+    assert item.evidence == []
     overrides = [
         row
         for row in item.assessment_trace.overrides
         if row.component == "fulfilment_baseline_consistency"
     ]
     assert [(row.from_label, row.to_label) for row in overrides] == [
-        ("already_on_base", "unproven")
+        ("already_on_base", "not_delivered")
     ]
     assert _label_normalisation(item) == (
         "Normalised from Already Implemented: judge cited no baseline code showing the behaviour"
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("judge_label", sorted(FULFILMENT_RANK))
+async def test_criterion_without_own_hunks_is_never_unproven(judge_label) -> None:
+    model = _ScriptedModel(
+        {_REQ1: {"label": "delivered_by_pr"}, _REQ2: {"label": judge_label}}
+    )
+    result = await _assess_hunk_fulfilment(
+        _result([_REQ1, _REQ2], (_REQ1,)),
+        {"hunks": [_hunk()], "attributions": [_attribution((_REQ1,))]},
+        LLMService(model),
+    )
+    item = next(
+        row for row in result.semantic_scope.requirements if row.requirement_id == _REQ2
+    )
+    # Delivery may still hold implicitly through code attributed to another criterion.
+    implicit = {
+        "delivered_by_pr": SemanticFulfilmentClassification.IMPLEMENTS,
+        "partially_delivered": SemanticFulfilmentClassification.PARTIALLY_IMPLEMENTS,
+    }
+    assert item.classification == implicit.get(
+        judge_label, SemanticFulfilmentClassification.NOT_IMPLEMENTED
+    )
+    assert ("already-on-main not verified" in item.fulfilment_notes) == (
+        judge_label == "already_on_base"
+    )
+
+
+def test_delivery_claim_without_own_hunks_or_card_lines_is_not_delivered() -> None:
+    label, _, change = apply_card_evidence_consistency(
+        "delivered_by_pr", "Holds.", has_card_evidence=False, has_own_hunks=False
+    )
+    assert label == "not_delivered"
+    assert change["to_label"] == "not_delivered"
+    assert apply_card_evidence_consistency(
+        "delivered_by_pr", "Holds.", has_card_evidence=False, has_own_hunks=True
+    )[0] == "unproven"
 
 
 @pytest.mark.asyncio

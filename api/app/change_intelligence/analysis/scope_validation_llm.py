@@ -373,6 +373,7 @@ async def _assess_hunk_fulfilment(
 ) -> TaskScopeComparisonResult:
     """Judge fulfilment from attributed hunks. Does not change the scope verdict."""
     from app.change_intelligence.analysis.fulfilment_judge import (
+        ALREADY_ON_MAIN_NOT_VERIFIED,
         apply_baseline_consistency,
         apply_card_evidence_consistency,
         apply_fulfilment_guards,
@@ -574,6 +575,12 @@ async def _assess_hunk_fulfilment(
             and "not covered by a test" not in notes
         ):
             notes.append("not covered by a test")
+        if (
+            baseline_check is not None
+            and label == "not_delivered"
+            and ALREADY_ON_MAIN_NOT_VERIFIED not in notes
+        ):
+            notes.append(ALREADY_ON_MAIN_NOT_VERIFIED)
         citations = _hunk_citations(evidence, requirement_id)
         if not citations and evidence.get("pr_context_hunks"):
             # Implicitly satisfied criteria cite the code they hold through.
@@ -581,7 +588,10 @@ async def _assess_hunk_fulfilment(
                 {"implementation_hunks": evidence["pr_context_hunks"]}, requirement_id
             )
         label, rationale, card_check = apply_card_evidence_consistency(
-            label, rationale, has_card_evidence=_has_attributed_card_evidence(citations)
+            label,
+            rationale,
+            has_card_evidence=_has_attributed_card_evidence(citations),
+            has_own_hunks=bool(evidence["implementation_hunks"] or evidence["test_hunks"]),
         )
         classification = _FULFILMENT_TO_CLASSIFICATION[label]
         if label in {"delivered_by_pr", "partially_delivered"}:
