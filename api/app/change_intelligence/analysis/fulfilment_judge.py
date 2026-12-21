@@ -62,17 +62,23 @@ _SYSTEM_PROMPT = (
     "Use unproven only when the required evidence could not be inspected. "
     "Do not use unproven merely because the decision is difficult. "
     "Judge whether each criterion's required behaviour holds after this pull "
-    "request: first list in cases every case, state or condition named in the "
-    "criterion statement, each with the outcome the criterion requires, the "
-    "outcome the code produces after this pull request, and whether they match "
-    "(holds_after_pr); then choose the label that follows: "
-    "delivered_by_pr when every case holds, partially_delivered when some but "
-    "not all hold, not_delivered when none holds (already_on_base and unproven "
-    "as defined above). holds_after_pr is about how the code behaves when run "
+    "request: first list in cases every distinct case, state or condition named "
+    "in the criterion statement, each as its own entry: every listed value, "
+    "actor, role, state or condition is a separate case (a criterion that names "
+    "two values has at least two cases). For each give the outcome the "
+    "criterion requires, the outcome the code produces after this pull request, "
+    "whether they match (covered), and evidence_line: one line copied verbatim "
+    "from the supplied hunks, pr_context_hunks or called_functions that shows "
+    "that outcome; a case with no such line is not covered. Then choose the "
+    "label that follows: "
+    "delivered_by_pr when every case is covered, partially_delivered when some "
+    "but not all are, not_delivered when none is (already_on_base and unproven "
+    "as defined above). covered is about how the code behaves when run "
     "after this pull request, not about whether the case is explicitly coded or "
     "tested: a case that a condition excludes because the condition only "
-    "matches other cases holds. A missing test is a note, never a reason for "
-    "holds_after_pr to be false. A criterion can be satisfied implicitly by how the pull request's "
+    "matches other cases is covered, and the condition line is its evidence. "
+    "A missing test is a note, never a reason for "
+    "covered to be false. A criterion can be satisfied implicitly by how the pull request's "
     "code is written (for example, a condition only considers certain states, so "
     "others are excluded). pr_context_hunks are implementation hunks of this pull "
     "request attributed to other criteria; use them to decide whether the "
@@ -155,13 +161,15 @@ _RESPONSE_SCHEMA: dict[str, Any] = {
                                         "case",
                                         "required_outcome",
                                         "outcome_after_pr",
-                                        "holds_after_pr",
+                                        "covered",
+                                        "evidence_line",
                                     ],
                                     "properties": {
                                         "case": {"type": "string"},
                                         "required_outcome": {"type": "string"},
                                         "outcome_after_pr": {"type": "string"},
-                                        "holds_after_pr": {"type": "boolean"},
+                                        "covered": {"type": "boolean"},
+                                        "evidence_line": {"type": "string"},
                                     },
                                 },
                             },
@@ -371,9 +379,13 @@ def build_fulfilment_prompt(
                                 "what the code does for this case when run after this "
                                 "pull request"
                             ),
-                            "holds_after_pr": (
+                            "covered": (
                                 "boolean: outcome_after_pr matches required_outcome, "
                                 "explicitly or implicitly"
+                            ),
+                            "evidence_line": (
+                                "one line copied verbatim from the supplied code that "
+                                "shows the outcome; empty if there is none"
                             ),
                         }
                     ],
@@ -413,16 +425,19 @@ def _cases(value: Any) -> list[dict[str, Any]]:
     for item in value:
         if not isinstance(item, dict) or not str(item.get("case") or "").strip():
             continue
-        if not isinstance(item.get("holds_after_pr"), bool):
+        # Replies recorded before ``covered`` used ``holds_after_pr``.
+        covered = item.get("covered", item.get("holds_after_pr"))
+        if not isinstance(covered, bool):
             continue
-        rows.append(
-            {
-                "case": str(item["case"]).strip(),
-                "required_outcome": str(item.get("required_outcome") or "").strip(),
-                "outcome_after_pr": str(item.get("outcome_after_pr") or "").strip(),
-                "holds_after_pr": item["holds_after_pr"],
-            }
-        )
+        row = {
+            "case": str(item["case"]).strip(),
+            "required_outcome": str(item.get("required_outcome") or "").strip(),
+            "outcome_after_pr": str(item.get("outcome_after_pr") or "").strip(),
+            "holds_after_pr": covered,
+        }
+        if "evidence_line" in item:
+            row["evidence_line"] = str(item.get("evidence_line") or "").strip()
+        rows.append(row)
     return rows
 
 
@@ -524,6 +539,71 @@ def apply_pr_code_consistency(
             "to_label": "not_delivered",
             "reason": "the pull request changes no code attributed to the task's criteria",
         },
+    )
+
+
+def _bare_line(line: str) -> str:
+    text = str(line or "").strip()
+    if text[:1] in {"+", "-"}:
+        text = text[1:]
+    return _squash(text)
+
+
+def supplied_evidence_text(row: dict[str, Any]) -> str:
+    """Every code line the judge was shown for one criterion, one per segment."""
+    lines: list[str] = []
+    for key in ("implementation_hunks", "test_hunks", "pr_context_hunks"):
+        for hunk in row.get(key) or []:
+            for field in ("changed_lines", "surrounding_head_context", "evidence_lines"):
+                lines.extend(hunk.get(field) or [])
+    for item in row.get("called_functions") or []:
+        lines.extend(str(item.get("head_body") or "").splitlines())
+    for item in row.get("baseline_excerpts") or []:
+        lines.extend(str(item.get("excerpt") or "").splitlines())
+    return "\n".join(bare for line in lines if (bare := _bare_line(line)))
+
+
+def evidence_line_supplied(line: str, supplied: str) -> bool:
+    bare = _bare_line(line)
+    if len(bare) < 4:
+        return False
+    if bare in supplied:
+        return True
+    return len(bare) >= 20 and bare[: max(20, int(len(bare) * 0.6))] in supplied
+
+
+def apply_case_coverage(
+    label: str,
+    rationale: str,
+    cases: list[dict[str, Any]],
+    supplied: str,
+) -> tuple[str, str, dict[str, str] | None, list[str]]:
+    """delivered_by_pr needs every named case covered with a supplied evidence line (veto only).
+
+    Returns the uncovered cases so they can be listed as missing behaviour.
+    Cases from replies without an ``evidence_line`` field are checked on
+    ``covered`` alone.
+    """
+    uncovered: list[str] = []
+    for item in cases:
+        if not item["holds_after_pr"]:
+            uncovered.append(item["case"])
+        elif "evidence_line" in item and not evidence_line_supplied(
+            item["evidence_line"], supplied
+        ):
+            uncovered.append(item["case"])
+    if label != "delivered_by_pr" or not uncovered:
+        return label, rationale, None, uncovered
+    return (
+        "partially_delivered",
+        rationale,
+        {
+            "from_label": label,
+            "to_label": "partially_delivered",
+            "reason": "case(s) without coverage or a supplied evidence line: "
+            + "; ".join(uncovered),
+        },
+        uncovered,
     )
 
 

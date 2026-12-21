@@ -379,6 +379,7 @@ async def _assess_hunk_fulfilment(
     from app.change_intelligence.analysis.fulfilment_judge import (
         ALREADY_ON_MAIN_NOT_VERIFIED,
         apply_baseline_consistency,
+        apply_case_coverage,
         apply_card_evidence_consistency,
         apply_fulfilment_guards,
         apply_label_consistency,
@@ -387,6 +388,7 @@ async def _assess_hunk_fulfilment(
         criterion_evidence,
         judge_fulfilment_batch,
         pr_context_hunks,
+        supplied_evidence_text,
     )
     from app.change_intelligence.analysis.scope_assessment_trace import attach_trace
     from app.change_intelligence.analysis.semantic_scope import (
@@ -584,6 +586,14 @@ async def _assess_hunk_fulfilment(
         label, rationale, consistency = apply_label_consistency(
             label, rationale, missing_behaviour, cases
         )
+        label, rationale, coverage_check, uncovered = apply_case_coverage(
+            label, rationale, cases, supplied_evidence_text(row)
+        )
+        mentioned = " ".join(missing_behaviour).casefold()
+        missing_behaviour = [
+            *missing_behaviour,
+            *(case for case in uncovered if case.casefold() not in mentioned),
+        ]
         unverified = list(raw.get("unverified_dependencies") or [])
         label, rationale, dependency_check = apply_unverified_dependency_consistency(
             label,
@@ -681,6 +691,7 @@ async def _assess_hunk_fulfilment(
             for component, change in (
                 ("fulfilment_guard", guard),
                 ("fulfilment_consistency", consistency),
+                ("fulfilment_case_coverage", coverage_check),
                 ("fulfilment_dependency_consistency", dependency_check),
                 ("fulfilment_pr_code_consistency", pr_code_check),
                 ("fulfilment_baseline_consistency", baseline_check),
