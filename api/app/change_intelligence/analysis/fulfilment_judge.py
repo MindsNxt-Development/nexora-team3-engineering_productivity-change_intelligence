@@ -657,8 +657,15 @@ async def judge_fulfilment_batch(
     criteria: list[dict[str, Any]],
     settings: ScopeJudgeSettings | None = None,
 ) -> tuple[
-    dict[str, dict[str, Any]], str, str | None, str | None, dict[str, object] | None
+    dict[str, dict[str, Any]],
+    str,
+    str | None,
+    str | None,
+    dict[str, object] | None,
+    dict[str, Any],
 ]:
+    """Judge fulfilment in one call; the last item names the model that answered
+    and, when the primary model failed, the fallback switch and its reason."""
     resolved = settings or load_scope_judge_settings()
     prompt = build_fulfilment_prompt(
         title=title, description=description, criteria=criteria
@@ -721,7 +728,7 @@ async def judge_fulfilment_batch(
             continue
         parsed, error = validate_fulfilment_payload(payload, expected)
         if parsed is not None:
-            return parsed, prompt, last_reply, None, None
+            return parsed, prompt, last_reply, None, None, {"model": used.model, "fallback": None}
         last_error = error or "validation failed"
         logger.info("fulfilment attempt %s rejected: %s", attempt, last_error)
         attempt_prompt = (
@@ -754,7 +761,19 @@ async def judge_fulfilment_batch(
                     _parse_json_object(last_reply), expected
                 )
                 if parsed is not None:
-                    return parsed, prompt, last_reply, None, None
+                    switched = {
+                        "fallback_from": used.model,
+                        "fallback_to": fallback.model,
+                        "reason": provider_reason,
+                    }
+                    return (
+                        parsed,
+                        prompt,
+                        last_reply,
+                        None,
+                        None,
+                        {"model": fallback.model, "fallback": switched},
+                    )
                 last_error = error or "validation failed"
             except (
                 LLMNotConfiguredError,
@@ -780,4 +799,11 @@ async def judge_fulfilment_batch(
         }
         for requirement_id in expected
     }
-    return fallback_rows, prompt, last_reply or last_error, last_error, provider_diagnostics
+    return (
+        fallback_rows,
+        prompt,
+        last_reply or last_error,
+        last_error,
+        provider_diagnostics,
+        {"model": used.model, "fallback": None},
+    )

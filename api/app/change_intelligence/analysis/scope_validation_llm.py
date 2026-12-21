@@ -504,6 +504,7 @@ async def _assess_hunk_fulfilment(
     raw_reply = None
     judged_labels: dict[str, dict[str, str]] = {}
     judge_error = None
+    fulfilment_model = None
     if pending and llm is not None:
         (
             judged_labels,
@@ -511,12 +512,18 @@ async def _assess_hunk_fulfilment(
             raw_reply,
             judge_error,
             judge_diagnostics,
+            judge_run,
         ) = await judge_fulfilment_batch(
             llm,
             title=title,
             description=description,
             criteria=pending,
         )
+        fulfilment_model = judge_run.get("model")
+        if judge_run.get("fallback"):
+            attribution.setdefault("fallbacks", []).append(
+                {"stage": "fulfilment", **judge_run["fallback"]}
+            )
         if judge_error and str(judge_error).startswith("AI provider unavailable"):
             attribution["analysis_failed"] = True
             attribution["analysis_failure_reason"] = judge_error
@@ -635,6 +642,11 @@ async def _assess_hunk_fulfilment(
             label_before_post_processing=raw["label"],
             extra_overrides=extra,
         )
+        trace = decided[requirement_id].assessment_trace
+        if fulfilment_model and trace is not None:
+            decided[requirement_id] = decided[requirement_id].model_copy(
+                update={"assessment_trace": trace.model_copy(update={"judge_model": fulfilment_model})}
+            )
 
     merged = [
         decided.get(item.requirement_id) or item for item in semantic.requirements
@@ -1763,8 +1775,20 @@ def _publish_hunk_scope_decision(
         disagreement=bool(attribution.get("disagreement")),
         variations=list(attribution.get("variations") or []),
     )
+    fallbacks = list(attribution.get("fallbacks") or [])
+    fallback_notes = list(
+        dict.fromkeys(
+            f"{item['stage'].capitalize()} judge switched from {item['fallback_from']} to "
+            f"{item['fallback_to']} ({item['reason']})"
+            for item in fallbacks
+        )
+    )
     limitations = list(semantic.scope_decision.limitations)
-    for note in [*verdict.limitations, *list(attribution.get("limitations") or [])]:
+    for note in [
+        *verdict.limitations,
+        *list(attribution.get("limitations") or []),
+        *fallback_notes,
+    ]:
         if note not in limitations:
             limitations.append(note)
     model = str(attribution.get("model") or settings.model)
@@ -1804,6 +1828,7 @@ def _publish_hunk_scope_decision(
             "attribution_normalisations": list(attribution.get("normalisations") or []),
             "attribution_votes": attribution.get("votes"),
             "attribution_variations": list(attribution.get("variations") or []),
+            "judge_fallbacks": fallbacks,
         }
     )
     traced = []

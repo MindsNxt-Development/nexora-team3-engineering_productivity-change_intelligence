@@ -439,7 +439,12 @@ async def judge_hunk_chunk(
                     payload, hunks, criterion_ids
                 )
                 if attributions is not None:
-                    return attributions, prompt, last_reply, None, fallback.model, None
+                    switched = {
+                        "fallback_from": settings.model,
+                        "fallback_to": fallback.model,
+                        "reason": provider_reason,
+                    }
+                    return attributions, prompt, last_reply, None, fallback.model, switched
                 last_error = error or "validation failed"
             except (
                 LLMNotConfiguredError,

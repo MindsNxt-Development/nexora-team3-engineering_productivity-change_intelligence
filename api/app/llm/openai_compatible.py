@@ -298,6 +298,9 @@ def classify_rate_limit_response(
     error_type = (details.error_type or "").strip().lower()
     if code == "insufficient_quota" or error_type == "insufficient_quota":
         return "insufficient_quota"
+    # Spend/billing limits (e.g. api_key_spend_limit_exceeded) do not clear by waiting.
+    if "spend_limit" in code or "billing_hard_limit" in code:
+        return "insufficient_quota"
     if code == "rate_limit_exceeded" or error_type in _RATE_LIMIT_TYPES:
         return "rate_limit_exceeded"
     if code or (error_type and error_type != "resource_exhausted"):
