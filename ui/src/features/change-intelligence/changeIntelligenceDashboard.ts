@@ -1,4 +1,5 @@
 import type {
+  PocAnalysisState,
   PocPullRequest,
   ReadinessStatusName,
 } from "@/types/changeIntelligence";
@@ -31,6 +32,25 @@ export interface ReadinessCounts {
   conditionally_ready: number;
   not_ready: number;
   insufficient_evidence: number;
+  not_analysed: number;
+}
+
+export type AnalysisDisplayState = PocAnalysisState | "merged";
+
+export const ANALYSIS_STATE_LABELS: Record<AnalysisDisplayState, string> = {
+  analysed: "Analysed",
+  not_analysed: "Not Analysed",
+  stale: "Analysis Stale",
+  failed: "Analysis Failed",
+  merged: "Not Applicable",
+};
+
+/** Rows without an explicit state predate metadata-first loading and were always analysed. */
+export function analysisStateOf(item: PocPullRequest): AnalysisDisplayState {
+  if (item.analysis_state) {
+    return item.analysis_state;
+  }
+  return item.state === "merged" && !item.readiness_status ? "merged" : "analysed";
 }
 
 const READINESS_KEYS: ReadinessStatusName[] = [
@@ -157,9 +177,12 @@ export function summarizeReadiness(items: PocPullRequest[]): ReadinessCounts {
     conditionally_ready: 0,
     not_ready: 0,
     insufficient_evidence: 0,
+    not_analysed: 0,
   };
   for (const item of items) {
-    if (item.readiness_status && READINESS_KEYS.includes(item.readiness_status)) {
+    if (analysisStateOf(item) === "not_analysed") {
+      counts.not_analysed += 1;
+    } else if (item.readiness_status && READINESS_KEYS.includes(item.readiness_status)) {
       counts[item.readiness_status] += 1;
     }
   }
@@ -179,21 +202,52 @@ export interface ReportLocationState {
   fromList?: string;
 }
 
-export function reportPath(
-  pullRequestNumber: number,
-  options?: { mode?: string | null; search?: string },
-): string {
-  const base = `${LIST_PATH}/pull-requests/${pullRequestNumber}`;
+function searchParamsFrom(search?: string): URLSearchParams {
+  if (!search) {
+    return new URLSearchParams();
+  }
+  return new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
+}
+
+export function listPath(options?: {
+  mode?: string | null;
+  repository?: string | null;
+  search?: string;
+}): string {
+  const source = searchParamsFrom(options?.search);
   const params = new URLSearchParams();
-  const mode =
-    options?.mode ||
-    (options?.search
-      ? new URLSearchParams(
-          options.search.startsWith("?") ? options.search.slice(1) : options.search,
-        ).get("mode")
-      : null);
+  const mode = options?.mode || source.get("mode");
   if (mode === "mock" || mode === "hybrid") {
     params.set("mode", mode);
+  }
+  const repository = options?.repository || source.get("repository");
+  if (repository) {
+    params.set("repository", repository);
+  }
+  for (const key of ["org", "team", "project", "employee", "q", "page"] as const) {
+    const value = source.get(key);
+    if (value) {
+      params.set(key, value);
+    }
+  }
+  const query = params.toString();
+  return query ? `${LIST_PATH}?${query}` : LIST_PATH;
+}
+
+export function reportPath(
+  pullRequestNumber: number,
+  options?: { mode?: string | null; repository?: string | null; search?: string },
+): string {
+  const base = `${LIST_PATH}/pull-requests/${pullRequestNumber}`;
+  const source = searchParamsFrom(options?.search);
+  const params = new URLSearchParams();
+  const mode = options?.mode || source.get("mode");
+  if (mode === "mock" || mode === "hybrid") {
+    params.set("mode", mode);
+  }
+  const repository = options?.repository || source.get("repository");
+  if (repository) {
+    params.set("repository", repository);
   }
   const query = params.toString();
   return query ? `${base}?${query}` : base;

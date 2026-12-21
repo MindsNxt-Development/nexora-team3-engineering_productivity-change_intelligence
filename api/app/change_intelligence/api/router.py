@@ -30,7 +30,10 @@ from app.change_intelligence.schemas.context import (
     TaskContext,
 )
 from app.change_intelligence.schemas.poc_dashboard import PocDashboardResponse
-from app.change_intelligence.services.poc_dashboard import get_poc_dashboard
+from app.change_intelligence.services.poc_dashboard import (
+    AnalysisRequestError,
+    get_poc_dashboard,
+)
 from app.change_intelligence.schemas.mapping_review import (
     ConfirmMappingRequest,
     CorrectMappingRequest,
@@ -361,19 +364,30 @@ async def get_change_intelligence_poc_dashboard(
             "Does not mutate process configuration."
         ),
     ),
+    analyse: bool = Query(
+        default=False,
+        description=(
+            "Run Modules 1–12 for the named pull_request. Listing and viewing "
+            "never analyse; refresh with a pull_request also reanalyses it."
+        ),
+    ),
 ) -> PocDashboardResponse:
-    """POC screen payload. Runs Modules 1–12 for mock fixtures or live hybrid PRs."""
+    """POC screen payload: PR metadata plus stored analysis; analyses one PR on request."""
     try:
         resolved_mode = parse_request_ci_data_mode(data_mode)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return await get_poc_dashboard(
-        refresh=refresh,
-        repository=repository,
-        pull_request_number=pull_request,
-        data_mode=resolved_mode,
-        task_id=task_id,
-    )
+    try:
+        return await get_poc_dashboard(
+            refresh=refresh,
+            repository=repository,
+            pull_request_number=pull_request,
+            data_mode=resolved_mode,
+            task_id=task_id,
+            analyse=analyse,
+        )
+    except AnalysisRequestError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 async def _provider_call(awaitable):

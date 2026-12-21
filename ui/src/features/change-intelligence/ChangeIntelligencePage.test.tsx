@@ -9,6 +9,7 @@ import {
 } from "@/features/change-intelligence/changeIntelligence.fixtures";
 import { clearDashboardCache } from "@/features/change-intelligence/useChangeIntelligenceDashboard";
 import { getChangeIntelligenceDashboard } from "@/services/changeIntelligenceApi";
+import type { PocDashboardResponse } from "@/types/changeIntelligence";
 
 vi.mock("@/services/changeIntelligenceApi", () => ({
   getChangeIntelligenceDashboard: vi.fn(),
@@ -170,7 +171,7 @@ describe("ChangeIntelligencePage", () => {
     await user.click(await screen.findByTestId("pr-row-90"));
     expect(await screen.findByTestId("pr-report")).toBeInTheDocument();
     expect(screen.getByTestId("location")).toHaveTextContent(
-      "/change-intelligence/pull-requests/90?mode=hybrid",
+      "/change-intelligence/pull-requests/90?mode=hybrid&repository=shopcore%2Fcheckout",
     );
     expect(screen.getByTestId("pr-report-title")).toHaveTextContent(
       "Checkout change with a failed required check",
@@ -183,12 +184,15 @@ describe("ChangeIntelligencePage", () => {
     renderPage();
     await screen.findByTestId("pr-row-88");
     const link = screen.getByRole("link", { name: "Open the report for pull request #88" });
-    expect(link).toHaveAttribute("href", "/change-intelligence/pull-requests/88?mode=hybrid");
+    expect(link).toHaveAttribute(
+      "href",
+      "/change-intelligence/pull-requests/88?mode=hybrid&repository=shopcore%2Fcheckout",
+    );
     link.focus();
     await user.keyboard("{Enter}");
     expect(await screen.findByTestId("pr-report")).toBeInTheDocument();
     expect(screen.getByTestId("location")).toHaveTextContent(
-      "/change-intelligence/pull-requests/88?mode=hybrid",
+      "/change-intelligence/pull-requests/88?mode=hybrid&repository=shopcore%2Fcheckout",
     );
   });
 
@@ -227,7 +231,7 @@ describe("ChangeIntelligencePage", () => {
     });
   });
 
-  it("asks the server to rebuild the analysis when Refresh is pressed", async () => {
+  it("reloads repository metadata, without analysing, when Refresh is pressed", async () => {
     const user = userEvent.setup();
     renderPage();
     await screen.findByTestId("pr-row-88");
@@ -239,6 +243,102 @@ describe("ChangeIntelligencePage", () => {
       taskId: null,
       dataMode: "hybrid",
     });
+    for (const [params] of vi.mocked(getChangeIntelligenceDashboard).mock.calls) {
+      expect(params).not.toHaveProperty("analyse");
+    }
+  });
+
+  describe("metadata-first overview", () => {
+    function withStates(): PocDashboardResponse {
+      const [first, second, third, fourth] = dashboard.pull_requests;
+      const metadataOnly = {
+        readiness_status: null,
+        risk_level: null,
+        risk_score: null,
+        last_run_at: null,
+      };
+      return {
+        ...dashboard,
+        pull_requests: [
+          { ...first, analysis_state: "analysed", analysed_head_revision: first.head_revision },
+          { ...second, ...metadataOnly, analysis_state: "not_analysed" },
+          {
+            ...third,
+            ...metadataOnly,
+            analysis_state: "stale",
+            analysed_head_revision: "b".repeat(40),
+          },
+          { ...fourth, ...metadataOnly, analysis_state: "not_analysed" },
+        ],
+      };
+    }
+
+    it("lists every PR immediately with its analysis status", async () => {
+      vi.mocked(getChangeIntelligenceDashboard).mockResolvedValue(withStates());
+      renderPage();
+      for (const number of [88, 89, 90, 91]) {
+        expect(await screen.findByTestId(`pr-row-${number}`)).toBeInTheDocument();
+      }
+      const state = (number: number) =>
+        screen.getByTestId(`pr-row-${number}`).querySelector('[data-testid="analysis-state"]');
+      expect(state(88)).toHaveTextContent("Analysed");
+      expect(state(89)).toHaveTextContent("Not Analysed");
+      expect(state(90)).toHaveTextContent("Analysis Stale");
+      expect(state(91)).toHaveTextContent("Not Analysed");
+      expect(screen.getByTestId("pr-row-89")).not.toHaveTextContent("Unavailable");
+      expect(getChangeIntelligenceDashboard).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(getChangeIntelligenceDashboard).mock.calls[0]?.[0]).toMatchObject({
+        pullRequest: null,
+      });
+      expect(vi.mocked(getChangeIntelligenceDashboard).mock.calls[0]?.[0]).not.toHaveProperty(
+        "analyse",
+      );
+    });
+
+    it("counts Not Analysed separately from Insufficient Evidence", async () => {
+      vi.mocked(getChangeIntelligenceDashboard).mockResolvedValue(withStates());
+      renderPage();
+      await screen.findByTestId("pr-row-88");
+      expect(screen.getByTestId("kpi-total")).toHaveTextContent("4");
+      expect(screen.getByTestId("kpi-not_analysed")).toHaveTextContent("2");
+      expect(screen.getByTestId("kpi-insufficient_evidence")).toHaveTextContent("0");
+    });
+
+    it("shows a failed analysis state on the overview", async () => {
+      const response = withStates();
+      response.pull_requests[0] = { ...response.pull_requests[0], analysis_state: "failed" };
+      vi.mocked(getChangeIntelligenceDashboard).mockResolvedValue(response);
+      renderPage();
+      const row = await screen.findByTestId("pr-row-88");
+      expect(row.querySelector('[data-testid="analysis-state"]')).toHaveTextContent(
+        "Analysis Failed",
+      );
+    });
+
+    it("opens an unanalysed PR without requesting its analysis", async () => {
+      const user = userEvent.setup();
+      vi.mocked(getChangeIntelligenceDashboard).mockImplementation(async (params) => {
+        const response = withStates();
+        const number = typeof params === "object" ? params.pullRequest : null;
+        return number == null
+          ? response
+          : {
+              ...response,
+              pull_requests: response.pull_requests.filter(
+                (row) => row.pull_request_number === number,
+              ),
+            };
+      });
+      renderPage();
+      await user.click(await screen.findByTestId("pr-row-89"));
+      expect(await screen.findByTestId("pr-pending-analysis")).toBeInTheDocument();
+      expect(getChangeIntelligenceDashboard).toHaveBeenLastCalledWith(
+        expect.objectContaining({ refresh: false, pullRequest: 89, dataMode: "hybrid" }),
+      );
+      for (const [params] of vi.mocked(getChangeIntelligenceDashboard).mock.calls) {
+        expect(params).not.toHaveProperty("analyse");
+      }
+    });
   });
 
   it("shows a data-mode selector next to repository filters without provenance chrome", async () => {
@@ -247,13 +347,13 @@ describe("ChangeIntelligencePage", () => {
     const filters = screen.getByTestId("repository-pr-filters");
     expect(filters).toHaveTextContent("Data mode");
     expect(filters).toHaveTextContent("Repository");
-    expect(filters).toHaveTextContent("Pull request");
+    expect(filters).not.toHaveTextContent("Pull request");
     expect(screen.getByTestId("filter-data-mode")).toHaveValue("hybrid");
     expect(screen.getByTestId("active-data-mode")).toHaveTextContent("Hybrid (Live GitHub)");
     expect(screen.getByTestId("filter-repository")).toHaveValue("shopcore/checkout");
-    expect(screen.getByTestId("filter-pull-request")).toBeInTheDocument();
+    expect(screen.queryByTestId("filter-pull-request")).not.toBeInTheDocument();
     expect(screen.getByLabelText("Repository")).toBe(screen.getByTestId("filter-repository"));
-    expect(screen.getByLabelText("Pull request")).toBe(screen.getByTestId("filter-pull-request"));
+    expect(screen.queryByLabelText("Pull request")).not.toBeInTheDocument();
     expect(screen.queryByTestId("poc-badge")).not.toBeInTheDocument();
     expect(screen.queryByTestId("data-mode-panel")).not.toBeInTheDocument();
     expect(screen.queryByTestId("source-provenance")).not.toBeInTheDocument();
@@ -291,7 +391,9 @@ describe("ChangeIntelligencePage", () => {
     expect(await screen.findByTestId("pr-row-7")).toBeInTheDocument();
     expect(screen.getByTestId("filter-data-mode")).toHaveValue("hybrid");
     expect(screen.getByTestId("filter-repository")).toHaveValue("acme/checkout");
-    expect(screen.getByTestId("filter-pull-request")).toBeInTheDocument();
+    expect(screen.queryByTestId("filter-pull-request")).not.toBeInTheDocument();
+    expect(screen.getByTestId("pr-row-8")).toBeInTheDocument();
+    expect(screen.getByTestId("kpi-total")).toHaveTextContent("2");
     expect(getChangeIntelligenceDashboard).toHaveBeenCalledWith({
       refresh: false,
       repository: null,
@@ -303,5 +405,116 @@ describe("ChangeIntelligencePage", () => {
     expect(screen.queryByTestId("source-provenance")).not.toBeInTheDocument();
     expect(screen.queryByTestId("evidence-limitations")).not.toBeInTheDocument();
     expect(screen.queryByText(/Hybrid mode/i)).not.toBeInTheDocument();
+  });
+
+  it("loads every pull request for the selected repository without a PR dropdown", async () => {
+    vi.mocked(getChangeIntelligenceDashboard).mockResolvedValue(hybridDashboard);
+    renderPage("/change-intelligence?mode=hybrid&repository=acme%2Fcheckout");
+    expect(await screen.findByTestId("pr-row-7")).toBeInTheDocument();
+    expect(screen.getByTestId("pr-row-8")).toBeInTheDocument();
+    expect(screen.queryByTestId("filter-pull-request")).not.toBeInTheDocument();
+    expect(screen.getByTestId("kpi-total")).toHaveTextContent("2");
+    expect(getChangeIntelligenceDashboard).toHaveBeenCalledWith({
+      refresh: false,
+      repository: "acme/checkout",
+      pullRequest: null,
+      taskId: null,
+      dataMode: "hybrid",
+    });
+  });
+
+  it("opens each repository pull request on its own report", async () => {
+    const user = userEvent.setup();
+    vi.mocked(getChangeIntelligenceDashboard).mockImplementation(async (params) => {
+      const requested = typeof params === "object" ? (params.pullRequest ?? null) : null;
+      if (requested == null) {
+        return hybridDashboard;
+      }
+      return {
+        ...hybridDashboard,
+        pull_requests: hybridDashboard.pull_requests.filter(
+          (row) => row.pull_request_number === requested,
+        ),
+      };
+    });
+    renderPage("/change-intelligence?mode=hybrid&repository=acme%2Fcheckout");
+    await user.click(await screen.findByTestId("pr-row-7"));
+    expect(await screen.findByTestId("pr-report-title")).toHaveTextContent(
+      hybridDashboard.pull_requests[0].title,
+    );
+    expect(screen.getByTestId("location")).toHaveTextContent(
+      "/change-intelligence/pull-requests/7?mode=hybrid&repository=acme%2Fcheckout",
+    );
+    await user.click(screen.getByTestId("back-to-list"));
+    expect(await screen.findByTestId("pr-row-7")).toBeInTheDocument();
+    expect(screen.getByTestId("pr-row-8")).toBeInTheDocument();
+
+    await user.click(screen.getByTestId("pr-row-8"));
+    expect(await screen.findByTestId("pr-report-title")).toHaveTextContent(
+      hybridDashboard.pull_requests[1].title,
+    );
+    expect(screen.getByTestId("location")).toHaveTextContent(
+      "/change-intelligence/pull-requests/8?mode=hybrid&repository=acme%2Fcheckout",
+    );
+  });
+
+  it("searches and counts across the complete repository pull request list", async () => {
+    const user = userEvent.setup();
+    vi.mocked(getChangeIntelligenceDashboard).mockResolvedValue(hybridDashboard);
+    renderPage("/change-intelligence?mode=hybrid&repository=acme%2Fcheckout");
+    await screen.findByTestId("pr-row-7");
+    expect(screen.getByTestId("kpi-total")).toHaveTextContent("2");
+    await user.type(screen.getByTestId("pr-search"), hybridDashboard.pull_requests[1].title);
+    expect(screen.getByTestId("pr-row-8")).toBeInTheDocument();
+    expect(screen.queryByTestId("pr-row-7")).not.toBeInTheDocument();
+    expect(screen.getByTestId("kpi-total")).toHaveTextContent("1");
+  });
+
+  it("reloads the pull request list when the repository changes", async () => {
+    const user = userEvent.setup();
+    const paymentsDashboard: PocDashboardResponse = {
+      ...hybridDashboard,
+      selection: {
+        ...hybridDashboard.selection!,
+        repository: "acme/payments",
+        available_repositories: ["acme/checkout", "acme/payments"],
+        available_pull_request_numbers: [21],
+      },
+      pull_requests: [
+        {
+          ...hybridDashboard.pull_requests[0],
+          id: "github:repository:acme/payments:21",
+          pull_request_number: 21,
+          title: "Payments reconciliation",
+          repository_name: "acme/payments",
+        },
+      ],
+    };
+    const checkoutDashboard: PocDashboardResponse = {
+      ...hybridDashboard,
+      selection: {
+        ...hybridDashboard.selection!,
+        available_repositories: ["acme/checkout", "acme/payments"],
+      },
+    };
+    vi.mocked(getChangeIntelligenceDashboard).mockImplementation(async (params) => {
+      const repository = typeof params === "object" ? params.repository : null;
+      return repository === "acme/payments" ? paymentsDashboard : checkoutDashboard;
+    });
+    renderPage("/change-intelligence?mode=hybrid");
+    expect(await screen.findByTestId("pr-row-7")).toBeInTheDocument();
+    expect(screen.getByTestId("pr-row-8")).toBeInTheDocument();
+    await user.selectOptions(screen.getByTestId("filter-repository"), "acme/payments");
+    expect(await screen.findByTestId("pr-row-21")).toBeInTheDocument();
+    expect(screen.queryByTestId("pr-row-7")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("pr-row-8")).not.toBeInTheDocument();
+    expect(screen.getByTestId("kpi-total")).toHaveTextContent("1");
+    expect(getChangeIntelligenceDashboard).toHaveBeenLastCalledWith({
+      refresh: false,
+      repository: "acme/payments",
+      pullRequest: null,
+      taskId: null,
+      dataMode: "hybrid",
+    });
   });
 });

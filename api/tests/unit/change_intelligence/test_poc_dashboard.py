@@ -13,8 +13,8 @@ from app.change_intelligence.providers.e2e_checkout_fixture import (
     build_checkout_source_records,
 )
 from app.change_intelligence.services.poc_dashboard import (
+    build_poc_dashboard,
     clear_poc_dashboard_cache,
-    get_poc_dashboard,
 )
 
 
@@ -28,7 +28,8 @@ def _clear_dashboard_cache() -> None:
 @pytest.mark.asyncio
 async def test_poc_dashboard_lists_checkout_pull_requests_with_pipeline_decisions() -> None:
     records = build_checkout_source_records()
-    dashboard = await get_poc_dashboard(refresh=True)
+    # Every PR analysed: the direct build runs Modules 1–12 for each one.
+    dashboard = await build_poc_dashboard()
     by_number = {row.pull_request_number: row for row in dashboard.pull_requests}
 
     assert set(by_number) == set(records.pull_requests)

@@ -1,5 +1,10 @@
 import type { ReactNode } from "react";
 
+import {
+  ANALYSIS_STATE_LABELS,
+  type AnalysisDisplayState,
+} from "@/features/change-intelligence/changeIntelligenceDashboard";
+
 export type Tone = "good" | "warn" | "bad" | "info" | "neutral";
 
 export function StatusBadge({ kind, value }: { kind: "readiness" | "risk"; value: string | null }) {
@@ -7,6 +12,26 @@ export function StatusBadge({ kind, value }: { kind: "readiness" | "risk"; value
     return <span className="cid-badge cid-muted">Unavailable</span>;
   }
   return <span className={`cid-badge cid-badge-${kind} cid-${kind}-${value}`}>{labelize(value)}</span>;
+}
+
+const ANALYSIS_STATE_TONES: Record<AnalysisDisplayState, Tone> = {
+  analysed: "good",
+  not_analysed: "neutral",
+  stale: "warn",
+  failed: "bad",
+  merged: "neutral",
+};
+
+export function AnalysisStateBadge({ state }: { state: AnalysisDisplayState }) {
+  return (
+    <span
+      className={`cid-chip cid-chip-${ANALYSIS_STATE_TONES[state]}`}
+      data-testid="analysis-state"
+      data-state={state}
+    >
+      {ANALYSIS_STATE_LABELS[state]}
+    </span>
+  );
 }
 
 export function Chip({ tone = "neutral", children }: { tone?: Tone; children: ReactNode }) {

@@ -376,6 +376,18 @@ class PocPullRequest(BaseModel):
     stages: list[PocStageNote] = Field(default_factory=list)
     limitations: list[str] = Field(default_factory=list)
     model_explanations: PocModelExplanations = Field(default_factory=PocModelExplanations)
+    analysis_state: Literal["analysed", "not_analysed", "stale", "failed"] | None = Field(
+        default=None,
+        description=(
+            "Whether Modules 1–12 output exists for this head revision. not_analysed "
+            "rows carry PR metadata only and are not an insufficient-evidence verdict. "
+            "Null for merged pull requests, which are not analysed."
+        ),
+    )
+    analysed_head_revision: str | None = Field(
+        default=None,
+        description="Head commit the stored analysis used; differs from head_revision when stale.",
+    )
 
 
 class PocDataSourceProvenance(BaseModel):

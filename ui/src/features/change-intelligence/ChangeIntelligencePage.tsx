@@ -1,12 +1,15 @@
-import { useMemo, type MouseEvent } from "react";
+import { useEffect, useMemo, type MouseEvent } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 
 import { LoadingButtonContent, RefreshIndicator, Spinner } from "@/components/common/Loading";
 import {
   ALL,
   PAGE_SIZE,
+  analysisStateOf,
   filterPullRequests,
   hierarchyOptions,
+  LIST_PATH,
+  listPath,
   listStateFromParams,
   listStateToParams,
   pageCount,
@@ -20,7 +23,7 @@ import {
   type ReportLocationState,
 } from "@/features/change-intelligence/changeIntelligenceDashboard";
 import { fileCount, formatScore } from "@/features/change-intelligence/reportText";
-import { StatusBadge } from "@/features/change-intelligence/reportUi";
+import { AnalysisStateBadge, StatusBadge } from "@/features/change-intelligence/reportUi";
 import { useChangeIntelligenceDashboard } from "@/features/change-intelligence/useChangeIntelligenceDashboard";
 import type { ChangeIntelligenceDataMode } from "@/services/changeIntelligenceApi";
 import type { PocPullRequest } from "@/types/changeIntelligence";
@@ -31,10 +34,24 @@ const KPI_CARDS = [
   { key: "conditionally_ready", label: "Conditionally Ready", tone: "conditional" },
   { key: "not_ready", label: "Not Ready", tone: "blocked" },
   { key: "insufficient_evidence", label: "Insufficient Evidence", tone: "evidence" },
+  { key: "not_analysed", label: "Not Analysed", tone: "pending" },
 ] as const;
 
 function parseDataMode(raw: string | null): ChangeIntelligenceDataMode | null {
   return raw === "mock" || raw === "hybrid" ? raw : null;
+}
+
+function matchRepository(
+  requested: string | null | undefined,
+  options: string[],
+): string | null {
+  const candidate = (requested ?? "").trim();
+  if (!candidate) {
+    return null;
+  }
+  return (
+    options.find((name) => name.toLowerCase() === candidate.toLowerCase()) ?? candidate
+  );
 }
 
 function preserveDashboardParams(
@@ -49,10 +66,6 @@ function preserveDashboardParams(
   if (repository) {
     params.set("repository", repository);
   }
-  const pullRequest = current.get("pull_request");
-  if (pullRequest) {
-    params.set("pull_request", pullRequest);
-  }
   return params;
 }
 
@@ -63,21 +76,35 @@ export function ChangeIntelligencePage() {
   const listState = useMemo(() => listStateFromParams(searchParams), [searchParams]);
   const { selection, query, page } = listState;
   const repositoryFilter = searchParams.get("repository");
-  const pullRequestFilter = (() => {
-    const raw = searchParams.get("pull_request");
-    if (!raw) return null;
-    const parsed = Number(raw);
-    return Number.isFinite(parsed) && parsed >= 1 ? parsed : null;
-  })();
   // UI always selects an explicit mode so list/report share one cache key and
   // the API override is used (process CI_DATA_MODE stays the omit-fallback).
   const activeDataMode: ChangeIntelligenceDataMode =
     parseDataMode(searchParams.get("mode")) ?? "hybrid";
   const { dashboard, loading, refreshing, error, load } = useChangeIntelligenceDashboard({
     repository: repositoryFilter,
-    pullRequest: pullRequestFilter,
+    pullRequest: null,
     dataMode: activeDataMode,
   });
+  const repositoryOptions = dashboard?.selection
+    ? dashboard.selection.available_repositories.length
+      ? dashboard.selection.available_repositories
+      : ([dashboard.selection.repository].filter(Boolean) as string[])
+    : [];
+  const selectedRepository =
+    matchRepository(repositoryFilter, repositoryOptions) ??
+    matchRepository(dashboard?.selection?.repository, repositoryOptions) ??
+    repositoryFilter ??
+    dashboard?.selection?.repository ??
+    null;
+
+  useEffect(() => {
+    if (!searchParams.has("pull_request")) {
+      return;
+    }
+    const next = new URLSearchParams(searchParams);
+    next.delete("pull_request");
+    setSearchParams(next, { replace: true });
+  }, [searchParams, setSearchParams]);
 
   const items = dashboard?.pull_requests ?? [];
   const activeSelection = useMemo(() => sanitizeSelection(items, selection), [items, selection]);
@@ -112,12 +139,27 @@ export function ChangeIntelligencePage() {
     // Repository catalogues differ by mode — reset selection filters.
     next.delete("repository");
     next.delete("pull_request");
+    next.delete("page");
     setSearchParams(next, { replace: true });
   }
 
+  function reportLocation(pullRequestNumber: number) {
+    return reportPath(pullRequestNumber, {
+      mode: activeDataMode,
+      repository: selectedRepository,
+    });
+  }
+
   function openReport(row: PocPullRequest) {
-    const state: ReportLocationState = { fromList: location.search };
-    navigate(reportPath(row.pull_request_number, { mode: activeDataMode }), { state });
+    const returnPath = listPath({
+      mode: activeDataMode,
+      repository: selectedRepository,
+      search: location.search,
+    });
+    const state: ReportLocationState = {
+      fromList: returnPath.startsWith(LIST_PATH) ? returnPath.slice(LIST_PATH.length) : "",
+    };
+    navigate(reportLocation(row.pull_request_number), { state });
   }
 
   return (
@@ -168,56 +210,28 @@ export function ChangeIntelligencePage() {
               <select
                 data-testid="filter-repository"
                 aria-label="Repository"
-                value={repositoryFilter ?? dashboard.selection.repository ?? ""}
+                value={selectedRepository ?? ""}
                 onChange={(event) => {
                   const next = new URLSearchParams(searchParams);
                   const value = event.target.value;
                   if (value) next.set("repository", value);
                   else next.delete("repository");
                   next.delete("pull_request");
+                  next.delete("page");
                   if (activeDataMode) next.set("mode", activeDataMode);
                   setSearchParams(next, { replace: true });
                 }}
               >
-                {(dashboard.selection.available_repositories.length
-                  ? dashboard.selection.available_repositories
-                  : ([dashboard.selection.repository].filter(Boolean) as string[])
-                ).map((name) => (
+                {repositoryOptions.map((name) => (
                   <option key={name} value={name} title={name}>
                     {name}
                   </option>
                 ))}
               </select>
             </label>
-            <label className="field cid-repo-filter">
-              <span>Pull request</span>
-              <select
-                data-testid="filter-pull-request"
-                aria-label="Pull request"
-                value={pullRequestFilter != null ? String(pullRequestFilter) : ""}
-                onChange={(event) => {
-                  const next = new URLSearchParams(searchParams);
-                  const value = event.target.value;
-                  if (value) next.set("pull_request", value);
-                  else next.delete("pull_request");
-                  if (activeDataMode) next.set("mode", activeDataMode);
-                  setSearchParams(next, { replace: true });
-                }}
-              >
-                <option value="">All pull requests</option>
-                {dashboard.selection.available_pull_request_numbers.map((number) => (
-                  <option key={number} value={number}>
-                    #{number}
-                  </option>
-                ))}
-              </select>
-            </label>
           </>
         ) : (
-          <>
-            <div className="cid-repo-filter cid-repo-filter-placeholder" aria-hidden="true" />
-            <div className="cid-repo-filter cid-repo-filter-placeholder" aria-hidden="true" />
-          </>
+          <div className="cid-repo-filter cid-repo-filter-placeholder" aria-hidden="true" />
         )}
       </div>
       <p className="cid-mode-active" data-testid="active-data-mode">
@@ -298,7 +312,7 @@ export function ChangeIntelligencePage() {
       {loading && !dashboard ? (
         <div className="cid-loading" data-testid="ci-loading">
           <Spinner />
-          <p>Running change analysis for the selected data mode.</p>
+          <p>Loading pull requests for the selected repository.</p>
         </div>
       ) : (
         <section className="cid-list" aria-label="Pull requests" data-testid="pr-list">
@@ -331,6 +345,7 @@ export function ChangeIntelligencePage() {
                     <th>Project</th>
                     <th>Employee</th>
                     <th>Changes</th>
+                    <th>Analysis</th>
                     <th>Risk</th>
                     <th>Readiness</th>
                   </tr>
@@ -340,7 +355,7 @@ export function ChangeIntelligencePage() {
                     <PullRequestRow
                       key={row.id}
                       row={row}
-                      dataMode={activeDataMode}
+                      reportHref={reportLocation(row.pull_request_number)}
                       onOpen={() => openReport(row)}
                     />
                   ))}
@@ -415,11 +430,11 @@ function Filter({
 function PullRequestRow({
   row,
   onOpen,
-  dataMode,
+  reportHref,
 }: {
   row: PocPullRequest;
   onOpen: () => void;
-  dataMode: ChangeIntelligenceDataMode;
+  reportHref: string;
 }) {
   function openFromLink(event: MouseEvent<HTMLAnchorElement>) {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) {
@@ -431,11 +446,18 @@ function PullRequestRow({
     onOpen();
   }
 
+  const analysisState = analysisStateOf(row);
+  // Failed reanalyses keep the last good result, so a failed row may still carry readiness.
+  const hasResult =
+    analysisState === "analysed" ||
+    analysisState === "merged" ||
+    (analysisState === "failed" && row.readiness_status !== null);
+
   return (
     <tr data-testid={`pr-row-${row.pull_request_number}`} onClick={onOpen}>
       <td>
         <Link
-          to={reportPath(row.pull_request_number, { mode: dataMode })}
+          to={reportHref}
           className="cid-pr-link"
           aria-label={`Open the report for pull request #${row.pull_request_number}`}
           onClick={openFromLink}
@@ -472,13 +494,27 @@ function PullRequestRow({
         <span className="cid-add">+{row.lines_added}</span>{" "}
         <span className="cid-del">−{row.lines_deleted}</span>
       </td>
-      <td>
-        <StatusBadge kind="risk" value={row.risk_level} />
-        {row.risk_score === null ? null : <small className="cid-row-sub">{formatScore(row.risk_score)}</small>}
+      <td data-testid="pr-row-analysis">
+        <AnalysisStateBadge state={analysisState} />
       </td>
-      <td>
-        <StatusBadge kind="readiness" value={row.readiness_status} />
-      </td>
+      {hasResult ? (
+        <>
+          <td>
+            <StatusBadge kind="risk" value={row.risk_level} />
+            {row.risk_score === null ? null : <small className="cid-row-sub">{formatScore(row.risk_score)}</small>}
+          </td>
+          <td>
+            <StatusBadge kind="readiness" value={row.readiness_status} />
+          </td>
+        </>
+      ) : (
+        <>
+          <td className="muted">—</td>
+          <td className="muted" data-testid="pr-row-readiness-pending">
+            —
+          </td>
+        </>
+      )}
     </tr>
   );
 }

@@ -751,8 +751,8 @@ describe("PullRequestReportPage", () => {
     ];
 
     beforeEach(() => {
-      // Mirrors the hybrid backend: an explicit PR returns that PR only; an
-      // unfiltered request analyses only the lowest mapped PR (#1).
+      // The report page requests the routed PR explicitly. An unfiltered list
+      // request is not used here.
       vi.mocked(getChangeIntelligenceDashboard).mockImplementation(async (params) => {
         const requested =
           typeof params === "object" ? (params.pullRequest ?? null) : null;
@@ -781,16 +781,145 @@ describe("PullRequestReportPage", () => {
     });
   });
 
-  it("loads the full mock analysis without a pull request filter", async () => {
+  it("requests only the routed pull request in mock mode", async () => {
     renderAt("/change-intelligence/pull-requests/89?mode=mock");
     await screen.findByTestId("pr-report");
     expect(getChangeIntelligenceDashboard).toHaveBeenCalledTimes(1);
     expect(getChangeIntelligenceDashboard).toHaveBeenCalledWith({
       refresh: false,
       repository: null,
-      pullRequest: null,
+      pullRequest: 89,
       taskId: null,
       dataMode: "mock",
+    });
+  });
+
+  describe("metadata-first analysis", () => {
+    const [template] = dashboard.pull_requests;
+    const metadataRow = {
+      ...template,
+      readiness_status: null,
+      risk_level: null,
+      risk_score: null,
+      last_run_at: null,
+      head_revision: "c".repeat(40),
+      analysis_state: "not_analysed" as const,
+      analysed_head_revision: null,
+    };
+
+    function respondWith(row: typeof template) {
+      return { ...dashboard, pull_requests: [row] };
+    }
+
+    it("offers Analyse for an unanalysed PR without requesting analysis on open", async () => {
+      vi.mocked(getChangeIntelligenceDashboard).mockResolvedValue(respondWith(metadataRow));
+      renderAt(`/change-intelligence/pull-requests/${template.pull_request_number}?mode=hybrid`);
+      expect(await screen.findByTestId("pr-pending-analysis")).toBeInTheDocument();
+      expect(screen.getByTestId("analysis-state")).toHaveTextContent("Not Analysed");
+      expect(screen.getByTestId("pending-analysis-message")).toHaveTextContent(
+        "has not been analysed yet",
+      );
+      expect(screen.getByTestId("pending-analyse")).toHaveTextContent("Analyse");
+      expect(screen.queryByTestId("pr-report")).not.toBeInTheDocument();
+      expect(screen.queryByText("Insufficient Evidence")).not.toBeInTheDocument();
+      expect(getChangeIntelligenceDashboard).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(getChangeIntelligenceDashboard).mock.calls[0]?.[0]).not.toHaveProperty(
+        "analyse",
+      );
+    });
+
+    it("analyses only the selected PR when Analyse is clicked", async () => {
+      const user = userEvent.setup();
+      vi.mocked(getChangeIntelligenceDashboard)
+        .mockResolvedValueOnce(respondWith(metadataRow))
+        .mockResolvedValueOnce(
+          respondWith({ ...template, analysis_state: "analysed", analysed_head_revision: template.head_revision }),
+        );
+      renderAt(`/change-intelligence/pull-requests/${template.pull_request_number}?mode=hybrid`);
+      await user.click(await screen.findByTestId("pending-analyse"));
+      expect(await screen.findByTestId("pr-report")).toBeInTheDocument();
+      expect(getChangeIntelligenceDashboard).toHaveBeenCalledTimes(2);
+      expect(getChangeIntelligenceDashboard).toHaveBeenLastCalledWith({
+        refresh: false,
+        analyse: true,
+        repository: null,
+        pullRequest: template.pull_request_number,
+        taskId: null,
+        dataMode: "hybrid",
+      });
+      expect(screen.getByTestId("analysis-state")).toHaveTextContent("Analysed");
+    });
+
+    it("reuses an existing analysis on open without another analysis request", async () => {
+      vi.mocked(getChangeIntelligenceDashboard).mockResolvedValue(
+        respondWith({ ...template, analysis_state: "analysed", analysed_head_revision: template.head_revision }),
+      );
+      renderAt(`/change-intelligence/pull-requests/${template.pull_request_number}?mode=hybrid`);
+      expect(await screen.findByTestId("pr-report")).toBeInTheDocument();
+      expect(screen.getByTestId("analysis-state")).toHaveTextContent("Analysed");
+      expect(getChangeIntelligenceDashboard).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(getChangeIntelligenceDashboard).mock.calls[0]?.[0]).toMatchObject({
+        refresh: false,
+      });
+      expect(vi.mocked(getChangeIntelligenceDashboard).mock.calls[0]?.[0]).not.toHaveProperty(
+        "analyse",
+      );
+    });
+
+    it("marks a moved head commit stale and offers Reanalyse", async () => {
+      const user = userEvent.setup();
+      vi.mocked(getChangeIntelligenceDashboard).mockResolvedValue(
+        respondWith({
+          ...metadataRow,
+          analysis_state: "stale",
+          analysed_head_revision: "b".repeat(40),
+          last_run_at: template.last_run_at,
+        }),
+      );
+      renderAt(`/change-intelligence/pull-requests/${template.pull_request_number}?mode=hybrid`);
+      expect(await screen.findByTestId("pr-pending-analysis")).toBeInTheDocument();
+      expect(screen.getByTestId("analysis-state")).toHaveTextContent("Analysis Stale");
+      expect(screen.getByTestId("pending-analysis-message")).toHaveTextContent("bbbbbbbbbbbb");
+      expect(screen.getByTestId("pending-analysis-message")).toHaveTextContent("cccccccccccc");
+      await user.click(screen.getByRole("button", { name: "Reanalyse" }));
+      expect(getChangeIntelligenceDashboard).toHaveBeenLastCalledWith(
+        expect.objectContaining({ analyse: true, pullRequest: template.pull_request_number }),
+      );
+    });
+
+    it("retries a failed analysis explicitly for this PR only", async () => {
+      const user = userEvent.setup();
+      const failed = structuredClone(template);
+      if (failed.scope.semantic?.scope_decision) {
+        failed.scope.semantic.scope_decision.scope_verdict = null;
+        failed.scope.semantic.scope_decision.analysis_status = "analysis_failed";
+        failed.scope.semantic.scope_decision.analysis_failure_reason = "rate limit";
+      }
+      vi.mocked(getChangeIntelligenceDashboard).mockResolvedValue(
+        respondWith({ ...failed, analysis_state: "failed" }),
+      );
+      renderAt(`/change-intelligence/pull-requests/${template.pull_request_number}?mode=hybrid`);
+      expect(await screen.findByTestId("analysis-failed-banner")).toBeInTheDocument();
+      expect(screen.getByTestId("analysis-state")).toHaveTextContent("Analysis Failed");
+      expect(getChangeIntelligenceDashboard).toHaveBeenCalledTimes(1);
+      await user.click(screen.getByTestId("analysis-retry"));
+      expect(getChangeIntelligenceDashboard).toHaveBeenCalledTimes(2);
+      expect(getChangeIntelligenceDashboard).toHaveBeenLastCalledWith(
+        expect.objectContaining({ analyse: true, pullRequest: template.pull_request_number }),
+      );
+    });
+
+    it("Refresh analysis reanalyses only the selected PR", async () => {
+      const user = userEvent.setup();
+      await openReport(88);
+      await user.click(screen.getByTestId("reanalyse-pr"));
+      expect(getChangeIntelligenceDashboard).toHaveBeenLastCalledWith({
+        refresh: true,
+        repository: null,
+        pullRequest: 88,
+        taskId: null,
+        dataMode: "hybrid",
+      });
     });
   });
 

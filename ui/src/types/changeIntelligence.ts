@@ -530,6 +530,8 @@ export interface PocModelExplanations {
   error: string | null;
 }
 
+export type PocAnalysisState = "analysed" | "not_analysed" | "stale" | "failed";
+
 export interface PocPullRequest {
   id: string;
   pull_request_number: number;
@@ -556,6 +558,10 @@ export interface PocPullRequest {
   lines_added: number;
   lines_deleted: number;
   readiness_status: ReadinessStatusName | null;
+  /** Analysis lifecycle; absent on legacy rows that were always analysed. */
+  analysis_state?: PocAnalysisState | null;
+  /** Head commit the stored analysis was produced for. */
+  analysed_head_revision?: string | null;
   risk_level: string | null;
   risk_score: number | null;
   /** Latest analysis run for this pull request. */

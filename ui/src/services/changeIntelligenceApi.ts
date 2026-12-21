@@ -74,6 +74,8 @@ export type ChangeIntelligenceDataMode = "mock" | "hybrid";
 
 export interface GetDashboardParams {
   refresh?: boolean;
+  /** Run analysis for the selected pull request; requires `pullRequest`. */
+  analyse?: boolean;
   repository?: string | null;
   pullRequest?: number | null;
   taskId?: string | null;
@@ -91,6 +93,9 @@ export function getChangeIntelligenceDashboard(
   const search = new URLSearchParams();
   if (params.refresh) {
     search.set("refresh", "true");
+  }
+  if (params.analyse) {
+    search.set("analyse", "true");
   }
   if (params.repository) {
     search.set("repository", params.repository);

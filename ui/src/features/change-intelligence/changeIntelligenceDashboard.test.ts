@@ -257,6 +257,9 @@ describe("change intelligence hierarchy filters", () => {
     expect(reportPath(7, { search: "?mode=hybrid&org=x" })).toBe(
       "/change-intelligence/pull-requests/7?mode=hybrid",
     );
+    expect(
+      reportPath(7, { mode: "hybrid", repository: "acme/checkout" }),
+    ).toBe("/change-intelligence/pull-requests/7?mode=hybrid&repository=acme%2Fcheckout");
   });
 
   it("round-trips the list filters, search, and page through URL parameters", () => {

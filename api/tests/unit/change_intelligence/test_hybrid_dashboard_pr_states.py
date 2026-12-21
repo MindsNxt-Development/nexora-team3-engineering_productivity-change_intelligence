@@ -286,9 +286,9 @@ async def test_mixed_open_merged_closed_catalogue(
         pull_request_number=None,
     )
     assert dashboard.selection.available_pull_request_numbers == [2, 3]
-    assert len(dashboard.pull_requests) == 1
-    assert dashboard.pull_requests[0].pull_request_number == 2
+    assert [row.pull_request_number for row in dashboard.pull_requests] == [2, 3]
     assert dashboard.pull_requests[0].state == "open"
+    assert dashboard.pull_requests[1].state == "merged"
     pipeline.run.assert_awaited_once()
     assert pipeline.run.await_args.args[0].pull_request_number == 2
 

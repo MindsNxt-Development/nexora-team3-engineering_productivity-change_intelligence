@@ -653,10 +653,10 @@ async def test_dashboard_shows_model_explanations_without_changing_decisions(
         )
     )
     monkeypatch.setattr(poc_dashboard, "build_llm_service", lambda: unconfigured)
-    baseline = await poc_dashboard.get_poc_dashboard(refresh=True)
+    baseline = await poc_dashboard.build_poc_dashboard()
     model = _GroundedModel()
     monkeypatch.setattr(poc_dashboard, "build_llm_service", lambda: _llm(model))
-    enabled = await poc_dashboard.get_poc_dashboard(refresh=True)
+    enabled = await poc_dashboard.build_poc_dashboard()
 
     before = {row.pull_request_number: row for row in baseline.pull_requests}
     after = {row.pull_request_number: row for row in enabled.pull_requests}

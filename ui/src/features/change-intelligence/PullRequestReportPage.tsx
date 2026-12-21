@@ -1,10 +1,11 @@
 import { Fragment, useMemo, useState, type MouseEvent, type ReactNode } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
-import { Spinner } from "@/components/common/Loading";
+import { LoadingButtonContent, Spinner } from "@/components/common/Loading";
 import {
-  LIST_PATH,
+  analysisStateOf,
   findPullRequest,
+  listPath,
   type ReportLocationState,
 } from "@/features/change-intelligence/changeIntelligenceDashboard";
 import {
@@ -40,6 +41,7 @@ import {
   type Readable,
 } from "@/features/change-intelligence/reportText";
 import {
+  AnalysisStateBadge,
   Callout,
   Chip,
   Facts,
@@ -84,15 +86,17 @@ export function PullRequestReportPage() {
   const urlMode = searchParams.get("mode");
   const dataMode = urlMode === "mock" ? "mock" : "hybrid";
   const routePullRequest = prNumber && /^\d+$/.test(prNumber) ? Number(prNumber) : null;
-  // Unfiltered hybrid analyses a single default PR, so request the routed PR
-  // explicitly. Mock mode keeps loading the full list (shared list cache).
-  const { dashboard, loading, error, load } = useChangeIntelligenceDashboard({
-    dataMode,
-    repository: searchParams.get("repository"),
-    pullRequest: dataMode === "hybrid" ? routePullRequest : null,
-    taskId: searchParams.get("task_id"),
-  });
+  // The report requests only the routed PR, so Analyse and Refresh never touch
+  // any other pull request in the repository.
+  const { dashboard, loading, refreshing, analysing, error, load } =
+    useChangeIntelligenceDashboard({
+      dataMode,
+      repository: searchParams.get("repository"),
+      pullRequest: routePullRequest,
+      taskId: searchParams.get("task_id"),
+    });
   const pullRequest = dashboard ? findPullRequest(dashboard.pull_requests, prNumber) : null;
+  const busy = loading || refreshing || analysing;
 
   return (
     <section className="ci-mapping-page cid-page cid-report" data-testid="pr-report-page">
@@ -102,11 +106,10 @@ export function PullRequestReportPage() {
           <Link to="/engineering-metrics">Engineering Productivity</Link>
           <span aria-hidden="true"> / </span>
           <Link
-            to={
-              dataMode
-                ? `${LIST_PATH}?mode=${dataMode}`
-                : LIST_PATH
-            }
+            to={listPath({
+              mode: dataMode,
+              repository: searchParams.get("repository"),
+            })}
           >
             Change Intelligence
           </Link>
@@ -141,14 +144,146 @@ export function PullRequestReportPage() {
         </div>
       ) : null}
 
-      {pullRequest ? (
+      {pullRequest && hasAnalysisResult(pullRequest) ? (
+        <AnalysisActions
+          pullRequest={pullRequest}
+          busy={busy}
+          working={refreshing || analysing}
+          onRefresh={() => void load({ refresh: true })}
+        />
+      ) : null}
+      {pullRequest && hasAnalysisResult(pullRequest) ? (
         <Report
           pullRequest={pullRequest}
           dashboard={dashboard}
-          onRetry={() => void load({ refresh: true })}
+          onRetry={() => void load({ analyse: true })}
+        />
+      ) : null}
+      {pullRequest && !hasAnalysisResult(pullRequest) ? (
+        <PendingAnalysis
+          pullRequest={pullRequest}
+          busy={busy}
+          working={refreshing || analysing}
+          onAnalyse={() => void load({ analyse: true })}
         />
       ) : null}
     </section>
+  );
+}
+
+/** Not-analysed and stale rows carry PR metadata only; there is no report to show. */
+function hasAnalysisResult(pullRequest: PocPullRequest): boolean {
+  const state = analysisStateOf(pullRequest);
+  return state !== "not_analysed" && state !== "stale";
+}
+
+function shortSha(sha: string | null | undefined): string {
+  return sha ? sha.slice(0, 12) : "unknown";
+}
+
+function AnalysisActions({
+  pullRequest,
+  busy,
+  working,
+  onRefresh,
+}: {
+  pullRequest: PocPullRequest;
+  busy: boolean;
+  working: boolean;
+  onRefresh: () => void;
+}) {
+  const state = analysisStateOf(pullRequest);
+  if (state === "merged") {
+    return null;
+  }
+  return (
+    <div className="cid-analysis-actions" data-testid="analysis-actions">
+      <AnalysisStateBadge state={state} />
+      <button
+        type="button"
+        className="button secondary"
+        data-testid="reanalyse-pr"
+        disabled={busy}
+        onClick={onRefresh}
+      >
+        <LoadingButtonContent loading={working} loadingLabel="Analysing">
+          Refresh analysis
+        </LoadingButtonContent>
+      </button>
+    </div>
+  );
+}
+
+function PendingAnalysis({
+  pullRequest,
+  busy,
+  working,
+  onAnalyse,
+}: {
+  pullRequest: PocPullRequest;
+  busy: boolean;
+  working: boolean;
+  onAnalyse: () => void;
+}) {
+  const state = analysisStateOf(pullRequest);
+  const stale = state === "stale";
+  return (
+    <article className="cid-report-body" data-testid="pr-pending-analysis">
+      <section className="cid-rsec">
+        <div className="cid-analysis-actions">
+          <AnalysisStateBadge state={state} />
+        </div>
+        <div className="cid-overview-title">
+          <p className="cid-kicker">
+            {pullRequest.repository_name} · #{pullRequest.pull_request_number}
+          </p>
+          <h1 data-testid="pr-report-title">{pullRequest.title}</h1>
+          <p className="cid-note">
+            {text(pullRequest.author)} wants to merge <code>{text(pullRequest.source_branch)}</code>{" "}
+            into <code>{text(pullRequest.target_branch)}</code> · {sentence(pullRequest.state)} ·
+            opened {formatDateTime(pullRequest.created_at)}
+          </p>
+        </div>
+        <div className="cid-stats">
+          <Stat
+            label="Files changed"
+            value={
+              <>
+                {pullRequest.files_changed}{" "}
+                <small>
+                  +{pullRequest.lines_added} / −{pullRequest.lines_deleted}
+                </small>
+              </>
+            }
+          />
+          <Stat label="Head commit" value={shortSha(pullRequest.head_revision)} />
+        </div>
+        {stale ? (
+          <p className="cid-note" data-testid="pending-analysis-message">
+            The pull request head moved from <code>{shortSha(pullRequest.analysed_head_revision)}</code>{" "}
+            to <code>{shortSha(pullRequest.head_revision)}</code> after the last analysis (
+            {formatAnalysisDateTime(pullRequest.last_run_at)}). That result no longer describes the
+            current changes. Reanalyse to assess them.
+          </p>
+        ) : (
+          <p className="cid-note" data-testid="pending-analysis-message">
+            This pull request has not been analysed yet. Analysis runs only when you request it, and
+            only for this pull request.
+          </p>
+        )}
+        <button
+          type="button"
+          className="button"
+          data-testid="pending-analyse"
+          disabled={busy}
+          onClick={onAnalyse}
+        >
+          <LoadingButtonContent loading={working} loadingLabel="Analysing">
+            {stale ? "Reanalyse" : "Analyse"}
+          </LoadingButtonContent>
+        </button>
+      </section>
+    </article>
   );
 }
 
@@ -157,9 +292,11 @@ function BackToList() {
   const location = useLocation();
   const [searchParams] = useSearchParams();
   const fromList = (location.state as ReportLocationState | null)?.fromList;
-  const mode = searchParams.get("mode");
-  const fallbackSearch =
-    mode === "mock" || mode === "hybrid" ? `?mode=${mode}` : "";
+  const urlMode = searchParams.get("mode");
+  const fallback = listPath({
+    mode: urlMode === "mock" || urlMode === "hybrid" ? urlMode : null,
+    repository: searchParams.get("repository"),
+  });
 
   function onClick(event: MouseEvent<HTMLAnchorElement>) {
     if (fromList !== undefined) {
@@ -170,7 +307,7 @@ function BackToList() {
 
   return (
     <Link
-      to={`${LIST_PATH}${fromList ?? fallbackSearch}`}
+      to={fromList !== undefined ? listPath({ search: fromList }) : fallback}
       className="button secondary cid-back"
       data-testid="back-to-list"
       onClick={onClick}

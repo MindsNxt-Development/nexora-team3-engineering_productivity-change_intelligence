@@ -7,8 +7,9 @@ invent task links.
 
 from __future__ import annotations
 
+import logging
 import re
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 
 from app.change_intelligence.providers.data_mode import (
@@ -28,7 +29,6 @@ from app.change_intelligence.providers.github_live_mapping import (
     pull_request_id_for as live_pull_request_id_for,
     repository_id_for,
 )
-from app.change_intelligence.providers.hybrid_mapping import HybridMappedProjectTaskProvider
 from app.change_intelligence.providers.hybrid_runtime import (
     require_hybrid_github_client,
     require_hybrid_repository,
@@ -78,6 +78,7 @@ from app.change_intelligence.services.acceptance_pipeline import (
     AcceptancePipelineResult,
     create_acceptance_pipeline,
 )
+from app.change_intelligence.services.single_flight import SingleFlight
 from app.clients.github_client import GitHubClient
 from app.core.config import Settings, get_settings
 from app.llm.factory import build_llm_service
@@ -124,9 +125,28 @@ _EMPTY_ELIGIBLE_PRS_MESSAGE = (
     "Closed, unmerged pull requests are excluded from the dashboard."
 )
 
+logger = logging.getLogger(__name__)
+
+_MAX_REPOSITORY_LIST_PAGES = 10
+_REPOSITORY_LIST_PER_PAGE = 100
+
 # Mode-aware cache so mock and hybrid results do not overwrite each other when
 # concurrent UI requests select different data modes.
 _cache: dict[tuple[object, ...], PocDashboardResponse] = {}
+_dashboard_flights: SingleFlight[tuple[object, ...], PocDashboardResponse] = SingleFlight()
+
+# Stored analysis, keyed by pull request revision and analysis settings, shared by
+# the repository overview and the single-PR report. The overview never analyses;
+# a named pull request is analysed only on an explicit request.
+_analysis_rows: dict[tuple[object, ...], PocPullRequest] = {}
+# The latest failed attempt per revision. A later success removes it.
+_analysis_failures: dict[tuple[object, ...], PocPullRequest] = {}
+# Per pull request (any revision): the last successful analysis key, head, and run time.
+# A different current key means the stored analysis is stale.
+_latest_analysis: dict[tuple[object, ...], tuple[tuple[object, ...], str | None, datetime | None]] = {}
+_analysis_flights: SingleFlight[tuple[object, ...], PocPullRequest] = SingleFlight()
+# Bumped whenever stored analysis changes so in-flight views do not cache stale state.
+_cache_generation = 0
 
 
 def _normalized_pr_state(pull_request: PullRequestContext) -> str:
@@ -171,6 +191,10 @@ def _cache_tuple(
     return (mode, repository or "", pull_request_number or 0, task_id or "")
 
 
+class AnalysisRequestError(ValueError):
+    """An analysis was requested without naming the pull request to analyse."""
+
+
 async def get_poc_dashboard(
     *,
     refresh: bool = False,
@@ -178,29 +202,62 @@ async def get_poc_dashboard(
     pull_request_number: int | None = None,
     data_mode: CiDataMode | None = None,
     task_id: str | None = None,
+    analyse: bool = False,
 ) -> PocDashboardResponse:
+    """Metadata-first dashboard.
+
+    Listing a repository (and opening a PR) only reads PR metadata and any
+    stored analysis; it never runs Modules 1–12. Analysis runs only for one
+    named pull request, when ``analyse`` is set or ``refresh`` is set with a
+    pull request. ``refresh`` without a pull request reloads metadata only.
+    """
+    if analyse and pull_request_number is None:
+        raise AnalysisRequestError("Choose a pull request to analyse.")
+    run_analysis = pull_request_number is not None and (analyse or refresh)
     mode = data_mode or resolve_ci_data_mode(get_settings())
     key = _cache_tuple(mode, repository, pull_request_number, task_id)
-    if not refresh and key in _cache:
+    if not refresh and not run_analysis and key in _cache:
         return _cache[key]
-    previous = _cache.get(key)
-    dashboard = await build_poc_dashboard(
-        data_mode=mode,
-        repository=repository,
-        pull_request_number=pull_request_number,
-        task_id=task_id,
-    )
-    if _dashboard_analysis_failed(dashboard) and previous is not None and not _dashboard_analysis_failed(previous):
-        reason = _dashboard_failure_reason(dashboard)
-        return previous.model_copy(
-            update={
-                "latest_refresh_failed": True,
-                "latest_refresh_failure_reason": reason,
-                "showing_cached_result": True,
-            }
+
+    async def _load() -> PocDashboardResponse:
+        generation = _cache_generation
+        previous = _cache.get(key)
+        dashboard = await build_poc_dashboard(
+            data_mode=mode,
+            repository=repository,
+            pull_request_number=pull_request_number,
+            task_id=task_id,
+            analyse=run_analysis,
+            reuse_analysis=True,
         )
-    _cache[key] = dashboard
-    return dashboard
+        if (
+            _dashboard_analysis_failed(dashboard)
+            and previous is not None
+            and not _dashboard_analysis_failed(previous)
+            and not _dashboard_has_unanalysed_rows(previous)
+        ):
+            reason = _dashboard_failure_reason(dashboard)
+            return previous.model_copy(
+                update={
+                    "latest_refresh_failed": True,
+                    "latest_refresh_failure_reason": reason,
+                    "showing_cached_result": True,
+                }
+            )
+        # A concurrent analysis changed stored results; this view may predate it.
+        if generation == _cache_generation:
+            _cache[key] = dashboard
+        return dashboard
+
+    # Analysis and metadata reloads must not be satisfied by a concurrent view
+    # build, so both flags are part of the in-flight key.
+    return await _dashboard_flights.run((*key, run_analysis, refresh), _load)
+
+
+def _dashboard_has_unanalysed_rows(dashboard: PocDashboardResponse) -> bool:
+    return any(
+        item.analysis_state in {"not_analysed", "stale"} for item in dashboard.pull_requests
+    )
 
 
 def _dashboard_analysis_failed(dashboard: PocDashboardResponse) -> bool:
@@ -222,8 +279,191 @@ def _dashboard_failure_reason(dashboard: PocDashboardResponse) -> str:
 
 
 def clear_poc_dashboard_cache() -> None:
-    """Test helper — drop the in-process dashboard cache."""
+    """Test helper — drop the in-process dashboard and per-PR analysis caches."""
+    global _cache_generation
     _cache.clear()
+    _dashboard_flights.clear()
+    _analysis_rows.clear()
+    _analysis_failures.clear()
+    _latest_analysis.clear()
+    _analysis_flights.clear()
+    _cache_generation += 1
+
+
+def _invalidate_dashboard_views() -> None:
+    """Stored analysis changed, so every cached list/report view is outdated."""
+    global _cache_generation
+    _cache.clear()
+    _cache_generation += 1
+
+
+def _analysis_identity(
+    mode: CiDataMode,
+    *,
+    repository: str,
+    pull_request_number: int,
+    task_id: str | None,
+) -> tuple[object, ...]:
+    """One pull request, independent of revision and analysis settings."""
+    return (mode, (repository or "").strip().lower(), pull_request_number, task_id or "")
+
+
+def _analysis_key(
+    mode: CiDataMode,
+    *,
+    repository: str,
+    pull_request_number: int,
+    base_revision: str | None,
+    head_revision: str | None,
+    task_id: str | None,
+) -> tuple[object, ...]:
+    """Inputs that change a pull request's Modules 1–12 result."""
+    from app.change_intelligence.analysis.scope_judge_settings import _provider_model
+
+    settings = get_settings()
+    return (
+        mode,
+        (repository or "").strip().lower(),
+        pull_request_number,
+        base_revision or "",
+        head_revision or "",
+        task_id or "",
+        (settings.llm_provider or "").strip().lower(),
+        _provider_model(),
+        (settings.ci_scope_judge_model or "").strip(),
+        (settings.judge_fallback_model or "").strip(),
+        bool(settings.ci_model_explanations),
+        (settings.ci_task_provider or "").strip().lower(),
+    )
+
+
+def _row_analysis_failed(row: PocPullRequest) -> bool:
+    scope = getattr(row, "scope", None)
+    semantic = getattr(scope, "semantic", None)
+    decision = None if semantic is None else semantic.scope_decision
+    return isinstance(decision, dict) and decision.get("analysis_status") == "analysis_failed"
+
+
+def _with_state(row: PocPullRequest) -> PocPullRequest:
+    state = "failed" if _row_analysis_failed(row) else "analysed"
+    return row.model_copy(
+        update={"analysis_state": state, "analysed_head_revision": row.head_revision}
+    )
+
+
+def _stored_row(
+    identity: tuple[object, ...],
+    key: tuple[object, ...],
+    metadata: PocPullRequest,
+) -> PocPullRequest:
+    """The stored analysis for this revision, or metadata with its analysis state."""
+    good = _analysis_rows.get(key)
+    if good is not None:
+        return good
+    failed = _analysis_failures.get(key)
+    if failed is not None:
+        return failed
+    latest = _latest_analysis.get(identity)
+    if latest is not None and latest[0] != key:
+        return metadata.model_copy(
+            update={
+                "analysis_state": "stale",
+                "analysed_head_revision": latest[1],
+                "last_run_at": latest[2],
+            }
+        )
+    return metadata
+
+
+async def _resolve_row(
+    *,
+    identity: tuple[object, ...],
+    key: tuple[object, ...],
+    reuse_analysis: bool,
+    analyse: bool,
+    run: Callable[[], Awaitable[PocPullRequest]],
+    metadata: Callable[[], PocPullRequest],
+    refresh_failures: list[str],
+) -> PocPullRequest:
+    """Return one dashboard row.
+
+    Direct builds (``reuse_analysis=False``) analyse and store nothing. Otherwise
+    the row comes from stored analysis unless ``analyse`` is set, in which case
+    this revision is analysed once; concurrent callers share that run. A failed
+    reanalysis keeps the last good result for the same revision.
+    """
+    if not reuse_analysis:
+        return _with_state(await run())
+    if not analyse:
+        return _stored_row(identity, key, metadata())
+
+    async def _run() -> PocPullRequest:
+        try:
+            row = _with_state(await run())
+        finally:
+            _invalidate_dashboard_views()
+        if row.analysis_state == "failed":
+            _analysis_failures[key] = row
+            previous = _analysis_rows.get(key)
+            if previous is not None:
+                refresh_failures.append(_row_failure_reason(row))
+                return previous
+            return row
+        _analysis_rows[key] = row
+        _analysis_failures.pop(key, None)
+        _latest_analysis[identity] = (key, row.head_revision, row.last_run_at)
+        return row
+
+    return await _analysis_flights.run(key, _run)
+
+
+def _row_failure_reason(row: PocPullRequest) -> str:
+    semantic = getattr(getattr(row, "scope", None), "semantic", None)
+    decision = None if semantic is None else semantic.scope_decision
+    if isinstance(decision, dict) and decision.get("analysis_failure_reason"):
+        return str(decision["analysis_failure_reason"])
+    return "AI provider unavailable"
+
+
+def _metadata_row(
+    bundle: PullRequestBundle,
+    *,
+    repository_id: str,
+    repository_full_name: str,
+) -> PocPullRequest:
+    """A pull request from provider metadata only; no module output."""
+    pull_request = bundle.pull_request
+    changed = bundle.changed_files
+    return PocPullRequest(
+        id=f"{repository_id}:{pull_request.number}",
+        pull_request_number=pull_request.number,
+        title=pull_request.title,
+        repository_name=repository_full_name or bundle.repository.full_name,
+        source_branch=pull_request.head_branch,
+        target_branch=pull_request.base_branch,
+        base_revision=bundle.base.commit_sha,
+        head_revision=bundle.head.commit_sha,
+        author=pull_request.creator.login if pull_request.creator else None,
+        created_at=pull_request.created_at,
+        state=(
+            hybrid_dashboard_display_state(pull_request)
+            if is_merged_pull_request(pull_request) or is_open_pull_request(pull_request)
+            else pull_request.state
+        ),
+        files_changed=len(changed),
+        lines_added=sum(item.additions for item in changed),
+        lines_deleted=sum(item.deletions for item in changed),
+        files=[
+            PocFileChange(
+                path=item.path,
+                change_type=item.status,
+                additions=item.additions,
+                deletions=item.deletions,
+            )
+            for item in changed
+        ],
+        analysis_state="not_analysed",
+    )
 
 
 async def build_poc_dashboard(
@@ -236,8 +476,15 @@ async def build_poc_dashboard(
     pull_request_number: int | None = None,
     github_client: GitHubClient | None = None,
     task_id: str | None = None,
+    analyse: bool = False,
+    reuse_analysis: bool = False,
 ) -> PocDashboardResponse:
-    """Run Modules 1–12 for the selected pull requests in the active data mode."""
+    """Build the dashboard for the selected pull requests in the active data mode.
+
+    Direct builds run Modules 1–12 for every selected pull request. With
+    ``reuse_analysis`` rows come from PR metadata plus stored analysis, and only
+    ``analyse`` runs Modules 1–12 for the selected pull requests.
+    """
     settings = get_settings()
     mode = data_mode or resolve_ci_data_mode(settings)
     if mode == "hybrid":
@@ -250,6 +497,8 @@ async def build_poc_dashboard(
             github_client=github_client,
             records=records,
             task_id=task_id,
+            analyse=analyse,
+            reuse_analysis=reuse_analysis,
         )
     return await _build_mock_dashboard(
         records=records,
@@ -257,6 +506,8 @@ async def build_poc_dashboard(
         clock=clock,
         repository=repository,
         pull_request_number=pull_request_number,
+        analyse=analyse,
+        reuse_analysis=reuse_analysis,
     )
 
 
@@ -267,16 +518,26 @@ async def _build_mock_dashboard(
     clock: Callable[[], datetime] | None,
     repository: str | None,
     pull_request_number: int | None,
+    analyse: bool = False,
+    reuse_analysis: bool = False,
 ) -> PocDashboardResponse:
     provenance = describe_data_mode("mock", world="poc", github_live=False)
     source = records if records is not None else build_checkout_source_records()
-    pipeline = create_acceptance_pipeline(
-        llm=build_llm_service(),
-        records=source,
-        store=store,
-        clock=clock,
-        data_mode="mock",
-    )
+    pipeline_holder: list = []
+
+    def pipeline():
+        if not pipeline_holder:
+            pipeline_holder.append(
+                create_acceptance_pipeline(
+                    llm=build_llm_service(),
+                    records=source,
+                    store=store,
+                    clock=clock,
+                    data_mode="mock",
+                )
+            )
+        return pipeline_holder[0]
+
     repository_id = source.repository.repository_id
     repo_name = source.repository.full_name
     numbers = sorted(source.pull_requests)
@@ -284,18 +545,62 @@ async def _build_mock_dashboard(
         numbers = [n for n in numbers if n == pull_request_number]
     if repository and repository.strip() and repository.strip() != repo_name:
         numbers = []
+    metadata_providers = None
+    if reuse_analysis and numbers:
+        metadata_providers, _ = create_providers_for_data_mode(
+            "mock", world="poc", records=source
+        )
     rows: list[PocPullRequest] = []
+    refresh_failures: list[str] = []
     for number in numbers:
-        result = await pipeline.run(
-            AcceptancePipelineRequest(
-                repository_id=repository_id,
-                pull_request_number=number,
-                pull_request_id=pull_request_id_for(number),
-                base_revision=source.base_revision,
-                head_revision=source.pull_requests[number].head_revision,
+        head_revision = source.pull_requests[number].head_revision
+
+        async def _analyse(number: int = number, head_revision: str = head_revision) -> PocPullRequest:
+            result = await pipeline().run(
+                AcceptancePipelineRequest(
+                    repository_id=repository_id,
+                    pull_request_number=number,
+                    pull_request_id=pull_request_id_for(number),
+                    base_revision=source.base_revision,
+                    head_revision=head_revision,
+                )
+            )
+            return _present(result)
+
+        bundle = None
+        if metadata_providers is not None:
+            bundle = await metadata_providers.pull_request.get_pull_request_bundle(
+                repository_id, number
+            )
+            if bundle is None:
+                continue
+
+        def _metadata(bundle: PullRequestBundle | None = bundle) -> PocPullRequest:
+            assert bundle is not None
+            return _metadata_row(
+                bundle, repository_id=repository_id, repository_full_name=repo_name
+            )
+
+        rows.append(
+            await _resolve_row(
+                identity=_analysis_identity(
+                    "mock", repository=repo_name, pull_request_number=number, task_id=None
+                ),
+                key=_analysis_key(
+                    "mock",
+                    repository=repo_name,
+                    pull_request_number=number,
+                    base_revision=source.base_revision,
+                    head_revision=head_revision,
+                    task_id=None,
+                ),
+                reuse_analysis=reuse_analysis,
+                analyse=analyse,
+                run=_analyse,
+                metadata=_metadata,
+                refresh_failures=refresh_failures,
             )
         )
-        rows.append(_present(result))
     return _finalize_dashboard(
         rows=rows,
         provenance=provenance,
@@ -306,6 +611,7 @@ async def _build_mock_dashboard(
             available_pull_request_numbers=sorted(source.pull_requests),
         ),
         evidence_limitations=list(_MOCK_EVIDENCE_LIMITATIONS),
+        refresh_failures=refresh_failures,
     )
 
 
@@ -319,8 +625,10 @@ async def _build_hybrid_dashboard(
     github_client: GitHubClient | None,
     records: CheckoutSourceRecords | None,
     task_id: str | None = None,
+    analyse: bool = False,
+    reuse_analysis: bool = False,
 ) -> PocDashboardResponse:
-    hybrid_repo = require_hybrid_repository(settings)
+    configured_repo = require_hybrid_repository(settings)
     raw_selected = (repository or "").strip()
     if raw_selected:
         try:
@@ -332,7 +640,7 @@ async def _build_hybrid_dashboard(
                 f"Requested repository must be owner/name: {exc}"
             ) from exc
     else:
-        selected_repo = hybrid_repo
+        selected_repo = configured_repo
     # An explicit repository query may name any owner/repo the GitHub token can read.
     # The configured hybrid repository remains the default when none is supplied.
     hybrid_repo = selected_repo
@@ -346,15 +654,24 @@ async def _build_hybrid_dashboard(
         settings=settings,
         github_client=client,
     )
+    pipeline_holder: list = []
+
+    def pipeline():
+        # Built on first analysis only; metadata-only views never construct it.
+        if not pipeline_holder:
+            pipeline_holder.append(
+                create_acceptance_pipeline(
+                    llm=build_llm_service(),
+                    records=records if records is not None else build_checkout_source_records(),
+                    store=store,
+                    clock=clock,
+                    data_mode="hybrid",
+                    github_client=client,
+                )
+            )
+        return pipeline_holder[0]
+
     try:
-        pipeline = create_acceptance_pipeline(
-            llm=build_llm_service(),
-            records=records if records is not None else build_checkout_source_records(),
-            store=store,
-            clock=clock,
-            data_mode="hybrid",
-            github_client=client,
-        )
         repository_id = repository_id_for(hybrid_repo)
         listed = await providers.pull_request.list_pull_requests(repository_id)
         listed_by_number = {item.number: item for item in listed}
@@ -363,9 +680,10 @@ async def _build_hybrid_dashboard(
         available_numbers = sorted(eligible_by_number)
         evidence_limitations = list(_HYBRID_EVIDENCE_LIMITATIONS)
 
-        # Unfiltered hybrid must not run Modules 1–12 for every eligible PR
-        # (rate limits / long wall time). Prefer an explicit PR, else one
-        # mapped/open candidate. Never fall back to a closed, unmerged PR.
+        # Unfiltered hybrid lists every eligible PR for the selected repository.
+        # An explicit pull_request query still analyses or displays that PR alone
+        # so the report page can load one analysis without rebuilding the list.
+        # Never fall back to a closed, unmerged PR.
         targets: list[int] = []
         if pull_request_number is not None:
             requested = listed_by_number.get(pull_request_number)
@@ -387,43 +705,12 @@ async def _build_hybrid_dashboard(
                     "hybrid dashboard (only open and merged pull requests are shown)."
                 )
         elif available_numbers:
-            mapped_numbers: list[int] = []
-            project_task = providers.project_task
-            if isinstance(project_task, HybridMappedProjectTaskProvider):
-                mapped_numbers = sorted(
-                    {
-                        entry.pull_request_number
-                        for entry in project_task.mapping.entries
-                        if entry.pull_request_number in eligible_by_number
-                    }
-                )
-            open_numbers = sorted(
-                item.number for item in eligible if is_open_pull_request(item)
-            )
-            if mapped_numbers:
-                chosen = mapped_numbers[0]
-            elif open_numbers:
-                chosen = open_numbers[0]
-            else:
-                chosen = available_numbers[0]
-            targets = [chosen]
-            chosen_pr = eligible_by_number[chosen]
-            if is_open_pull_request(chosen_pr):
-                evidence_limitations.append(
-                    "Unfiltered hybrid dashboard analyses one open pull request only "
-                    f"(#{chosen}); select a pull request filter to analyse a different PR. "
-                    "Modules 1–12 are not run for every eligible pull request."
-                )
-            else:
-                evidence_limitations.append(
-                    "Unfiltered hybrid dashboard selected merged pull request "
-                    f"#{chosen} for display only (no open pull requests were available). "
-                    "Active readiness analysis was not run."
-                )
+            targets = list(available_numbers)
         else:
             evidence_limitations.append(_EMPTY_ELIGIBLE_PRS_MESSAGE)
 
         rows: list[PocPullRequest] = []
+        refresh_failures: list[str] = []
         for number in targets:
             summary = eligible_by_number.get(number)
             bundle = await providers.pull_request.get_pull_request_bundle(
@@ -453,35 +740,135 @@ async def _build_hybrid_dashboard(
                     "excluded from analysis."
                 )
                 continue
-            result = await pipeline.run(
-                AcceptancePipelineRequest(
-                    repository_id=repository_id,
-                    pull_request_number=number,
-                    pull_request_id=live_pull_request_id_for(hybrid_repo, number),
-                    base_revision=bundle.base.commit_sha,
-                    head_revision=bundle.head.commit_sha,
-                    task_id=task_id,
+            async def _analyse(
+                number: int = number,
+                bundle: PullRequestBundle = bundle,
+                pr: PullRequestContext = pr,
+            ) -> PocPullRequest:
+                result = await pipeline().run(
+                    AcceptancePipelineRequest(
+                        repository_id=repository_id,
+                        pull_request_number=number,
+                        pull_request_id=live_pull_request_id_for(hybrid_repo, number),
+                        base_revision=bundle.base.commit_sha,
+                        head_revision=bundle.head.commit_sha,
+                        task_id=task_id,
+                    )
+                )
+                presented = _present(result)
+                # Preserve an explicit open label when the live PR is open.
+                if is_open_pull_request(pr) and presented.state != "open":
+                    presented = presented.model_copy(update={"state": "open"})
+                return presented
+
+            def _metadata(bundle: PullRequestBundle = bundle) -> PocPullRequest:
+                return _metadata_row(
+                    bundle, repository_id=repository_id, repository_full_name=hybrid_repo
+                )
+
+            rows.append(
+                await _resolve_row(
+                    identity=_analysis_identity(
+                        "hybrid",
+                        repository=hybrid_repo,
+                        pull_request_number=number,
+                        task_id=task_id,
+                    ),
+                    key=_analysis_key(
+                        "hybrid",
+                        repository=hybrid_repo,
+                        pull_request_number=number,
+                        base_revision=bundle.base.commit_sha,
+                        head_revision=bundle.head.commit_sha,
+                        task_id=task_id,
+                    ),
+                    reuse_analysis=reuse_analysis,
+                    analyse=analyse,
+                    run=_analyse,
+                    metadata=_metadata,
+                    refresh_failures=refresh_failures,
                 )
             )
-            presented = _present(result)
-            # Preserve an explicit open label when the live PR is open.
-            if is_open_pull_request(pr) and presented.state != "open":
-                presented = presented.model_copy(update={"state": "open"})
-            rows.append(presented)
         return _finalize_dashboard(
             rows=rows,
             provenance=provenance,
             selection=PocDashboardSelection(
                 repository=hybrid_repo,
                 pull_request_number=pull_request_number,
-                available_repositories=[hybrid_repo],
+                available_repositories=await _available_hybrid_repositories(
+                    client,
+                    selected=hybrid_repo,
+                    configured=configured_repo,
+                ),
                 available_pull_request_numbers=available_numbers,
             ),
             evidence_limitations=evidence_limitations,
+            refresh_failures=refresh_failures,
         )
     finally:
         if owns_client:
             await client.aclose()
+
+
+async def _paginate_repository_full_names(fetch) -> list[str]:
+    names: list[str] = []
+    page = 1
+    while page <= _MAX_REPOSITORY_LIST_PAGES:
+        batch, has_next = await fetch(page)
+        for item in batch:
+            raw = item.get("full_name") if isinstance(item, dict) else None
+            if not isinstance(raw, str) or not raw.strip():
+                continue
+            try:
+                names.append(normalize_full_name(raw))
+            except ValueError:
+                continue
+        if not batch or not has_next:
+            break
+        page += 1
+    return names
+
+
+async def _available_hybrid_repositories(
+    client: GitHubClient,
+    *,
+    selected: str,
+    configured: str,
+) -> list[str]:
+    """Repositories the operator can select for the hybrid Change Intelligence list.
+
+    Always includes the configured hybrid repository and the current selection.
+    Catalogue discovery uses the existing GitHub pagination helpers and fails
+    closed to those known names when the token cannot list repositories.
+    """
+    names = {selected, configured}
+
+    async def user_page(page: int) -> tuple[list[dict[str, object]], bool]:
+        return await client.list_authenticated_user_repositories(
+            page=page,
+            per_page=_REPOSITORY_LIST_PER_PAGE,
+        )
+
+    try:
+        names.update(await _paginate_repository_full_names(user_page))
+    except Exception:
+        logger.info("Hybrid user repository catalogue was unavailable.")
+
+    organisation = (client.organisation or "").strip()
+    if organisation:
+        async def org_page(page: int) -> tuple[list[dict[str, object]], bool]:
+            return await client.list_organisation_repositories(
+                organisation,
+                page=page,
+                per_page=_REPOSITORY_LIST_PER_PAGE,
+            )
+
+        try:
+            names.update(await _paginate_repository_full_names(org_page))
+        except Exception:
+            logger.info("Hybrid organisation repository catalogue was unavailable.")
+
+    return sorted((name for name in names if name), key=str.casefold)
 
 
 def _finalize_dashboard(
@@ -490,10 +877,14 @@ def _finalize_dashboard(
     provenance,
     selection: PocDashboardSelection,
     evidence_limitations: list[str],
+    refresh_failures: list[str] | None = None,
 ) -> PocDashboardResponse:
     generated = [row.report_generated_at for row in rows if row.report_generated_at is not None]
     runs = [row.last_run_at for row in rows if row.last_run_at is not None]
     return PocDashboardResponse(
+        latest_refresh_failed=bool(refresh_failures),
+        latest_refresh_failure_reason=refresh_failures[0] if refresh_failures else None,
+        showing_cached_result=bool(refresh_failures),
         last_run_at=max(runs) if runs else datetime.now(UTC),
         generated_at=max(generated) if generated else None,
         data_source=data_source_label(provenance),

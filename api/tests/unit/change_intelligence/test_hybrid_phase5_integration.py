@@ -281,10 +281,10 @@ async def test_poc_dashboard_hybrid_lists_live_prs_with_selection(
 
 
 @pytest.mark.asyncio
-async def test_poc_dashboard_hybrid_unfiltered_analyses_one_pr_only(
+async def test_poc_dashboard_hybrid_unfiltered_analyses_every_eligible_pr(
     hybrid_settings: Settings, github_client: GitHubClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Unfiltered hybrid must not run Modules 1–12 for every listed PR."""
+    """Unfiltered hybrid lists and analyses every eligible pull request."""
     monkeypatch.setattr(
         "app.change_intelligence.services.poc_dashboard.get_settings",
         lambda: hybrid_settings,
@@ -359,9 +359,9 @@ async def test_poc_dashboard_hybrid_unfiltered_analyses_one_pr_only(
     )
     pipeline = MagicMock()
     pipeline.run = AsyncMock(
-        return_value=MagicMock(
+        side_effect=lambda request: MagicMock(
             repository_id=repo_id,
-            pull_request_number=7,
+            pull_request_number=request.pull_request_number,
             base_revision="a" * 40,
             head_revision="b" * 40,
             context=None,
@@ -400,10 +400,9 @@ async def test_poc_dashboard_hybrid_unfiltered_analyses_one_pr_only(
     )
     assert dashboard.selection is not None
     assert dashboard.selection.available_pull_request_numbers == [7, 8, 9]
-    assert len(dashboard.pull_requests) == 1
-    assert dashboard.pull_requests[0].pull_request_number == 7
-    pipeline.run.assert_awaited_once()
-    assert any(
+    assert [row.pull_request_number for row in dashboard.pull_requests] == [7, 8, 9]
+    assert pipeline.run.await_count == 3
+    assert not any(
         "one open pull request only" in item.lower()
         for item in dashboard.evidence_limitations
     )
