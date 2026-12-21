@@ -1206,9 +1206,7 @@ def _semantic_scope(result: AcceptancePipelineResult) -> PocSemanticScopeView | 
         )
         if getattr(item, "expected_behaviour", None):
             expected_behaviour = item.expected_behaviour
-        missing_behaviour = list(
-            dict.fromkeys(item.missing_functionality or item.unsupported_intents or [])
-        )
+        missing_behaviour = list(dict.fromkeys(item.missing_functionality or []))
         evidence_items = _evidence_items_for_requirement(
             item,
             packages_by_id.get(item.requirement_id),

@@ -833,7 +833,9 @@ async def test_not_implemented_assessment_surfaces_missing_and_unrelated_changes
     assert assessed.semantic_scope is not None
     requirement = assessed.semantic_scope.requirements[0]
     assert requirement.classification.value == "not_implemented"
-    assert requirement.missing_functionality
+    assert requirement.explanation == "The cited change does not provide the requested service."
+    # The fulfilment judge listed no missing behaviour; the rationale is not copied there.
+    assert requirement.missing_functionality == []
     assert assessed.semantic_scope.scope_decision is not None
     assert assessed.semantic_scope.summary.not_implemented_requirement_ids == [
         _REQUIREMENT_ID

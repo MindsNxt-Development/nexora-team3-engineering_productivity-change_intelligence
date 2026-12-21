@@ -446,6 +446,7 @@ async def _assess_hunk_fulfilment(
                             "Baseline evidence already establishes the requested behaviour."
                         ),
                         "assessment_method": "deterministic",
+                        "missing_functionality": [],
                         "certainty": EvidenceCertainty.MEDIUM,
                         "evidence": baseline_evidence,
                         "related_paths": [
@@ -590,10 +591,11 @@ async def _assess_hunk_fulfilment(
             for hunk in evidence.get("implementation_hunks") or []
             if str(hunk.get("what_it_does") or "").strip()
         ]
-        if label in {"partially_delivered", "not_delivered"} and missing_behaviour:
-            missing = missing_behaviour
+        # Only what a judge reported missing; never the statement or rationale.
+        if label in {"delivered_by_pr", "already_on_base"}:
+            missing = []
         else:
-            missing = [rationale] if label == "not_delivered" else []
+            missing = missing_behaviour or list(item.missing_functionality)
         updated = item.model_copy(
             update={
                 "classification": classification,
