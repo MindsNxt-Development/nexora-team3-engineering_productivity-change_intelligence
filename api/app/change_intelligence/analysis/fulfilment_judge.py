@@ -77,6 +77,13 @@ _SYSTEM_PROMPT = (
     "after this pull request, not about whether the case is explicitly coded or "
     "tested: a case that a condition excludes because the condition only "
     "matches other cases is covered, and the condition line is its evidence. "
+    "A case that requires an action to be skipped, excluded or not repeated is "
+    "covered only by a supplied condition that performs that exclusion; a value "
+    "that is set but never checked by any supplied code prevents nothing. "
+    "A test that asserts an outcome shows what its author expects, not that the "
+    "code produces it: derive outcome_after_pr from the implementation and "
+    "called_functions. The evidence_line of a case must handle that case; a "
+    "line that handles only a different listed value does not cover it. "
     "A missing test is a note, never a reason for "
     "covered to be false. A criterion can be satisfied implicitly by how the pull request's "
     "code is written (for example, a condition only considers certain states, so "
@@ -96,7 +103,9 @@ _SYSTEM_PROMPT = (
     "true before this pull request only because nothing was checked or "
     "restricted at all (vacuously true) is not already_on_base; if this pull "
     "request introduces the check or restriction and the criterion holds after "
-    "it, use delivered_by_pr. "
+    "it, use delivered_by_pr. If after this pull request the criterion still "
+    "holds only because the behaviour it limits does not exist at all, use "
+    "not_delivered: the pull request has not introduced what makes it hold. "
     "Before choosing delivered_by_pr, check every case, state or condition named "
     "in the criterion statement against the code; each one the code does not "
     "handle is missing behaviour. The absence of a hunk or test dedicated to a "
@@ -570,7 +579,7 @@ def _fragment_supplied(bare: str, supplied: str, lines: frozenset[str]) -> bool:
     # supplied lines followed by a supplied remainder.
     for line in lines:
         if len(line) >= 4 and bare.startswith(line):
-            rest = bare[len(line) :].strip()
+            rest = _bare_line(bare[len(line) :].lstrip(" ,;|"))
             if not rest or _fragment_supplied(rest, supplied, lines):
                 return True
     return False
@@ -594,13 +603,48 @@ def evidence_line_supplied(line: str, supplied: str) -> bool:
     )
 
 
+_CASE_STOPWORDS = frozenset(
+    "a an and are as at be by for from in is it its of on or that the their this to "
+    "was were with without not no".split()
+)
+
+
+def _words(text: str) -> set[str]:
+    split = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", str(text or ""))
+    return {word for word in re.findall(r"[a-z0-9]+", split.lower()) if word not in _CASE_STOPWORDS}
+
+
+def evidence_names_only_sibling(item: dict[str, Any], cases: list[dict[str, Any]]) -> bool:
+    """The case's evidence handles a sibling case instead of this one.
+
+    Siblings require the same outcome and differ in a few words (the listed
+    values). Evidence that names a sibling's distinguishing word but none of
+    this case's does not show this case.
+    """
+    evidence = _words(item.get("evidence_line") or "")
+    own = _words(item["case"])
+    outcome = _squash(item.get("required_outcome") or "").lower()
+    if not evidence or not outcome:
+        return False
+    for other in cases:
+        if other is item or _squash(other.get("required_outcome") or "").lower() != outcome:
+            continue
+        theirs = _words(other["case"])
+        mine_only, theirs_only = own - theirs, theirs - own
+        if not mine_only or not theirs_only or len(mine_only) > 3 or len(theirs_only) > 3:
+            continue
+        if evidence & theirs_only and not evidence & mine_only:
+            return True
+    return False
+
+
 def apply_case_coverage(
     label: str,
     rationale: str,
     cases: list[dict[str, Any]],
     supplied: str,
 ) -> tuple[str, str, dict[str, str] | None, list[str]]:
-    """delivered_by_pr needs every named case covered with a supplied evidence line (veto only).
+    """delivered_by_pr needs every named case covered with its own supplied evidence line (veto only).
 
     Returns the uncovered cases so they can be listed as missing behaviour.
     Cases from replies without an ``evidence_line`` field are checked on
@@ -610,8 +654,9 @@ def apply_case_coverage(
     for item in cases:
         if not item["holds_after_pr"]:
             uncovered.append(item["case"])
-        elif "evidence_line" in item and not evidence_line_supplied(
-            item["evidence_line"], supplied
+        elif "evidence_line" in item and (
+            not evidence_line_supplied(item["evidence_line"], supplied)
+            or evidence_names_only_sibling(item, cases)
         ):
             uncovered.append(item["case"])
     if label != "delivered_by_pr" or not uncovered:
@@ -630,7 +675,8 @@ def apply_case_coverage(
 
 
 _UNVERIFIED_PHRASES = re.compile(
-    r"\b(?:assum\w*|presum\w*|not (?:shown|provided|supplied|visible)|"
+    r"\b(?:assum\w*|presum\w*|impl(?:ied|ies)|inferred|likely|(?:appears?|seems?) to|"
+    r"not (?:shown|provided|supplied|visible)|"
     r"unverified|(?:cannot|can't|could not|unable to) (?:be )?(?:verif\w*|confirm\w*|determin\w*)|"
     r"not (?:been )?(?:verified|confirmed))\b",
     re.IGNORECASE,
@@ -652,7 +698,7 @@ def relies_on_unverified_code(
     """
     reasons = list(unverified_dependencies)
     for text in [rationale, *notes]:
-        for sentence in re.split(r"(?<=[.;!?])\s+", text or ""):
+        for sentence in re.split(r"(?<=[.!?])\s+", text or ""):
             if _UNVERIFIED_PHRASES.search(sentence) and _CODE_REFERENCE.search(sentence):
                 reasons.append(sentence.strip())
     return list(dict.fromkeys(item for item in reasons if item))

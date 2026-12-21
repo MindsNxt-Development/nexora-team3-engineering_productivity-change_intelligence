@@ -139,6 +139,14 @@ def test_prompt_forbids_assuming_unshown_behaviour() -> None:
         ("Escalates when no response is provided.", [], [], False),
         ("The case is assumed by the criterion text.", [], [], False),
         ("Done.", ["not covered by a test"], [], False),
+        (
+            "Done.",
+            ["The code relies on the helper to skip handled items; this is implied by the tests."],
+            [],
+            True,
+        ),
+        ("Done.", ["Both values are likely mapped to one constant in code."], [], True),
+        ("The value is likely to change later.", [], [], False),
     ],
 )
 def test_unverified_reliance_detection(rationale, notes, unverified, fires) -> None:

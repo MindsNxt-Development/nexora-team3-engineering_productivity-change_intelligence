@@ -93,6 +93,11 @@ def test_merged_or_elided_quotes_count_when_each_fragment_starts_with_supplied_c
         "assert replacement.status is RequestStatus.PENDING"
     )
     assert evidence_line_supplied(merged, supplied)
+    assert evidence_line_supplied(
+        "+    with pytest.raises(InvalidRequestError, match='overlap'):,"
+        "+        submit(store, first_day, last_day)",
+        supplied,
+    )
     assert evidence_line_supplied(elided, supplied)
     assert not evidence_line_supplied(
         "assert replacement.status is RequestStatus.APPROVED", supplied
@@ -123,6 +128,44 @@ def test_case_coverage_veto(cases, expected, uncovered) -> None:
     assert label == expected
     assert missing == uncovered
     assert (change is None) is (expected == "delivered_by_pr")
+
+
+def _sibling(name: str, line: str, outcome: str = "Item is handled") -> dict:
+    return {**_case(name, True, line), "required_outcome": outcome}
+
+
+def test_evidence_naming_only_a_sibling_value_does_not_cover_the_case() -> None:
+    line = "+        lambda item: item.level is Level.SECOND"
+    supplied = supplied_evidence_text({"implementation_hunks": [{"changed_lines": [line]}]})
+    cases = _cases(
+        [
+            _sibling("First level item reaches its limit", line),
+            _sibling("Second level item reaches its limit", line),
+            _sibling("Other level item reaches its limit", line, "Item is not handled"),
+        ]
+    )
+    label, _, change, missing = apply_case_coverage("delivered_by_pr", "Done.", cases, supplied)
+    assert label == "partially_delivered"
+    assert missing == ["First level item reaches its limit"]
+    assert change is not None
+
+
+def test_evidence_naming_both_sibling_values_covers_both() -> None:
+    line = "+ALLOWED = (Level.FIRST, Level.SECOND)"
+    supplied = supplied_evidence_text({"implementation_hunks": [{"changed_lines": [line]}]})
+    cases = _cases(
+        [
+            _sibling("First level item reaches its limit", line),
+            _sibling("Second level item reaches its limit", line),
+        ]
+    )
+    assert apply_case_coverage("delivered_by_pr", "Done.", cases, supplied)[0] == "delivered_by_pr"
+
+
+def test_prompt_rejects_test_only_and_vacuous_credit() -> None:
+    assert "prevents nothing" in _SYSTEM_PROMPT
+    assert "not that the code produces it" in _SYSTEM_PROMPT
+    assert "does not exist at all, use not_delivered" in _SYSTEM_PROMPT.replace("\n", " ")
 
 
 def test_case_coverage_never_raises_a_label() -> None:
