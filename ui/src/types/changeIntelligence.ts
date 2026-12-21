@@ -303,6 +303,16 @@ export interface PocSemanticRequirementView {
   inspection_diagnostics?: RequirementInspectionDiagnostics | null;
 }
 
+export interface ScopeFulfilmentCounters {
+  total: number;
+  satisfied: number;
+  implemented_in_pr: number;
+  partially: number;
+  already_implemented: number;
+  not_completed: number;
+  unproven: number;
+}
+
 export interface PocSemanticScopeView {
   available: boolean;
   overall: string | null;
@@ -313,6 +323,8 @@ export interface PocSemanticScopeView {
   partially_in_scope_files?: string[];
   out_of_scope_files?: string[];
   limitations?: string[];
+  /** Criterion counters derived by the API from ``scope_decision.fulfilment_summary``. */
+  fulfilment_counters?: ScopeFulfilmentCounters | null;
   scope_decision?: {
     scope_verdict: "in_scope" | "partially_in_scope" | "out_of_scope" | "insufficient_evidence" | null;
     analysis_status?: "ok" | "analysis_failed";

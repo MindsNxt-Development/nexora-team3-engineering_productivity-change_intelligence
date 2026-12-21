@@ -32,8 +32,7 @@ import {
   riskLabel,
   scopeAcceptanceCriteria,
   scopeAnswerBanner,
-  scopeDashboardMetrics,
-  semanticCriterionCounts,
+  scopeFulfilmentCounters,
   semanticFulfilmentLabel,
   symbolChangeSummary,
   summarizeRecommendation,
@@ -636,11 +635,11 @@ function ScopeSection({ pullRequest }: SectionProps) {
     decision,
     analysisFailureReason(semantic),
   );
-  const counts = semanticCriterionCounts(semantic);
-  const metrics = scopeDashboardMetrics(counts);
+  const counters = scopeFulfilmentCounters(semantic);
   const criteria = scopeAcceptanceCriteria(semantic);
-  const banner = scopeAnswerBanner(semantic, counts);
-  const total = metrics.total;
+  const banner = scopeAnswerBanner(semantic, counters, pullRequest.target_branch);
+  const total = counters.total;
+  const open = Math.max(0, total - counters.implemented_in_pr - counters.already_implemented - counters.partially);
 
   return (
     <section
@@ -670,13 +669,16 @@ function ScopeSection({ pullRequest }: SectionProps) {
 
       <div className="cid-scope-validation" data-testid="semantic-scope">
         <div className="cid-scope-overall" data-testid="scope-overall">
+          <p className="cid-scope-completion-line" data-testid="scope-completion-line">
+            {banner.detail}
+          </p>
           <div className="cid-scope-metrics" data-testid="scope-criterion-counts">
             <div className="cid-scope-metric cid-scope-metric-good">
               <span className="cid-scope-metric-icon" aria-hidden="true">
                 <ScopeCheckIcon />
               </span>
               <strong>
-                {metrics.satisfied} / {metrics.total}
+                {counters.satisfied} / {counters.total}
               </strong>
               <span>Acceptance criteria satisfied</span>
             </div>
@@ -684,21 +686,28 @@ function ScopeSection({ pullRequest }: SectionProps) {
               <span className="cid-scope-metric-icon" aria-hidden="true">
                 <ScopeCodeIcon />
               </span>
-              <strong>{metrics.implementedInPr}</strong>
+              <strong>{counters.implemented_in_pr}</strong>
               <span>Implemented in PR</span>
+            </div>
+            <div className="cid-scope-metric cid-scope-metric-info">
+              <span className="cid-scope-metric-icon" aria-hidden="true">
+                <ScopeNeutralIcon />
+              </span>
+              <strong>{counters.partially}</strong>
+              <span>Partially implemented</span>
             </div>
             <div className="cid-scope-metric cid-scope-metric-info">
               <span className="cid-scope-metric-icon" aria-hidden="true">
                 <ScopeStackIcon />
               </span>
-              <strong>{metrics.alreadyImplemented}</strong>
+              <strong>{counters.already_implemented}</strong>
               <span>Already implemented</span>
             </div>
             <div className="cid-scope-metric cid-scope-metric-neutral">
               <span className="cid-scope-metric-icon" aria-hidden="true">
                 <ScopeNeutralIcon />
               </span>
-              <strong>{metrics.notCompleted}</strong>
+              <strong>{counters.not_completed}</strong>
               <span>Not completed</span>
             </div>
           </div>
@@ -708,44 +717,62 @@ function ScopeSection({ pullRequest }: SectionProps) {
                 className="cid-scope-progress"
                 data-testid="scope-progress"
                 role="img"
-                aria-label={`Implemented in PR ${metrics.implementedInPr}, already implemented ${metrics.alreadyImplemented}, not completed ${metrics.unsatisfied}`}
+                aria-label={`Implemented in PR ${counters.implemented_in_pr}, partially implemented ${counters.partially}, already implemented ${counters.already_implemented}, not completed ${counters.not_completed}`}
               >
-                {metrics.implementedInPr > 0 ? (
+                {counters.implemented_in_pr > 0 ? (
                   <span
                     className="cid-scope-progress-pr"
-                    style={{ width: `${(metrics.implementedInPr / total) * 100}%` }}
+                    style={{ width: `${(counters.implemented_in_pr / total) * 100}%` }}
                   />
                 ) : null}
-                {metrics.alreadyImplemented > 0 ? (
+                {counters.partially > 0 ? (
+                  <span
+                    className="cid-scope-progress-partial"
+                    style={{ width: `${(counters.partially / total) * 100}%` }}
+                  />
+                ) : null}
+                {counters.already_implemented > 0 ? (
                   <span
                     className="cid-scope-progress-existing"
-                    style={{ width: `${(metrics.alreadyImplemented / total) * 100}%` }}
+                    style={{ width: `${(counters.already_implemented / total) * 100}%` }}
                   />
                 ) : null}
-                {metrics.unsatisfied > 0 ? (
+                {open > 0 ? (
                   <span
                     className="cid-scope-progress-open"
-                    style={{ width: `${(metrics.unsatisfied / total) * 100}%` }}
+                    style={{ width: `${(open / total) * 100}%` }}
                   />
                 ) : null}
               </div>
               <div className="cid-scope-progress-legend" data-testid="scope-progress-legend">
-                {metrics.implementedInPr > 0 ? (
+                {counters.implemented_in_pr > 0 ? (
                   <span>
                     <i className="cid-scope-legend-pr" aria-hidden="true" />
-                    Implemented in PR ({metrics.implementedInPr})
+                    Implemented in PR ({counters.implemented_in_pr})
                   </span>
                 ) : null}
-                {metrics.alreadyImplemented > 0 ? (
+                {counters.partially > 0 ? (
+                  <span>
+                    <i className="cid-scope-legend-partial" aria-hidden="true" />
+                    Partially implemented ({counters.partially})
+                  </span>
+                ) : null}
+                {counters.already_implemented > 0 ? (
                   <span>
                     <i className="cid-scope-legend-existing" aria-hidden="true" />
-                    Already Implemented ({metrics.alreadyImplemented})
+                    Already Implemented ({counters.already_implemented})
                   </span>
                 ) : null}
-                {metrics.unsatisfied > 0 ? (
+                {counters.not_completed > 0 ? (
                   <span>
                     <i className="cid-scope-legend-open" aria-hidden="true" />
-                    Not completed ({metrics.unsatisfied})
+                    Not completed ({counters.not_completed})
+                  </span>
+                ) : null}
+                {counters.unproven > 0 ? (
+                  <span>
+                    <i className="cid-scope-legend-open" aria-hidden="true" />
+                    Unproven ({counters.unproven})
                   </span>
                 ) : null}
               </div>
@@ -1032,6 +1059,7 @@ function ScopeCriterionRow({
       <td className="cid-scope-requirement-cell" data-label="Requirement (Acceptance Criteria)">
         <p className="cid-semantic-statement">{requirement.statement}</p>
         <ScopeDirectEvidence requirement={requirement} />
+        <ScopeCriterionFindings requirement={requirement} />
       </td>
       <td className="cid-scope-result-cell" data-label="Result">
         <span className={`cid-scope-result ${scopeResultClass(requirement.classification)}`}>
@@ -1044,6 +1072,51 @@ function ScopeCriterionRow({
         </span>
       </td>
     </tr>
+  );
+}
+
+function ScopeCriterionFindings({
+  requirement,
+}: {
+  requirement: PocSemanticRequirementView;
+}) {
+  const normalisation = (requirement.label_normalisation ?? "").trim();
+  const missing =
+    requirement.classification === "partially_implements"
+      ? (requirement.missing_behaviour ?? []).filter((item) => item.trim())
+      : [];
+  const notes = (requirement.notes ?? []).filter((item) => item.trim());
+  if (!normalisation && missing.length === 0 && notes.length === 0) {
+    return null;
+  }
+  return (
+    <div className="cid-scope-findings" data-testid="scope-criterion-findings">
+      {normalisation ? (
+        <p className="cid-note" data-testid="scope-criterion-normalisation">
+          {normalisation}
+        </p>
+      ) : null}
+      {missing.length > 0 ? (
+        <div data-testid="scope-criterion-missing">
+          <p className="cid-note">Missing behaviour:</p>
+          <ul>
+            {missing.map((item) => (
+              <li key={item}>{item}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      {notes.length > 0 ? (
+        <div data-testid="scope-criterion-notes">
+          <p className="cid-note">Notes:</p>
+          <ul>
+            {notes.map((item) => (
+              <li key={item}>{item}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+    </div>
   );
 }
 

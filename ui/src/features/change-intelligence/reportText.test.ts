@@ -16,6 +16,9 @@ import {
   semanticFileScopeGroups,
   semanticFulfilmentLabel,
   scopeDashboardMetrics,
+  scopeCompletionLine,
+  scopeFulfilmentCounters,
+  scopeSummarySentence,
   semanticCriterionCounts,
   directScopeEvidenceItems,
   criterionEvidenceGuidance,
@@ -30,6 +33,7 @@ import {
   readableFor,
 } from "@/features/change-intelligence/reportText";
 import { formatAnalysisDateTime } from "@/features/change-intelligence/mappingReviewUtils";
+import type { ScopeFulfilmentCounters } from "@/types/changeIntelligence";
 
 const pr88 = dashboard.pull_requests[0];
 const readable = readableFor(pr88);
@@ -318,9 +322,92 @@ describe("recommendation, impact and risk summaries", () => {
     expect(primaryScopeLabel("in_scope")).toBe("In Scope");
     expect(primaryScopeLabel("out_of_scope")).toBe("Out of Scope");
     expect(primaryScopeLabel("insufficient_evidence")).toBe("Insufficient Evidence");
+    expect(primaryScopeLabel("partially_in_scope")).toBe(
+      "Partially In Scope — includes unrelated changes",
+    );
     expect(primaryScopeLabel("analysis_failed", "AI provider unavailable: no credits")).toBe(
       "Analysis failed — AI provider unavailable: no credits",
     );
+  });
+
+  it("builds completion wording from counters, independent of scope", () => {
+    const counters = (partial: Partial<ScopeFulfilmentCounters>): ScopeFulfilmentCounters => ({
+      total: 4,
+      satisfied: 0,
+      implemented_in_pr: 0,
+      partially: 0,
+      already_implemented: 0,
+      not_completed: 0,
+      unproven: 0,
+      ...partial,
+    });
+    const allDelivered = counters({ satisfied: 4, implemented_in_pr: 4 });
+    expect(scopeCompletionLine(allDelivered, "main")).toBe("4 of 4 criteria delivered");
+    expect(
+      scopeCompletionLine(
+        counters({ satisfied: 2, implemented_in_pr: 1, partially: 1, not_completed: 1, already_implemented: 1 }),
+        "main",
+      ),
+    ).toBe("1 delivered, 1 partially, 1 not delivered, 1 already on main");
+    expect(scopeSummarySentence("partially_in_scope", allDelivered)).toBe(
+      "All criteria delivered; the PR also includes changes unrelated to the task.",
+    );
+    expect(scopeSummarySentence("in_scope", allDelivered)).toBe(
+      "All criteria delivered; the PR contains only task-related changes.",
+    );
+    expect(scopeSummarySentence("out_of_scope", counters({ not_completed: 4 }))).toBe(
+      "No criteria delivered; the PR's changes are unrelated to the task.",
+    );
+    expect(
+      scopeSummarySentence(
+        "in_scope",
+        counters({ satisfied: 1, implemented_in_pr: 1, partially: 1, not_completed: 2 }),
+      ),
+    ).toBe("1 of 4 criteria delivered; the PR contains only task-related changes.");
+  });
+
+  it("prefers published counters and recounts classifications for legacy payloads", () => {
+    const requirement = (classification: string) => ({
+      statement: classification,
+      classification,
+      certainty: "high",
+      explanation: "",
+      source_kind: "acceptance_criterion",
+      supported_behaviours: [],
+      unsupported_behaviours: [],
+      files: [],
+      symbols: [],
+      direct_evidence: [],
+      indirect_evidence: [],
+      missing_evidence: [],
+    });
+    const legacy = {
+      available: true,
+      overall: "fully_addressed",
+      summary: null,
+      requirements: ["implements", "partially_implements", "not_implemented", "related_supporting"].map(
+        requirement,
+      ),
+    };
+    expect(scopeFulfilmentCounters(legacy)).toEqual({
+      total: 4,
+      satisfied: 2,
+      implemented_in_pr: 1,
+      partially: 1,
+      already_implemented: 1,
+      not_completed: 1,
+      unproven: 0,
+    });
+    const published = {
+      total: 4,
+      satisfied: 4,
+      implemented_in_pr: 4,
+      partially: 0,
+      already_implemented: 0,
+      not_completed: 0,
+      unproven: 0,
+    };
+    expect(scopeFulfilmentCounters({ ...legacy, fulfilment_counters: published })).toEqual(published);
   });
 
   it("prefers authoritative backend file groups when present", () => {

@@ -104,9 +104,13 @@ describe("PullRequestReportPage", () => {
     expect(scope).toHaveTextContent("Scope Validation");
     expect(scope).toHaveTextContent("In Scope");
     expect(screen.getByTestId("scope-answer-banner")).toHaveTextContent(
-      "This PR addresses the requested behaviour.",
+      "All criteria delivered; the PR contains only task-related changes.",
+    );
+    expect(screen.getByTestId("scope-completion-line")).toHaveTextContent(
+      "4 of 4 criteria delivered",
     );
     expect(screen.getByTestId("scope-criterion-counts")).toHaveTextContent("4 / 4");
+    expect(screen.getByTestId("scope-criterion-counts")).toHaveTextContent("Partially implemented");
     expect(screen.getByTestId("scope-criterion-counts")).toHaveTextContent("Acceptance criteria satisfied");
     expect(screen.getByTestId("scope-criterion-counts")).toHaveTextContent("Implemented in PR");
     expect(screen.getByTestId("scope-criterion-counts")).toHaveTextContent("Already implemented");
@@ -675,10 +679,94 @@ describe("PullRequestReportPage", () => {
     });
     await openReport(88);
     const scope = screen.getByTestId("report-section-scope");
-    expect(scope).toHaveTextContent("Partially Completed");
+    expect(screen.getByTestId("scope-decision-badge")).toHaveTextContent(
+      "Partially In Scope — includes unrelated changes",
+    );
     expect(screen.getByTestId("scope-criteria")).toHaveTextContent("Partially Completed");
+    expect(screen.getByTestId("scope-completion-line")).toHaveTextContent("1 partially");
     expect(screen.queryByTestId("file-scope-reasons")).not.toBeInTheDocument();
     expect(scope).not.toHaveTextContent("Shared words alone do not show");
+  });
+
+  it("keeps scope wording separate from completion wording", async () => {
+    const enriched = structuredClone(dashboard);
+    const target = enriched.pull_requests.find((item) => item.pull_request_number === 88)!;
+    target.scope.semantic!.scope_decision = {
+      scope_verdict: "partially_in_scope",
+      confidence: "high",
+      fulfilment_summary: {},
+      limitations: [],
+    };
+    target.scope.semantic!.fulfilment_counters = {
+      total: 4,
+      satisfied: 4,
+      implemented_in_pr: 4,
+      partially: 0,
+      already_implemented: 0,
+      not_completed: 0,
+      unproven: 0,
+    };
+    vi.mocked(getChangeIntelligenceDashboard).mockResolvedValue(enriched);
+    await openReport(88);
+    expect(screen.getByTestId("scope-decision-badge")).toHaveTextContent(
+      "Partially In Scope — includes unrelated changes",
+    );
+    expect(screen.getByTestId("scope-completion-line")).toHaveTextContent("4 of 4 criteria delivered");
+    expect(screen.getByTestId("scope-answer-banner")).toHaveTextContent(
+      "All criteria delivered; the PR also includes changes unrelated to the task.",
+    );
+    expect(screen.getByTestId("scope-criterion-counts")).toHaveTextContent("4 / 4");
+    expect(screen.getByTestId("report-section-scope")).not.toHaveTextContent("Partially Completed");
+  });
+
+  it("reads counters from the published fulfilment counters", async () => {
+    const enriched = structuredClone(dashboard);
+    const target = enriched.pull_requests.find((item) => item.pull_request_number === 88)!;
+    target.scope.semantic!.fulfilment_counters = {
+      total: 4,
+      satisfied: 2,
+      implemented_in_pr: 1,
+      partially: 1,
+      already_implemented: 1,
+      not_completed: 1,
+      unproven: 0,
+    };
+    vi.mocked(getChangeIntelligenceDashboard).mockResolvedValue(enriched);
+    await openReport(88);
+    expect(screen.getByTestId("scope-completion-line")).toHaveTextContent(
+      "1 delivered, 1 partially, 1 not delivered, 1 already on main",
+    );
+    expect(screen.getByTestId("scope-criterion-counts")).toHaveTextContent("2 / 4");
+    expect(screen.getByTestId("scope-progress-legend")).toHaveTextContent("Partially implemented (1)");
+    expect(screen.getByTestId("scope-progress-legend")).toHaveTextContent("Not completed (1)");
+  });
+
+  it("shows the label normalisation, missing behaviour, and notes on a criterion card", async () => {
+    const enriched = structuredClone(dashboard);
+    const target = enriched.pull_requests.find((item) => item.pull_request_number === 88)!;
+    const [first, ...others] = target.scope.semantic!.requirements;
+    target.scope.semantic!.requirements = [
+      {
+        ...first,
+        classification: "partially_implements",
+        missing_behaviour: ["pending items are not checked"],
+        notes: ["not covered by a test"],
+        label_normalisation: "Normalised from Implemented: judge reported missing behaviour",
+      },
+      ...others,
+    ];
+    vi.mocked(getChangeIntelligenceDashboard).mockResolvedValue(enriched);
+    await openReport(88);
+    const findings = screen.getByTestId("scope-criterion-findings");
+    expect(within(findings).getByTestId("scope-criterion-normalisation")).toHaveTextContent(
+      "Normalised from Implemented: judge reported missing behaviour",
+    );
+    expect(within(findings).getByTestId("scope-criterion-missing")).toHaveTextContent(
+      "pending items are not checked",
+    );
+    expect(within(findings).getByTestId("scope-criterion-notes")).toHaveTextContent(
+      "not covered by a test",
+    );
   });
 
   it("uses singular wording for a single changed file", async () => {

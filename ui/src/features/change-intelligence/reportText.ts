@@ -3,6 +3,7 @@ import type {
   PocPullRequest,
   PocSemanticEvidenceItemView,
   PocSemanticRequirementView,
+  ScopeFulfilmentCounters,
 } from "@/types/changeIntelligence";
 
 export type Readable = (value: string | null | undefined) => string;
@@ -427,7 +428,7 @@ export function primaryScopeLabel(
     case "in_scope":
       return "In Scope";
     case "partially_in_scope":
-      return "Partially Completed";
+      return "Partially In Scope — includes unrelated changes";
     case "out_of_scope":
       return "Out of Scope";
     case "insufficient_evidence":
@@ -697,6 +698,111 @@ export function semanticCriterionCounts(
     }
   }
   return counts;
+}
+
+/**
+ * Criterion counters. The API derives them from ``fulfilment_summary``; the
+ * recount from per-criterion classifications only serves legacy payloads.
+ */
+export function scopeFulfilmentCounters(
+  semantic: PocPullRequest["scope"]["semantic"] | null | undefined,
+): ScopeFulfilmentCounters {
+  const published = semantic?.fulfilment_counters;
+  if (published && published.total > 0) {
+    return { ...published };
+  }
+  const counters: ScopeFulfilmentCounters = {
+    total: 0,
+    satisfied: 0,
+    implemented_in_pr: 0,
+    partially: 0,
+    already_implemented: 0,
+    not_completed: 0,
+    unproven: 0,
+  };
+  for (const row of scopeAcceptanceCriteria(semantic)) {
+    counters.total += 1;
+    switch (row.classification) {
+      case "implements":
+      case "modified":
+        counters.implemented_in_pr += 1;
+        break;
+      case "related_supporting":
+        counters.already_implemented += 1;
+        break;
+      case "partially_implements":
+        counters.partially += 1;
+        break;
+      case "not_implemented":
+      case "unrelated":
+      case "contradicts":
+        counters.not_completed += 1;
+        break;
+      default:
+        counters.unproven += 1;
+    }
+  }
+  counters.satisfied = counters.implemented_in_pr + counters.already_implemented;
+  return counters;
+}
+
+/** Completion wording, independent of the scope verdict. */
+export function scopeCompletionLine(
+  counters: ScopeFulfilmentCounters,
+  targetBranch?: string | null,
+): string {
+  const { total } = counters;
+  if (total === 0) {
+    return "No criteria were assessed.";
+  }
+  const criteria = total === 1 ? "criterion" : "criteria";
+  if (counters.implemented_in_pr === total) {
+    return `${total} of ${total} ${criteria} delivered`;
+  }
+  const branch = targetBranch?.trim() || "base";
+  if (counters.already_implemented === total) {
+    return `${total} of ${total} ${criteria} already on ${branch}`;
+  }
+  const parts: string[] = [];
+  if (counters.implemented_in_pr > 0) parts.push(`${counters.implemented_in_pr} delivered`);
+  if (counters.partially > 0) parts.push(`${counters.partially} partially`);
+  if (counters.not_completed > 0) parts.push(`${counters.not_completed} not delivered`);
+  if (counters.already_implemented > 0) {
+    parts.push(`${counters.already_implemented} already on ${branch}`);
+  }
+  if (counters.unproven > 0) parts.push(`${counters.unproven} unproven`);
+  return parts.join(", ");
+}
+
+const SCOPE_CLAUSE: Record<Exclude<PrimaryScopeDecision, "analysis_failed">, string> = {
+  in_scope: "the PR contains only task-related changes.",
+  partially_in_scope: "the PR also includes changes unrelated to the task.",
+  out_of_scope: "the PR's changes are unrelated to the task.",
+  insufficient_evidence: "the evidence is insufficient to judge the PR's scope.",
+};
+
+/** One sentence combining completion (from counters) and scope (from the verdict). */
+export function scopeSummarySentence(
+  decision: PrimaryScopeDecision,
+  counters: ScopeFulfilmentCounters,
+): string {
+  const scope = decision === "analysis_failed" ? null : SCOPE_CLAUSE[decision];
+  const { total } = counters;
+  let completion: string;
+  if (total === 0) {
+    completion = "No criteria were assessed";
+  } else if (counters.implemented_in_pr === total) {
+    completion = "All criteria delivered";
+  } else if (counters.satisfied === total && counters.implemented_in_pr === 0) {
+    completion = "All criteria were already implemented before this PR";
+  } else if (counters.satisfied === total) {
+    completion = "All criteria satisfied, some by existing code";
+  } else if (counters.implemented_in_pr === 0 && counters.partially === 0) {
+    completion = "No criteria delivered";
+  } else {
+    completion = `${counters.implemented_in_pr} of ${total} criteria delivered`;
+  }
+  return scope ? `${completion}; ${scope}` : `${completion}.`;
 }
 
 export function criterionDecisionExplanation(
@@ -1435,7 +1541,7 @@ export function semanticOverallLabel(overall: string | null | undefined): string
     case "fully_addressed":
       return "In Scope";
     case "partially_addressed":
-      return "Partially Completed";
+      return "Partially In Scope — includes unrelated changes";
     case "supporting_only":
       return "In Scope";
     case "unsupported":
@@ -1512,107 +1618,32 @@ export interface ScopeAnswerBanner {
 }
 
 /**
- * PoC answer banner. Does not equate fully_addressed with newly delivered PR work.
+ * PoC answer banner: the headline combines completion (counters) and scope
+ * (verdict); the detail is the completion line.
  */
 export function scopeAnswerBanner(
   semantic: PocPullRequest["scope"]["semantic"] | null | undefined,
-  counts: SemanticCriterionCounts,
+  counters: ScopeFulfilmentCounters,
+  targetBranch?: string | null,
 ): ScopeAnswerBanner {
-  if (!semantic?.available || counts.total === 0) {
+  if (!semantic?.available || counters.total === 0) {
     return {
       headline: "Scope fulfilment could not be assessed.",
       detail:
         "No acceptance criteria or inferred requirements were available, or semantic assessment is unavailable for this pull request.",
     };
   }
-
-  const prDelivered = counts.implemented + counts.modified;
-  const already = counts.alreadyImplemented;
-  const parts: string[] = [];
-  if (prDelivered > 0) {
-    parts.push(
-      `${prDelivered} newly addressed by this PR (${counts.implemented} implemented, ${counts.modified} modified)`,
-    );
-  }
-  if (already > 0) {
-    parts.push(`${already} already implemented before this PR`);
-  }
-  if (counts.partiallyImplemented > 0) {
-    parts.push(`${counts.partiallyImplemented} partially completed`);
-  }
-  if (counts.notImplemented > 0) {
-    parts.push(`${counts.notImplemented} not completed`);
-  }
-  if (counts.insufficientEvidence > 0) {
-    parts.push(`${counts.insufficientEvidence} could not be judged (insufficient evidence)`);
-  }
-  if (counts.outOfScope > 0) {
-    parts.push(`${counts.outOfScope} out of scope`);
-  }
-  if (counts.contradicts > 0) {
-    parts.push(`${counts.contradicts} contradicted`);
-  }
-  const distribution =
-    parts.length > 0
-      ? `Across ${counts.total} requirement${counts.total === 1 ? "" : "s"}: ${parts.join("; ")}.`
-      : `Across ${counts.total} requirement${counts.total === 1 ? "" : "s"}.`;
-
-  const satisfiedByPr = prDelivered > 0 && already === 0 && counts.partiallyImplemented === 0;
-  const satisfiedByExisting =
-    already > 0 && prDelivered === 0 && counts.partiallyImplemented === 0;
-  const satisfiedByMix = prDelivered > 0 && already > 0;
-
   const decision = primaryScopeDecision(semantic);
   if (decision === "analysis_failed") {
     const reason = analysisFailureReason(semantic);
     return {
-      headline: reason
-        ? `Analysis failed — ${reason}`
-        : "Analysis failed",
+      headline: reason ? `Analysis failed — ${reason}` : "Analysis failed",
       detail: "The latest judge call did not complete, so no scope verdict was published.",
     };
   }
-  if (decision === "insufficient_evidence") {
-    return {
-      headline: "Evidence is insufficient to judge whether requested behaviour was implemented.",
-      detail: `${distribution} Missing evidence is not proof that the behaviour is absent.`,
-    };
-  }
-  if (decision === "out_of_scope") {
-    return {
-      headline: "Requested behaviour is not satisfied by this pull request.",
-      detail: distribution,
-    };
-  }
-  if (decision === "partially_in_scope" || counts.partiallyImplemented > 0 || counts.notImplemented > 0) {
-    return {
-      headline: "Requested behaviour is only partially completed.",
-      detail: distribution,
-    };
-  }
-  if (satisfiedByExisting) {
-    return {
-      headline: "Requested behaviour was already implemented before this PR.",
-      detail: `${distribution} Overall status does not mean this PR newly delivered the work.`,
-    };
-  }
-  if (satisfiedByMix) {
-    return {
-      headline: "Requested behaviour is satisfied by this PR and by pre-existing functionality.",
-      detail: distribution,
-    };
-  }
-  if (satisfiedByPr) {
-    return {
-      headline: "This PR addresses the requested behaviour.",
-      detail: distribution,
-    };
-  }
   return {
-    headline: semantic.summary?.trim()
-      ? semantic.summary.trim()
-      : semanticOverallLabel(semantic.overall),
-    detail: distribution,
+    headline: scopeSummarySentence(decision, counters),
+    detail: scopeCompletionLine(counters, targetBranch),
   };
 }
 
