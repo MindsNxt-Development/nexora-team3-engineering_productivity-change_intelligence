@@ -286,6 +286,10 @@ export interface PocSemanticRequirementView {
   /** Decision rationale without lengthy interpretation preamble. */
   decision_explanation?: string | null;
   missing_behaviour?: string[];
+  /** Informational judge notes (e.g. "not covered by a test"); never block delivery. */
+  notes?: string[];
+  /** Set when a deterministic consistency check changed the judge's label. */
+  label_normalisation?: string | null;
   limitations?: string[];
   evidence_items?: PocSemanticEvidenceItemView[];
   /** From evidence package; null when no package for this requirement. */

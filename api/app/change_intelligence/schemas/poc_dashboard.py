@@ -116,6 +116,10 @@ class PocSemanticRequirementView(BaseModel):
     already_present_before_pr: list[str] = Field(default_factory=list)
     decision_explanation: str | None = None
     missing_behaviour: list[str] = Field(default_factory=list)
+    # Informational judge notes; never block delivery.
+    notes: list[str] = Field(default_factory=list)
+    # Set when a deterministic consistency check changed the judge's label.
+    label_normalisation: str | None = None
     limitations: list[str] = Field(default_factory=list)
     evidence_items: list[PocSemanticEvidenceItemView] = Field(default_factory=list)
     # D1.2: pass-through from RequirementEvidencePackage (None = no package).

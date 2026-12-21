@@ -1206,12 +1206,7 @@ def _semantic_scope(result: AcceptancePipelineResult) -> PocSemanticScopeView | 
         if getattr(item, "expected_behaviour", None):
             expected_behaviour = item.expected_behaviour
         missing_behaviour = list(
-            dict.fromkeys(
-                [
-                    *list(item.missing_functionality or []),
-                    *list(item.unsupported_intents or []),
-                ]
-            )
+            dict.fromkeys(item.missing_functionality or item.unsupported_intents or [])
         )
         evidence_items = _evidence_items_for_requirement(
             item,
@@ -1284,6 +1279,8 @@ def _semantic_scope(result: AcceptancePipelineResult) -> PocSemanticScopeView | 
                 already_present_before_pr=already_present,
                 decision_explanation=decision_explanation,
                 missing_behaviour=missing_behaviour,
+                notes=list(getattr(item, "fulfilment_notes", None) or []),
+                label_normalisation=_label_normalisation(item),
                 limitations=list(item.limitations or []),
                 evidence_items=evidence_items,
                 retrieval_complete=retrieval_complete,
@@ -1392,6 +1389,29 @@ def _presentation_explanation(
 
 
 _HUNK_CARD_KINDS = {"implementation_hunk", "test_hunk", "baseline_excerpt"}
+
+
+def _label_normalisation(item: object) -> str | None:
+    trace = getattr(item, "assessment_trace", None)
+    for override in getattr(trace, "overrides", None) or []:
+        if override.component == "fulfilment_consistency":
+            if override.from_label == "partially_delivered":
+                return (
+                    "Normalised from Partially Completed: judge reported that no part "
+                    "of the behaviour holds"
+                )
+            return "Normalised from Implemented: judge reported missing behaviour"
+        if override.component == "fulfilment_pr_code_consistency":
+            return (
+                "Normalised to Not Completed: the pull request changes no code for "
+                "the task's criteria"
+            )
+        if override.component == "fulfilment_baseline_consistency":
+            return (
+                "Normalised from Already Implemented: judge cited no baseline code "
+                "showing the behaviour"
+            )
+    return None
 
 
 def _evidence_items_for_requirement(

@@ -59,6 +59,55 @@ _SYSTEM_PROMPT = (
     "Use not_delivered when inspected evidence shows the criterion is not met. "
     "Use unproven only when the required evidence could not be inspected. "
     "Do not use unproven merely because the decision is difficult. "
+    "Judge whether each criterion's required behaviour holds after this pull "
+    "request: first list in cases every case, state or condition named in the "
+    "criterion statement, each with the outcome the criterion requires, the "
+    "outcome the code produces after this pull request, and whether they match "
+    "(holds_after_pr); then choose the label that follows: "
+    "delivered_by_pr when every case holds, partially_delivered when some but "
+    "not all hold, not_delivered when none holds (already_on_base and unproven "
+    "as defined above). holds_after_pr is about how the code behaves when run "
+    "after this pull request, not about whether the case is explicitly coded or "
+    "tested: a case that a condition excludes because the condition only "
+    "matches other cases holds. A missing test is a note, never a reason for "
+    "holds_after_pr to be false. A criterion can be satisfied implicitly by how the pull request's "
+    "code is written (for example, a condition only considers certain states, so "
+    "others are excluded). pr_context_hunks are implementation hunks of this pull "
+    "request attributed to other criteria; use them to decide whether the "
+    "behaviour holds implicitly. If it holds but no test asserts it, use "
+    "delivered_by_pr and add the note 'not covered by a test'. "
+    "A criterion that limits, qualifies or makes an exception to behaviour this "
+    "pull request introduces is delivered_by_pr when the pull request's code "
+    "makes it hold; it is not already_on_base just because the base code had no "
+    "such behaviour to limit. For example, if the criterion says certain cases "
+    "must not trigger a check, and that check is new in this pull request, the "
+    "criterion is delivered_by_pr when the new check excludes those cases, even "
+    "though before this pull request no case triggered any check. "
+    "already_on_base requires baseline excerpts that show the behaviour itself, "
+    "not merely the absence of the behaviour it limits. A criterion that was "
+    "true before this pull request only because nothing was checked or "
+    "restricted at all (vacuously true) is not already_on_base; if this pull "
+    "request introduces the check or restriction and the criterion holds after "
+    "it, use delivered_by_pr. "
+    "Before choosing delivered_by_pr, check every case, state or condition named "
+    "in the criterion statement against the code; each one the code does not "
+    "handle is missing behaviour. The absence of a hunk or test dedicated to a "
+    "criterion is not evidence that the criterion is unmet. When code applies a "
+    "check only to cases that match a condition, the cases that do not match "
+    "are excluded by that code; that is evidence, not missing evidence. "
+    "Judge each criterion only against its own statement: its label, rationale "
+    "and missing_behaviour must concern that criterion's required behaviour, "
+    "never behaviour required by a different criterion. "
+    "If any part of the criterion's required behaviour is missing, the label is "
+    "partially_delivered, never delivered_by_pr. List what is missing. "
+    "missing_behaviour lists only parts of the criterion's required behaviour "
+    "that are absent after this pull request; it must be empty for "
+    "delivered_by_pr. notes lists informational remarks that do not block "
+    "delivery, such as code style or missing tests. "
+    "baseline_lines lists verbatim lines copied from baseline_excerpts that show "
+    "the criterion's behaviour itself; it is required for already_on_base and "
+    "empty otherwise. The absence of code that would contradict the criterion "
+    "is not such a line. "
     "Return JSON only, matching the supplied schema."
 )
 
@@ -77,9 +126,46 @@ _RESPONSE_SCHEMA: dict[str, Any] = {
                     "items": {
                         "type": "object",
                         "additionalProperties": False,
-                        "required": ["requirement_id", "label", "rationale"],
+                        "required": [
+                            "requirement_id",
+                            "cases",
+                            "rationale",
+                            "missing_behaviour",
+                            "notes",
+                            "baseline_lines",
+                            "label",
+                        ],
                         "properties": {
                             "requirement_id": {"type": "string"},
+                            "cases": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "additionalProperties": False,
+                                    "required": [
+                                        "case",
+                                        "required_outcome",
+                                        "outcome_after_pr",
+                                        "holds_after_pr",
+                                    ],
+                                    "properties": {
+                                        "case": {"type": "string"},
+                                        "required_outcome": {"type": "string"},
+                                        "outcome_after_pr": {"type": "string"},
+                                        "holds_after_pr": {"type": "boolean"},
+                                    },
+                                },
+                            },
+                            "rationale": {"type": "string"},
+                            "missing_behaviour": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                            },
+                            "notes": {"type": "array", "items": {"type": "string"}},
+                            "baseline_lines": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                            },
                             "label": {
                                 "type": "string",
                                 "enum": [
@@ -90,7 +176,6 @@ _RESPONSE_SCHEMA: dict[str, Any] = {
                                     "unproven",
                                 ],
                             },
-                            "rationale": {"type": "string"},
                         },
                     },
                 }
@@ -222,6 +307,36 @@ def criterion_evidence(
     }
 
 
+_MAX_CONTEXT_HUNKS = 6
+
+
+def pr_context_hunks(
+    requirement_id: str,
+    *,
+    hunks: list[DiffHunk],
+    attributions: list[HunkAttribution],
+) -> list[dict[str, Any]]:
+    """Implementation hunks attributed to other criteria of the same task.
+
+    Lets the judge decide whether a criterion with no attributed hunk holds
+    implicitly through the pull request's code. Attribution is not changed.
+    """
+    hunk_by_id = {item.hunk_id: item for item in hunks}
+    context: list[dict[str, Any]] = []
+    for attribution in attributions:
+        if len(context) >= _MAX_CONTEXT_HUNKS:
+            break
+        if requirement_id in attribution.serves_criteria or not attribution.serves_criteria:
+            continue
+        if is_test_hunk(attribution) or attribution.role not in {"implements", "supports"}:
+            continue
+        hunk = hunk_by_id.get(attribution.hunk_id)
+        if hunk is None:
+            continue
+        context.append(_hunk_payload(hunk, attribution))
+    return context
+
+
 def build_fulfilment_prompt(
     *,
     title: str,
@@ -235,16 +350,64 @@ def build_fulfilment_prompt(
             "criteria": [
                 {
                     "requirement_id": "string",
+                    "cases": [
+                        {
+                            "case": "a case, state or condition named in the criterion",
+                            "required_outcome": "what the criterion requires for this case",
+                            "outcome_after_pr": (
+                                "what the code does for this case when run after this "
+                                "pull request"
+                            ),
+                            "holds_after_pr": (
+                                "boolean: outcome_after_pr matches required_outcome, "
+                                "explicitly or implicitly"
+                            ),
+                        }
+                    ],
+                    "rationale": "one sentence",
+                    "missing_behaviour": [
+                        "part of the required behaviour that is absent; blocks full delivery"
+                    ],
+                    "notes": ["informational remark that does not block delivery"],
+                    "baseline_lines": [
+                        "verbatim baseline_excerpts line showing the behaviour; "
+                        "required for already_on_base"
+                    ],
                     "label": (
                         "delivered_by_pr|partially_delivered|already_on_base|"
                         "not_delivered|unproven"
                     ),
-                    "rationale": "one sentence",
                 }
             ]
         },
     }
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
+def _string_list(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [str(item).strip() for item in value if str(item or "").strip()]
+
+
+def _cases(value: Any) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        return []
+    rows = []
+    for item in value:
+        if not isinstance(item, dict) or not str(item.get("case") or "").strip():
+            continue
+        if not isinstance(item.get("holds_after_pr"), bool):
+            continue
+        rows.append(
+            {
+                "case": str(item["case"]).strip(),
+                "required_outcome": str(item.get("required_outcome") or "").strip(),
+                "outcome_after_pr": str(item.get("outcome_after_pr") or "").strip(),
+                "holds_after_pr": item["holds_after_pr"],
+            }
+        )
+    return rows
 
 
 def _parse_json_object(content: str) -> Any:
@@ -260,10 +423,10 @@ def _parse_json_object(content: str) -> Any:
 def validate_fulfilment_payload(
     payload: Any,
     expected_ids: set[str],
-) -> tuple[dict[str, dict[str, str]] | None, str | None]:
+) -> tuple[dict[str, dict[str, Any]] | None, str | None]:
     if not isinstance(payload, dict) or not isinstance(payload.get("criteria"), list):
         return None, "reply is not a fulfilment object"
-    found: dict[str, dict[str, str]] = {}
+    found: dict[str, dict[str, Any]] = {}
     for raw in payload["criteria"]:
         if not isinstance(raw, dict):
             return None, "criterion fulfilment is not an object"
@@ -278,11 +441,128 @@ def validate_fulfilment_payload(
         rationale = str(raw.get("rationale") or "").strip()
         if not rationale:
             return None, f"rationale is empty for {requirement_id}"
-        found[requirement_id] = {"label": label, "rationale": rationale}
+        found[requirement_id] = {
+            "label": label,
+            "rationale": rationale,
+            "missing_behaviour": _string_list(raw.get("missing_behaviour")),
+            "notes": _string_list(raw.get("notes")),
+            "baseline_lines": _string_list(raw.get("baseline_lines")),
+            "cases": _cases(raw.get("cases")),
+        }
     missing = sorted(expected_ids - set(found))
     if missing:
         return None, "reply omitted requirement ids"
     return found, None
+
+
+def apply_label_consistency(
+    label: str,
+    rationale: str,
+    missing_behaviour: list[str],
+    cases: list[dict[str, Any]] | None = None,
+) -> tuple[str, str, dict[str, str] | None]:
+    """Make the label agree with the judge's own findings (veto only).
+
+    delivered_by_pr with listed missing behaviour or a case that does not hold
+    becomes partially_delivered; partially_delivered where no listed case holds
+    becomes not_delivered. Informational ``notes`` never fire this.
+    """
+    cases = cases or []
+    failing = [item["case"] for item in cases if not item["holds_after_pr"]]
+    holding = [item["case"] for item in cases if item["holds_after_pr"]]
+    to_label = label
+    reasons: list[str] = []
+    if label == "delivered_by_pr" and (missing_behaviour or failing):
+        to_label = "partially_delivered"
+        reasons.append(
+            "judge reported missing behaviour: "
+            + "; ".join(missing_behaviour or failing)
+        )
+    if to_label == "partially_delivered" and cases and not holding:
+        to_label = "not_delivered"
+        reasons.append("judge reported that no case of the criterion holds after this pull request")
+    if to_label == label:
+        return label, rationale, None
+    return (
+        to_label,
+        rationale,
+        {"from_label": label, "to_label": to_label, "reason": "; ".join(reasons)},
+    )
+
+
+def apply_pr_code_consistency(
+    label: str,
+    rationale: str,
+    *,
+    pr_changes_criterion_code: bool,
+) -> tuple[str, str, dict[str, str] | None]:
+    """A pull request with no hunk for any of the task's criteria delivers nothing."""
+    if label not in {"delivered_by_pr", "partially_delivered"} or pr_changes_criterion_code:
+        return label, rationale, None
+    return (
+        "not_delivered",
+        rationale,
+        {
+            "from_label": label,
+            "to_label": "not_delivered",
+            "reason": "the pull request changes no code attributed to the task's criteria",
+        },
+    )
+
+
+def _squash(text: str) -> str:
+    return " ".join(text.split())
+
+
+_DECLARATION = re.compile(
+    r"^(export\s+)?(public\s+|private\s+|protected\s+)?(static\s+)?(async\s+)?"
+    r"(def|class|function|func|fn|interface|struct)\b"
+)
+
+
+def _cited_in(line: str, excerpt: str) -> bool:
+    # Excerpts are clipped mid-line, so a long enough leading part of the line suffices.
+    if line in excerpt:
+        return True
+    if len(line) < 20:
+        return False
+    return line[: max(20, int(len(line) * 0.6))] in excerpt
+
+
+def apply_baseline_consistency(
+    label: str,
+    rationale: str,
+    baseline_lines: list[str],
+    baseline_excerpts: list[dict[str, Any]],
+    *,
+    pr_changes_criterion_code: bool,
+) -> tuple[str, str, dict[str, str] | None]:
+    """Veto already_on_base unless the judge cited a baseline line that was supplied.
+
+    When vetoed, the behaviour the judge says holds is attributed to this pull
+    request if it changed code for the task's criteria, otherwise not delivered.
+    """
+    if label != "already_on_base":
+        return label, rationale, None
+    excerpts = [_squash(str(item.get("excerpt") or "")) for item in baseline_excerpts]
+    # A declaration header names code; it does not show behaviour.
+    cited = [
+        _squash(line)
+        for line in baseline_lines
+        if _squash(line) and not _DECLARATION.match(_squash(line))
+    ]
+    if any(_cited_in(line, excerpt) for line in cited for excerpt in excerpts):
+        return label, rationale, None
+    to_label = "delivered_by_pr" if pr_changes_criterion_code else "not_delivered"
+    return (
+        to_label,
+        rationale,
+        {
+            "from_label": "already_on_base",
+            "to_label": to_label,
+            "reason": "judge cited no baseline line showing the behaviour",
+        },
+    )
 
 
 def apply_fulfilment_guards(

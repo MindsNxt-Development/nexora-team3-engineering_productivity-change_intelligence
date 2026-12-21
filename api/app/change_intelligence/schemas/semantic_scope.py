@@ -118,6 +118,8 @@ class RequirementSemanticAssessment(CanonicalContext):
     direct_implementation: list[str] = Field(default_factory=list)
     supporting_functionality: list[str] = Field(default_factory=list)
     missing_functionality: list[str] = Field(default_factory=list)
+    # Informational judge remarks that never block delivery (e.g. "not covered by a test").
+    fulfilment_notes: list[str] = Field(default_factory=list)
     unrelated_changes: list[str] = Field(default_factory=list)
     missing_evidence: list[str] = Field(default_factory=list)
     limitations: list[str] = Field(default_factory=list)

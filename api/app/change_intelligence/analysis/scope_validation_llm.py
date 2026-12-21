@@ -373,9 +373,13 @@ async def _assess_hunk_fulfilment(
 ) -> TaskScopeComparisonResult:
     """Judge fulfilment from attributed hunks. Does not change the scope verdict."""
     from app.change_intelligence.analysis.fulfilment_judge import (
+        apply_baseline_consistency,
         apply_fulfilment_guards,
+        apply_label_consistency,
+        apply_pr_code_consistency,
         criterion_evidence,
         judge_fulfilment_batch,
+        pr_context_hunks,
     )
     from app.change_intelligence.analysis.scope_assessment_trace import attach_trace
     from app.change_intelligence.analysis.semantic_scope import (
@@ -449,7 +453,11 @@ async def _assess_hunk_fulfilment(
                     }
                 )
                 continue
-            if evidence["baseline_excerpts"] and llm is not None:
+            context = pr_context_hunks(
+                item.requirement_id, hunks=hunks, attributions=attributions
+            )
+            evidence["pr_context_hunks"] = context
+            if (evidence["baseline_excerpts"] or context) and llm is not None:
                 pending.append(
                     {
                         "requirement_id": item.requirement_id,
@@ -462,6 +470,7 @@ async def _assess_hunk_fulfilment(
                                 "baseline_excerpts",
                             )
                         },
+                        **({"pr_context_hunks": context} if context else {}),
                     }
                 )
                 continue
@@ -523,12 +532,45 @@ async def _assess_hunk_fulfilment(
             "label": "unproven",
             "rationale": "Fulfilment evidence could not be judged.",
         }
+        cases = list(raw.get("cases") or [])
+        missing_behaviour = list(raw.get("missing_behaviour") or []) or [
+            row["case"] for row in cases if not row["holds_after_pr"]
+        ]
+        notes = list(raw.get("notes") or [])
         label, rationale, guard = apply_fulfilment_guards(
             evidence, raw["label"], raw["rationale"]
         )
         if judge_error and not evidence["evidence_inspected"]:
             label = "unproven"
+        label, rationale, consistency = apply_label_consistency(
+            label, rationale, missing_behaviour, cases
+        )
+        pr_code = bool(evidence["has_implementation"] or evidence.get("pr_context_hunks"))
+        label, rationale, pr_code_check = apply_pr_code_consistency(
+            label,
+            rationale,
+            pr_changes_criterion_code=pr_code or bool(evidence["has_asserting_test"]),
+        )
+        label, rationale, baseline_check = apply_baseline_consistency(
+            label,
+            rationale,
+            list(raw.get("baseline_lines") or []),
+            evidence.get("baseline_excerpts") or [],
+            pr_changes_criterion_code=pr_code,
+        )
+        if (
+            baseline_check is not None
+            and label == "delivered_by_pr"
+            and not evidence["has_asserting_test"]
+            and "not covered by a test" not in notes
+        ):
+            notes.append("not covered by a test")
         citations = _hunk_citations(evidence, requirement_id)
+        if not citations and evidence.get("pr_context_hunks"):
+            # Implicitly satisfied criteria cite the code they hold through.
+            citations = _hunk_citations(
+                {"implementation_hunks": evidence["pr_context_hunks"]}, requirement_id
+            )
         extra = []
         if label in {"delivered_by_pr", "partially_delivered"} and not _has_attributed_card_evidence(
             citations
@@ -563,7 +605,10 @@ async def _assess_hunk_fulfilment(
             for hunk in evidence.get("implementation_hunks") or []
             if str(hunk.get("what_it_does") or "").strip()
         ]
-        missing = [rationale] if label == "not_delivered" else []
+        if label in {"partially_delivered", "not_delivered"} and missing_behaviour:
+            missing = missing_behaviour
+        else:
+            missing = [rationale] if label == "not_delivered" else []
         updated = item.model_copy(
             update={
                 "classification": classification,
@@ -576,6 +621,7 @@ async def _assess_hunk_fulfilment(
                 "related_paths": related_paths,
                 "direct_implementation": direct or item.direct_implementation,
                 "missing_functionality": missing or item.missing_functionality,
+                "fulfilment_notes": notes,
             }
         )
         if guard is not None:
@@ -585,6 +631,33 @@ async def _assess_hunk_fulfilment(
                     from_label=guard["from_label"],
                     to_label=guard["to_label"],
                     reason=guard["reason"],
+                )
+            )
+        if consistency is not None:
+            extra.append(
+                ScopeAssessmentOverride(
+                    component="fulfilment_consistency",
+                    from_label=consistency["from_label"],
+                    to_label=consistency["to_label"],
+                    reason=consistency["reason"],
+                )
+            )
+        if pr_code_check is not None:
+            extra.append(
+                ScopeAssessmentOverride(
+                    component="fulfilment_pr_code_consistency",
+                    from_label=pr_code_check["from_label"],
+                    to_label=pr_code_check["to_label"],
+                    reason=pr_code_check["reason"],
+                )
+            )
+        if baseline_check is not None:
+            extra.append(
+                ScopeAssessmentOverride(
+                    component="fulfilment_baseline_consistency",
+                    from_label=baseline_check["from_label"],
+                    to_label=baseline_check["to_label"],
+                    reason=baseline_check["reason"],
                 )
             )
         decided[requirement_id] = attach_trace(
