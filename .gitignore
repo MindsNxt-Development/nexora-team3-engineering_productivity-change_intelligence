@@ -19,6 +19,7 @@ api/data/*.db-journal
 
 # Python
 __pycache__/
+*.pyc
 *.py[cod]
 *$py.class
 *.egg-info/

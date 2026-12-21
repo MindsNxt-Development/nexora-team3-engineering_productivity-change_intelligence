@@ -86,11 +86,46 @@ async def _task_payload(task_id: str) -> dict:
     return task.model_dump(mode="json")
 
 
+async def capture_heads(client, args: argparse.Namespace) -> None:
+    """Write each pull request's changed files at its head commit to heads/prN/."""
+    root = Path(args.output) / "heads"
+    for number in args.pull_requests:
+        payload = await client.get_pull_request(args.owner, args.repo, number)
+        head = str((payload.get("head") or {}).get("sha") or "")
+        files: list[dict] = []
+        page = 1
+        while True:
+            batch, more = await client.list_pull_request_files(
+                args.owner, args.repo, number, page=page, per_page=100
+            )
+            files.extend(batch)
+            if not more:
+                break
+            page += 1
+        for item in files:
+            if item.get("status") == "removed":
+                continue
+            path = str(item["filename"])
+            content = await client.get_repository_file_content(
+                args.owner, args.repo, path, ref=head
+            )
+            target = root / f"pr{number}" / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content.decoded_text or "", encoding="utf-8")
+            print(f"wrote {target} at {head[:12]}")
+
+
 async def capture(args: argparse.Namespace) -> None:
     os.environ.setdefault("CI_TASK_PROVIDER", "monday")
     get_settings.cache_clear()
     settings = get_settings()
     client = require_hybrid_github_client(settings)
+    if args.heads_only:
+        try:
+            await capture_heads(client, args)
+        finally:
+            await client.aclose()
+        return
     judge_model = (settings.ci_scope_judge_model or "").strip()
     if judge_model.startswith("nvidia/") or judge_model == (settings.nvidia_model or "").strip():
         live = build_nvidia_llm_service(settings)
@@ -186,6 +221,11 @@ def main() -> None:
         "--record-stem",
         default="",
         help="Write each capture as {stem}.json instead of prN.json, without rewriting summary.json.",
+    )
+    parser.add_argument(
+        "--heads-only",
+        action="store_true",
+        help="Only write each PR's changed files at its head commit to heads/prN/ (no model calls).",
     )
     args = parser.parse_args()
     if args.model:
