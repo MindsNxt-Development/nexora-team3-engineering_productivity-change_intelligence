@@ -563,19 +563,35 @@ def supplied_evidence_text(row: dict[str, Any]) -> str:
     return "\n".join(bare for line in lines if (bare := _bare_line(line)))
 
 
-def _single_line_supplied(line: str, supplied: str) -> bool:
-    bare = _bare_line(line)
-    if len(bare) < 4:
-        return False
+def _fragment_supplied(bare: str, supplied: str, lines: frozenset[str]) -> bool:
     if bare in supplied:
         return True
-    return len(bare) >= 20 and bare[: max(20, int(len(bare) * 0.6))] in supplied
+    # Judges merge adjacent lines into one quote: it must split into whole
+    # supplied lines followed by a supplied remainder.
+    for line in lines:
+        if len(line) >= 4 and bare.startswith(line):
+            rest = bare[len(line) :].strip()
+            if not rest or _fragment_supplied(rest, supplied, lines):
+                return True
+    return False
 
 
 def evidence_line_supplied(line: str, supplied: str) -> bool:
-    """Every line of the (possibly multi-line) evidence appears in the supplied code."""
-    parts = [part for part in str(line or "").splitlines() if _bare_line(part)]
-    return bool(parts) and all(_single_line_supplied(part, supplied) for part in parts)
+    """Each fragment of the quoted evidence is code that was supplied.
+
+    Fragments are the quote's lines and the parts between elisions ("...").
+    A fragment counts when it appears in the supplied code, or when it is
+    adjacent supplied lines merged onto one line.
+    """
+    fragments = [
+        bare
+        for part in re.split(r"\n|\.\.\.|…", str(line or ""))
+        if len(bare := _bare_line(part)) >= 4
+    ]
+    lines = frozenset(supplied.split("\n"))
+    return bool(fragments) and all(
+        _fragment_supplied(item, supplied, lines) for item in fragments
+    )
 
 
 def apply_case_coverage(

@@ -69,6 +69,39 @@ def test_evidence_line_must_come_from_supplied_code() -> None:
     assert not evidence_line_supplied("", supplied)
 
 
+def test_merged_or_elided_quotes_count_when_each_fragment_starts_with_supplied_code() -> None:
+    supplied = supplied_evidence_text(
+        {
+            "test_hunks": [
+                {
+                    "changed_lines": [
+                        "+def test_closed_items_do_not_block(store):",
+                        "+    with pytest.raises(InvalidRequestError, match='overlap'):",
+                        "+        submit(store, first_day, last_day)",
+                        "+    assert replacement.status is RequestStatus.PENDING",
+                    ]
+                }
+            ]
+        }
+    )
+    merged = (
+        "with pytest.raises(InvalidRequestError, match='overlap'): "
+        "submit(store, first_day, last_day)"
+    )
+    elided = (
+        "def test_closed_items_do_not_block(...): ... "
+        "assert replacement.status is RequestStatus.PENDING"
+    )
+    assert evidence_line_supplied(merged, supplied)
+    assert evidence_line_supplied(elided, supplied)
+    assert not evidence_line_supplied(
+        "assert replacement.status is RequestStatus.APPROVED", supplied
+    )
+    assert not evidence_line_supplied(
+        "with pytest.raises(InvalidRequestError, match='overlap'): submit(other)", supplied
+    )
+
+
 @pytest.mark.parametrize(
     ("cases", "expected", "uncovered"),
     [
