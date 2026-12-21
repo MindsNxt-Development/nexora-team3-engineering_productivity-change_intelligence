@@ -51,7 +51,7 @@ def load_scope_judge_settings() -> ScopeJudgeSettings:
         timeout_seconds=float(settings.ci_scope_judge_timeout_seconds),
         prompt_max_chars=int(settings.ci_scope_prompt_max_chars),
         hunk_context_lines=int(settings.ci_scope_hunk_context_lines),
-        self_consistency_runs=max(1, int(settings.ci_scope_self_consistency_runs)),
+        self_consistency_runs=max(1, int(settings.attribution_votes)),
         fulfilment_temperature=float(settings.ci_fulfilment_judge_temperature),
         fulfilment_max_tokens=int(settings.ci_fulfilment_judge_max_tokens),
         fulfilment_timeout_seconds=float(settings.ci_fulfilment_judge_timeout_seconds),

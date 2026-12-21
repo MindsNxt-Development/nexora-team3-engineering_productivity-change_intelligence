@@ -3,7 +3,7 @@
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _API_ROOT = Path(__file__).resolve().parents[2]
@@ -159,7 +159,16 @@ class Settings(BaseSettings):
     ci_scope_judge_timeout_seconds: float = Field(default=240.0, ge=1.0, le=600.0)
     ci_scope_prompt_max_chars: int = Field(default=96000, ge=1000, le=500000)
     ci_scope_hunk_context_lines: int = Field(default=8, ge=0, le=40)
-    ci_scope_self_consistency_runs: int = Field(default=1, ge=1, le=5)
+    attribution_votes: int = Field(
+        default=3,
+        ge=1,
+        le=7,
+        validation_alias=AliasChoices("ATTRIBUTION_VOTES", "CI_SCOPE_SELF_CONSISTENCY_RUNS"),
+        description=(
+            "Hunk attribution judge runs per pull request; each hunk takes the "
+            "majority role and criteria across runs."
+        ),
+    )
     ci_fulfilment_judge_temperature: float = Field(default=0.0, ge=0.0, le=2.0)
     ci_fulfilment_judge_max_tokens: int = Field(default=16000, ge=256, le=128000)
     ci_fulfilment_judge_timeout_seconds: float = Field(default=240.0, ge=1.0, le=600.0)

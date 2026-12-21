@@ -102,6 +102,7 @@ def scope_verdict_from_hunks(
     allowed_paths: list[str] | None = None,
     disagreement: bool = False,
     context_omitted: bool = False,
+    variations: list[dict] | None = None,
 ) -> HunkScopeVerdict:
     """Apply the hunk truth table.
 
@@ -161,12 +162,20 @@ def scope_verdict_from_hunks(
     if contributing and not test_serves:
         limitations.append("No tests added for in-scope changes")
 
-    if outside or disagreement or context_omitted:
+    variations = list(variations or [])
+    if variations and any(not item.get("majority") for item in variations):
+        confidence = "low"
+    elif outside or disagreement or variations or context_omitted:
         confidence = "medium" if verdict != "insufficient_evidence" else "low"
     else:
         confidence = "high"
-    if disagreement:
-        limitations.append("Hunk attribution disagreed across repeated judge runs.")
+    if variations:
+        limitations.append(
+            "Hunk attribution varied across runs — needs review: "
+            + ", ".join(str(item["hunk_id"]) for item in variations)
+        )
+    elif disagreement:
+        limitations.append("Hunk attribution varied across runs — needs review.")
 
     return HunkScopeVerdict(
         scope_verdict=verdict,

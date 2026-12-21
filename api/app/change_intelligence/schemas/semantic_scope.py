@@ -174,6 +174,9 @@ class ScopeDecisionRecord(CanonicalContext):
     attribution_prompt: str | None = None
     attribution_raw_reply: str | None = None
     attribution_normalisations: list[dict[str, str]] = Field(default_factory=list)
+    # Attribution judge runs voted on per hunk, and the non-test hunks they disagreed on.
+    attribution_votes: int | None = None
+    attribution_variations: list[dict[str, object]] = Field(default_factory=list)
 
 
 class SemanticScopeAnalysis(CanonicalContext):

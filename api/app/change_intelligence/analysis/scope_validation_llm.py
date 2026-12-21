@@ -1794,6 +1794,7 @@ def _publish_hunk_scope_decision(
         list(attribution.get("attributions") or []),
         allowed_paths=list(attribution.get("allowed_paths") or []) or None,
         disagreement=bool(attribution.get("disagreement")),
+        variations=list(attribution.get("variations") or []),
     )
     limitations = list(semantic.scope_decision.limitations)
     for note in [*verdict.limitations, *list(attribution.get("limitations") or [])]:
@@ -1834,6 +1835,8 @@ def _publish_hunk_scope_decision(
             "attribution_prompt": attribution.get("prompt") or None,
             "attribution_raw_reply": attribution.get("raw_reply"),
             "attribution_normalisations": list(attribution.get("normalisations") or []),
+            "attribution_votes": attribution.get("votes"),
+            "attribution_variations": list(attribution.get("variations") or []),
         }
     )
     traced = []

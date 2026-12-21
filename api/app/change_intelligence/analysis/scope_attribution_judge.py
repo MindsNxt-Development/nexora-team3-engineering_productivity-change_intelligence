@@ -471,33 +471,46 @@ async def judge_hunk_chunk(
     )
 
 
+def _vote_key(item: HunkAttribution) -> tuple[str, tuple[str, ...]]:
+    return item.role, tuple(sorted(item.serves_criteria))
+
+
 def majority_attributions(
     runs: list[list[HunkAttribution]],
-) -> tuple[list[HunkAttribution], bool]:
-    if not runs:
-        return [], False
-    if len(runs) == 1:
-        return runs[0], False
+) -> tuple[list[HunkAttribution], list[dict[str, Any]]]:
+    """Majority vote per hunk on (role, criteria) across judged runs.
+
+    Returns the merged rows and one variation record per non-test hunk whose
+    judged runs disagreed: its vote tallies and whether a strict majority won.
+    """
+    from app.change_intelligence.analysis.hunk_scope_verdict import is_test_file_path
+
     by_hunk: dict[str, list[HunkAttribution]] = {}
     for run in runs:
         for item in run:
             by_hunk.setdefault(item.hunk_id, []).append(item)
     merged: list[HunkAttribution] = []
-    disagreed = False
+    variations: list[dict[str, Any]] = []
     for hunk_id, rows in by_hunk.items():
-        votes = Counter((item.role, item.serves_criteria) for item in rows if item.judged)
+        judged = [item for item in rows if item.judged]
+        votes = Counter(_vote_key(item) for item in judged)
         if not votes:
-            disagreed = True
             merged.append(rows[0])
             continue
         winner, count = votes.most_common(1)[0]
-        if count * 2 <= len(rows) or len(votes) > 1:
-            disagreed = True
-        chosen = next(
-            item for item in rows if item.judged and (item.role, item.serves_criteria) == winner
-        )
-        merged.append(chosen)
-    return merged, disagreed
+        merged.append(next(item for item in judged if _vote_key(item) == winner))
+        if len(votes) > 1 and not is_test_file_path(rows[0].path, rows[0].path_kind):
+            variations.append(
+                {
+                    "hunk_id": hunk_id,
+                    "majority": count * 2 > len(judged),
+                    "votes": [
+                        {"role": role, "serves_criteria": list(criteria), "count": n}
+                        for (role, criteria), n in votes.most_common()
+                    ],
+                }
+            )
+    return merged, variations
 
 
 async def attribute_hunks(
@@ -584,7 +597,7 @@ async def attribute_hunks(
         runs.append(run_rows)
         if failure_reason:
             break
-    attributions, disagreed = majority_attributions(runs)
+    attributions, variations = majority_attributions(runs)
     from app.change_intelligence.analysis.hunk_scope_verdict import (
         normalize_contribution_labels,
     )
@@ -607,7 +620,9 @@ async def attribute_hunks(
         "prompt": "\n\n".join(prompts),
         "raw_reply": "\n\n".join(replies) if replies else None,
         "model": used_model,
-        "disagreement": disagreed,
+        "disagreement": bool(variations),
+        "variations": variations,
+        "votes": len(runs),
         "limitations": limitations,
         "normalisations": normalisations,
         "analysis_failed": analysis_failed,
