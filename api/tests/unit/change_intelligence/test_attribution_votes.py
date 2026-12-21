@@ -80,6 +80,37 @@ def test_variation_lowers_confidence_and_names_the_hunk() -> None:
     assert scope_verdict_from_hunks(merged, variations=split).confidence == "low"
 
 
+def _split(hunk_id: str, *votes: tuple[str, tuple[str, ...]]) -> list[dict]:
+    return [
+        {
+            "hunk_id": hunk_id,
+            "majority": False,
+            "votes": [{"role": role, "serves_criteria": list(serves), "count": 1} for role, serves in votes],
+        }
+    ]
+
+
+def test_split_vote_that_cannot_change_the_verdict_is_medium() -> None:
+    merged = [
+        _row("src/a.py#1", "implements", (_AC,)),
+        _row("src/b.py#1", "unrelated", ()),
+        _row("src/c.py#1", "unrelated", ()),
+    ]
+    split = _split("src/c.py#1", ("unrelated", ()), ("implements", (_AC,)), ("supports", ()))
+    verdict = scope_verdict_from_hunks(merged, variations=split)
+    assert verdict.scope_verdict == "partially_in_scope"
+    assert verdict.confidence == "medium"
+    assert "needs review: src/c.py#1" in verdict.limitations[-1]
+
+
+def test_split_vote_that_can_change_the_verdict_is_low() -> None:
+    merged = [_row("src/a.py#1", "implements", (_AC,)), _row("src/b.py#1", "unrelated", ())]
+    split = _split("src/b.py#1", ("unrelated", ()), ("supports", (_AC,)))
+    verdict = scope_verdict_from_hunks(merged, variations=split)
+    assert verdict.scope_verdict == "partially_in_scope"
+    assert verdict.confidence == "low"
+
+
 class _AlternatingJudge:
     model = "gpt-4.1"
     provider_name = "test"

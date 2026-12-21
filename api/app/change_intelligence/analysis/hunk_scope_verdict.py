@@ -6,6 +6,7 @@ Fulfilment labels never enter this roll-up.
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+from itertools import product
 
 from app.change_intelligence.analysis.hunk_inventory import path_kind
 
@@ -96,6 +97,64 @@ def file_labels_from_hunks(attributions: list[HunkAttribution]) -> dict[str, str
     return labels
 
 
+def _contributing(attributions: list[HunkAttribution]) -> list[HunkAttribution]:
+    return [
+        item
+        for item in attributions
+        if not is_test_hunk(item) and item.role in _CONTRIBUTING_ROLES and item.serves_criteria
+    ]
+
+
+def _truth_table_verdict(attributions: list[HunkAttribution]) -> str:
+    contributing = _contributing(attributions)
+    unrelated = [
+        item for item in attributions if not is_test_hunk(item) and item.role == "unrelated"
+    ]
+    if contributing and unrelated:
+        return "partially_in_scope"
+    if contributing:
+        return "in_scope"
+    return "out_of_scope"
+
+
+_MAX_SPLIT_VOTE_COMBINATIONS = 256
+
+
+def _split_vote_can_change_verdict(
+    attributions: list[HunkAttribution], variations: list[dict], verdict: str
+) -> bool:
+    """A hunk without a majority matters only if one of its votes changes the verdict."""
+    split = {
+        str(item["hunk_id"]): [
+            (str(vote.get("role") or ""), tuple(vote.get("serves_criteria") or ()))
+            for vote in item.get("votes") or []
+        ]
+        for item in variations
+        if not item.get("majority")
+    }
+    if not split:
+        return False
+    if any(not options for options in split.values()):
+        return True
+    combinations = 1
+    for options in split.values():
+        combinations *= len(options)
+    if combinations > _MAX_SPLIT_VOTE_COMBINATIONS:
+        return True
+    ids = list(split)
+    for choice in product(*(split[hunk_id] for hunk_id in ids)):
+        chosen = dict(zip(ids, choice))
+        trial = [
+            replace(item, role=chosen[item.hunk_id][0], serves_criteria=chosen[item.hunk_id][1])
+            if item.hunk_id in chosen
+            else item
+            for item in attributions
+        ]
+        if _truth_table_verdict(trial) != verdict:
+            return True
+    return False
+
+
 def scope_verdict_from_hunks(
     attributions: list[HunkAttribution],
     *,
@@ -134,19 +193,8 @@ def scope_verdict_from_hunks(
             file_labels=file_labels_from_hunks(attributions),
         )
 
-    non_test = [item for item in attributions if not is_test_hunk(item)]
-    contributing = [
-        item
-        for item in non_test
-        if item.role in _CONTRIBUTING_ROLES and item.serves_criteria
-    ]
-    unrelated = [item for item in non_test if item.role == "unrelated"]
-    if contributing and unrelated:
-        verdict = "partially_in_scope"
-    elif contributing:
-        verdict = "in_scope"
-    else:
-        verdict = "out_of_scope"
+    verdict = _truth_table_verdict(attributions)
+    contributing = _contributing(attributions)
 
     outside: list[str] = []
     if allowed_paths:
@@ -163,7 +211,7 @@ def scope_verdict_from_hunks(
         limitations.append("No tests added for in-scope changes")
 
     variations = list(variations or [])
-    if variations and any(not item.get("majority") for item in variations):
+    if _split_vote_can_change_verdict(attributions, variations, verdict):
         confidence = "low"
     elif outside or disagreement or variations or context_omitted:
         confidence = "medium" if verdict != "insufficient_evidence" else "low"
