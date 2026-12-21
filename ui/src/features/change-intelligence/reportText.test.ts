@@ -398,6 +398,7 @@ describe("recommendation, impact and risk summaries", () => {
       already_implemented: 1,
       not_completed: 1,
       unproven: 0,
+      needs_review: 0,
     });
     const published = {
       total: 4,
@@ -450,9 +451,39 @@ describe("recommendation, impact and risk summaries", () => {
       already_implemented: 0,
       not_completed: 5,
       unproven: 0,
+      needs_review: 0,
     });
     expect(countersAreConsistent(counters, 5)).toBe(true);
     expect(countersAreConsistent(semantic.fulfilment_counters, 5)).toBe(false);
+  });
+
+  it("shows needs_review criteria as judges disagreed and never as delivered", () => {
+    const requirement = (classification: string) => ({
+      statement: classification,
+      classification,
+      certainty: "low",
+      explanation: "",
+      source_kind: "acceptance_criterion",
+      supported_behaviours: [],
+      unsupported_behaviours: [],
+      files: [],
+      symbols: [],
+      direct_evidence: [],
+      indirect_evidence: [],
+      missing_evidence: [],
+    });
+    const semantic = {
+      available: true,
+      overall: "partially_addressed",
+      summary: null,
+      requirements: ["implements", "needs_review"].map(requirement),
+    };
+    const counters = scopeFulfilmentCounters(semantic);
+    expect(counters).toMatchObject({ total: 2, implemented_in_pr: 1, satisfied: 1, needs_review: 1 });
+    expect(countersAreConsistent(counters, 2)).toBe(true);
+    expect(scopeCompletionLine(counters)).toBe("1 delivered, 1 needs review");
+    expect(semanticFulfilmentLabel("needs_review")).toBe("Needs review: judges disagreed");
+    expect(criterionEvidenceGuidance(requirement("needs_review"))).toContain("not counted as delivered");
   });
 
   it("prefers authoritative backend file groups when present", () => {

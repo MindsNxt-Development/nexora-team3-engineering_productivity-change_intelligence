@@ -23,6 +23,7 @@ _CONTRIBUTION = {
 _UNPROVEN = {
     SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE,
     SemanticFulfilmentClassification.AMBIGUOUS,
+    SemanticFulfilmentClassification.NEEDS_REVIEW,
 }
 
 _VERDICT_TO_OVERALL = {
@@ -128,6 +129,8 @@ def fulfilment_status(classification: SemanticFulfilmentClassification) -> str:
         SemanticFulfilmentClassification.CONTRADICTS,
     }:
         return "not_delivered"
+    if classification == SemanticFulfilmentClassification.NEEDS_REVIEW:
+        return "needs_review"
     return "unproven"
 
 
@@ -153,12 +156,12 @@ def apply_scope_fulfilment_consistency(
 
     When every criterion has a decided label and none is delivered_by_pr or
     partially_delivered, the verdict becomes out_of_scope. Undecided
-    (unproven) criteria leave the verdict alone.
+    (unproven, needs_review) criteria leave the verdict alone.
     """
     if scope_verdict not in {"in_scope", "partially_in_scope"} or not fulfilment_summary:
         return scope_verdict, None
     labels = set(fulfilment_summary.values())
-    if "unproven" in labels or labels & {"delivered_by_pr", "partially_delivered"}:
+    if labels & {"unproven", "needs_review"} or labels & {"delivered_by_pr", "partially_delivered"}:
         return scope_verdict, None
     return (
         "out_of_scope",
@@ -183,6 +186,7 @@ def fulfilment_counters(fulfilment_summary: dict[str, str]) -> dict[str, int]:
         "already_implemented": 0,
         "not_completed": 0,
         "unproven": 0,
+        "needs_review": 0,
     }
     for label in fulfilment_summary.values():
         buckets[_COUNTER_BUCKET.get(label, "unproven")] += 1
@@ -204,6 +208,7 @@ _COUNTER_BUCKET = {
     "already_on_base": "already_implemented",
     "not_delivered": "not_completed",
     "unproven": "unproven",
+    "needs_review": "needs_review",
 }
 
 

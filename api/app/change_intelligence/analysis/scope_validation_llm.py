@@ -25,9 +25,11 @@ Each requirement receives exactly one final classification through
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
+from collections import Counter
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -366,6 +368,74 @@ def _baseline_excerpts_for(package, statement: str = "") -> list[dict[str, str]]
     return excerpts
 
 
+NEEDS_REVIEW_EXPLANATION = "Needs review: judges disagreed"
+
+
+def _voted_assessment(
+    item: RequirementSemanticAssessment,
+    results: list[tuple[str, RequirementSemanticAssessment]],
+    first_run: dict[str, Any],
+) -> RequirementSemanticAssessment:
+    """Majority label across fulfilment judge runs; no majority is needs_review.
+
+    Each run's label is the final one, after every deterministic check. The
+    published assessment is the first run that carries the majority label.
+    """
+    from app.change_intelligence.schemas.semantic_scope import ScopeAssessmentOverride
+
+    labels = [label for label, _ in results]
+    winner, count = Counter(labels).most_common(1)[0]
+    if len(results) == 1 or count * 2 > len(results):
+        chosen = next(assessment for label, assessment in results if label == winner)
+        trace = chosen.assessment_trace
+        if trace is None:
+            return chosen
+        return chosen.model_copy(
+            update={"assessment_trace": trace.model_copy(update={"fulfilment_votes": labels})}
+        )
+    runs = "; ".join(
+        f"run {index}: {label} ({assessment.explanation})"
+        for index, (label, assessment) in enumerate(results, start=1)
+    )
+    review = item.model_copy(
+        update={
+            "classification": SemanticFulfilmentClassification.NEEDS_REVIEW,
+            "explanation": f"{NEEDS_REVIEW_EXPLANATION}. {runs}",
+            "assessment_method": "llm",
+            "certainty": EvidenceCertainty.LOW,
+            "evidence": [],
+            "related_paths": [],
+            "missing_functionality": [],
+            "fulfilment_notes": [],
+        }
+    )
+    traced = attach_trace(
+        review,
+        prompt=first_run["prompt"],
+        raw_llm_reply=first_run["raw_reply"],
+        gate_decision="judges_disagreed",
+        label_before_post_processing=None,
+        extra_overrides=[
+            ScopeAssessmentOverride(
+                component="fulfilment_votes",
+                from_label=labels[0],
+                to_label="needs_review",
+                reason="fulfilment judges disagreed: " + ", ".join(labels),
+            )
+        ],
+    )
+    trace = traced.assessment_trace
+    if trace is None:
+        return traced
+    return traced.model_copy(
+        update={
+            "assessment_trace": trace.model_copy(
+                update={"fulfilment_votes": labels, "judge_model": first_run.get("model")}
+            )
+        }
+    )
+
+
 async def _assess_hunk_fulfilment(
     result: TaskScopeComparisonResult,
     attribution: dict,
@@ -532,37 +602,34 @@ async def _assess_hunk_fulfilment(
             )
         )
 
-    prompt = None
-    raw_reply = None
-    judged_labels: dict[str, dict[str, str]] = {}
-    judge_error = None
-    fulfilment_model = None
-    if pending and llm is not None:
+    from app.change_intelligence.analysis.scope_judge_settings import load_scope_judge_settings
+
+    async def cast() -> dict[str, Any]:
         (
-            judged_labels,
+            labels,
             prompt,
             raw_reply,
-            judge_error,
-            judge_diagnostics,
-            judge_run,
+            error,
+            diagnostics,
+            run,
         ) = await judge_fulfilment_batch(
             llm,
             title=title,
             description=description,
             criteria=pending,
         )
-        fulfilment_model = judge_run.get("model")
-        if judge_run.get("fallback"):
+        if run.get("fallback"):
             attribution.setdefault("fallbacks", []).append(
-                {"stage": "fulfilment", **judge_run["fallback"]}
+                {"stage": "fulfilment", **run["fallback"]}
             )
-        if judge_error and str(judge_error).startswith("AI provider unavailable"):
-            attribution["analysis_failed"] = True
-            attribution["analysis_failure_reason"] = judge_error
-            attribution["analysis_failure_diagnostics"] = judge_diagnostics
-            return _publish_analysis_failed(result, attribution)
-    elif pending:
-        judge_error = "fulfilment judge was not configured"
+        return {
+            "labels": labels,
+            "prompt": prompt,
+            "raw_reply": raw_reply,
+            "error": error,
+            "diagnostics": diagnostics,
+            "model": run.get("model"),
+        }
 
     by_id = {item.requirement_id: item for item in semantic.requirements}
     # One judge call sees every criterion's code, so any of it may be quoted.
@@ -574,10 +641,17 @@ async def _assess_hunk_fulfilment(
         for name in (str(called.get("function") or ""), str(called.get("function") or "").rsplit(".", 1)[-1])
         if name
     )
-    for row in pending:
+
+    def assess(row: dict, ballot: dict[str, Any]) -> tuple[str, RequirementSemanticAssessment]:
+        """One judge run's final label and assessment for one criterion."""
         requirement_id = row["requirement_id"]
         item = by_id[requirement_id]
         evidence = evidence_by_id[requirement_id]
+        judged_labels = ballot["labels"]
+        judge_error = ballot["error"]
+        prompt = ballot["prompt"]
+        raw_reply = ballot["raw_reply"]
+        fulfilment_model = ballot["model"]
         raw = judged_labels.get(requirement_id) or {
             "label": "unproven",
             "rationale": "Fulfilment evidence could not be judged.",
@@ -709,7 +783,7 @@ async def _assess_hunk_fulfilment(
             )
             if change is not None
         ]
-        decided[requirement_id] = attach_trace(
+        assessed = attach_trace(
             updated,
             prompt=prompt,
             raw_llm_reply=raw_reply,
@@ -717,11 +791,72 @@ async def _assess_hunk_fulfilment(
             label_before_post_processing=raw["label"],
             extra_overrides=extra,
         )
-        trace = decided[requirement_id].assessment_trace
+        trace = assessed.assessment_trace
         if fulfilment_model and trace is not None:
-            decided[requirement_id] = decided[requirement_id].model_copy(
+            assessed = assessed.model_copy(
                 update={"assessment_trace": trace.model_copy(update={"judge_model": fulfilment_model})}
             )
+        return label, assessed
+
+    ballots: list[dict[str, Any]] = []
+    if pending and llm is not None:
+        votes = load_scope_judge_settings().fulfilment_votes
+        ballots = list(await asyncio.gather(*(cast() for _ in range(votes))))
+        outcomes: dict[int, dict[str, tuple[str, RequirementSemanticAssessment]]] = {}
+
+        def provider_failed(ballot: dict[str, Any]) -> bool:
+            return str(ballot["error"] or "").startswith("AI provider unavailable")
+
+        def counted() -> list[dict[str, Any]]:
+            usable = [ballot for ballot in ballots if not ballot["error"]]
+            if usable:
+                return usable
+            return [ballot for ballot in ballots if not provider_failed(ballot)][:1]
+
+        def labels_of(ballot: dict[str, Any]) -> dict[str, str]:
+            if id(ballot) not in outcomes:
+                outcomes[id(ballot)] = {row["requirement_id"]: assess(row, ballot) for row in pending}
+            return {key: value[0] for key, value in outcomes[id(ballot)].items()}
+
+        def disagree() -> bool:
+            runs = [labels_of(ballot) for ballot in counted()]
+            return len(runs) >= 2 and any(len({run[key] for run in runs}) > 1 for key in runs[0])
+
+        # With two runs, a third breaks a disagreement (or replaces a failed run).
+        while (
+            votes >= 2
+            and len(ballots) < 3
+            and not any(provider_failed(ballot) for ballot in ballots)
+            and (len(counted()) < 2 or disagree())
+        ):
+            ballots.append(await cast())
+        voters = counted()
+        if not voters:
+            failed = next(ballot for ballot in ballots if provider_failed(ballot))
+            attribution["analysis_failed"] = True
+            attribution["analysis_failure_reason"] = failed["error"]
+            attribution["analysis_failure_diagnostics"] = failed["diagnostics"]
+            return _publish_analysis_failed(result, attribution)
+        for ballot in voters:
+            labels_of(ballot)
+        for row in pending:
+            requirement_id = row["requirement_id"]
+            decided[requirement_id] = _voted_assessment(
+                by_id[requirement_id],
+                [outcomes[id(ballot)][requirement_id] for ballot in voters],
+                voters[0],
+            )
+    elif pending:
+        unconfigured = {
+            "labels": {},
+            "prompt": None,
+            "raw_reply": None,
+            "error": "fulfilment judge was not configured",
+            "diagnostics": None,
+            "model": None,
+        }
+        for row in pending:
+            decided[row["requirement_id"]] = assess(row, unconfigured)[1]
 
     merged = [
         decided.get(item.requirement_id) or item for item in semantic.requirements
@@ -1873,6 +2008,16 @@ def _publish_hunk_scope_decision(
     scope_verdict, scope_override = apply_scope_fulfilment_consistency(
         verdict.scope_verdict, fulfilment_summary
     )
+    confidence = verdict.confidence
+    in_review = [key for key, label in fulfilment_summary.items() if label == "needs_review"]
+    if in_review:
+        confidence = {"high": "medium"}.get(confidence, "low")
+        statements = {item.requirement_id: item.statement for item in semantic.requirements}
+        note = f"{NEEDS_REVIEW_EXPLANATION}: " + "; ".join(
+            statements.get(key, key) for key in in_review
+        )
+        if note not in limitations:
+            limitations.append(note)
     overrides = list(semantic.scope_decision.overrides)
     if scope_override is not None:
         overrides.append(
@@ -1906,7 +2051,7 @@ def _publish_hunk_scope_decision(
             "analysis_status": "ok",
             "analysis_failure_reason": None,
             "analysis_failure_diagnostics": None,
-            "confidence": verdict.confidence,
+            "confidence": confidence,
             "overrides": overrides,
             "limitations": limitations,
             "fulfilment_summary": fulfilment_summary,

@@ -895,6 +895,7 @@ def _overall(
     has_unproven = bool(
         buckets[SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE]
         or buckets[SemanticFulfilmentClassification.AMBIGUOUS]
+        or buckets[SemanticFulfilmentClassification.NEEDS_REVIEW]
     )
     has_pr_delivery = has_implements or has_modified
     has_satisfied = has_pr_delivery or has_already
@@ -944,7 +945,9 @@ def _summary_explanation(
     out_of_scope = len(buckets[SemanticFulfilmentClassification.UNRELATED])
     unproven = len(
         buckets[SemanticFulfilmentClassification.INSUFFICIENT_EVIDENCE]
-    ) + len(buckets[SemanticFulfilmentClassification.AMBIGUOUS])
+    ) + len(buckets[SemanticFulfilmentClassification.AMBIGUOUS]) + len(
+        buckets[SemanticFulfilmentClassification.NEEDS_REVIEW]
+    )
     if buckets[SemanticFulfilmentClassification.CONTRADICTS]:
         parts.append(
             "At least one requirement is contradicted by diff evidence and is not "

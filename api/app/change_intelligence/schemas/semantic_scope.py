@@ -30,6 +30,7 @@ class SemanticFulfilmentClassification(StrEnum):
     - not_implemented → Not Completed
     - unrelated → Out of Scope
     - insufficient_evidence / ambiguous → Insufficient Evidence
+    - needs_review → Needs review: fulfilment judges disagreed
     """
 
     IMPLEMENTS = "implements"
@@ -41,6 +42,7 @@ class SemanticFulfilmentClassification(StrEnum):
     CONTRADICTS = "contradicts"
     INSUFFICIENT_EVIDENCE = "insufficient_evidence"
     AMBIGUOUS = "ambiguous"
+    NEEDS_REVIEW = "needs_review"
 
 
 class OverallSemanticScopeClassification(StrEnum):
@@ -95,6 +97,8 @@ class ScopeAssessmentTrace(CanonicalContext):
     final_label: str | None = None
     parser_notes: list[str] = Field(default_factory=list)
     judge_model: str | None = None
+    # Final label of each fulfilment judge run, in run order.
+    fulfilment_votes: list[str] = Field(default_factory=list)
 
 
 class RequirementSemanticAssessment(CanonicalContext):

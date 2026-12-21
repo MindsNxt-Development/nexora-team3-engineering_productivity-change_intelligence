@@ -187,6 +187,17 @@ class Settings(BaseSettings):
             "majority role and criteria across runs."
         ),
     )
+    fulfilment_votes: int = Field(
+        default=2,
+        ge=1,
+        le=3,
+        validation_alias=AliasChoices("FULFILMENT_VOTES"),
+        description=(
+            "Fulfilment judge runs started in parallel per pull request. With two, a "
+            "third breaks a disagreement; a criterion without a majority label is "
+            "needs_review."
+        ),
+    )
     ci_fulfilment_judge_temperature: float = Field(default=0.0, ge=0.0, le=2.0)
     ci_fulfilment_judge_max_tokens: int = Field(default=16000, ge=256, le=128000)
     ci_fulfilment_judge_timeout_seconds: float = Field(default=240.0, ge=1.0, le=600.0)

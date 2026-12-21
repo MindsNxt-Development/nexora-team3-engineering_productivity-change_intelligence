@@ -48,6 +48,12 @@ from app.change_intelligence.schemas.scope_evidence import (
     ScopeRequirementEvidence,
     ScopeTaskEvidence,
 )
+
+
+@pytest.fixture(autouse=True)
+def _single_fulfilment_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The scripted model answers a fixed number of judge calls.
+    monkeypatch.setenv("FULFILMENT_VOTES", "1")
 from app.change_intelligence.schemas.semantic_scope import SemanticFulfilmentClassification
 from app.llm.errors import LLMError, LLMTimeoutError
 from app.llm.models import LLMCompletion, LLMCompletionRequest

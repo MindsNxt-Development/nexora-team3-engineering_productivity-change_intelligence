@@ -377,6 +377,10 @@ export function impactStatusLabel(status: PocPullRequest["impact"]["status"]): s
   }
 }
 
+export const NEEDS_REVIEW_LABEL = "Needs review: judges disagreed";
+const NEEDS_REVIEW_DETAIL =
+  "The fulfilment judges gave different labels and none had a majority, so this criterion is not counted as delivered.";
+
 export function scopeClassificationLabel(classification: string): string {
   switch (classification) {
     case "in_scope":
@@ -506,6 +510,7 @@ function legacySemanticFileScopeGroupsFallback(
       case "related_supporting":
       case "ambiguous":
       case "insufficient_evidence":
+      case "needs_review":
         // Already-implemented / unproven is not "partially implemented by this PR".
         return null;
       default:
@@ -586,6 +591,8 @@ export function semanticFulfilmentLabel(classification: string): string {
       return "Insufficient Evidence";
     case "ambiguous":
       return "Insufficient Evidence";
+    case "needs_review":
+      return NEEDS_REVIEW_LABEL;
     default: {
       const label = classification.replaceAll("_", " ");
       return label.charAt(0).toUpperCase() + label.slice(1);
@@ -710,7 +717,8 @@ export function countersAreConsistent(
     counters.partially +
     counters.already_implemented +
     counters.not_completed +
-    counters.unproven;
+    counters.unproven +
+    (counters.needs_review ?? 0);
   return counters.total === criteriaShown && buckets === counters.total;
 }
 
@@ -738,10 +746,14 @@ export function scopeFulfilmentCounters(
     already_implemented: 0,
     not_completed: 0,
     unproven: 0,
+    needs_review: 0,
   };
   for (const row of scopeAcceptanceCriteria(semantic)) {
     counters.total += 1;
     switch (row.classification) {
+      case "needs_review":
+        counters.needs_review = (counters.needs_review ?? 0) + 1;
+        break;
       case "implements":
       case "modified":
         counters.implemented_in_pr += 1;
@@ -790,6 +802,7 @@ export function scopeCompletionLine(
     parts.push(`${counters.already_implemented} already on ${branch}`);
   }
   if (counters.unproven > 0) parts.push(`${counters.unproven} unproven`);
+  if ((counters.needs_review ?? 0) > 0) parts.push(`${counters.needs_review} needs review`);
   return parts.join(", ");
 }
 
@@ -901,6 +914,8 @@ function classificationFallbackExplanation(
     case "insufficient_evidence":
     case "ambiguous":
       return "Available evidence was not enough to confirm fulfilment; this is not proof that the behaviour is absent.";
+    case "needs_review":
+      return NEEDS_REVIEW_DETAIL;
     default:
       return "";
   }
@@ -1036,6 +1051,7 @@ function classificationHidesNoncoveringBaseline(classification: string): boolean
   return (
     classification === "insufficient_evidence" ||
     classification === "ambiguous" ||
+    classification === "needs_review" ||
     classification === "unrelated" ||
     classification === "related_supporting"
   );
@@ -1608,6 +1624,7 @@ const SCOPE_REQUIREMENT_SORT_ORDER: Record<string, number> = {
   partially_implements: 1,
   insufficient_evidence: 2,
   ambiguous: 2,
+  needs_review: 2,
   implements: 3,
   modified: 4,
   related_supporting: 5,
@@ -1674,6 +1691,9 @@ export function criterionEvidenceGuidance(
   requirement: NonNullable<PocPullRequest["scope"]["semantic"]>["requirements"][number],
 ): string | null {
   const classification = requirement.classification;
+  if (classification === "needs_review") {
+    return NEEDS_REVIEW_DETAIL;
+  }
   if (classification === "insufficient_evidence" || classification === "ambiguous") {
     if (requirement.baseline_candidate_inspection_complete === false) {
       return "Relevant baseline behaviour has not been fully inspected. Missing evidence is not proof that the behaviour is absent.";

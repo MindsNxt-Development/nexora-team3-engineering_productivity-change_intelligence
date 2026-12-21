@@ -775,6 +775,12 @@ function ScopeSection({ pullRequest }: SectionProps) {
                     Unproven ({counters.unproven})
                   </span>
                 ) : null}
+                {(counters.needs_review ?? 0) > 0 ? (
+                  <span>
+                    <i className="cid-scope-legend-open" aria-hidden="true" />
+                    Needs review ({counters.needs_review})
+                  </span>
+                ) : null}
               </div>
             </>
           ) : null}
@@ -883,6 +889,7 @@ function scopeResultClass(classification: string | null | undefined): string {
     case "partially_implements":
     case "insufficient_evidence":
     case "ambiguous":
+    case "needs_review":
       return "cid-scope-result-warn";
     case "not_implemented":
     case "unrelated":

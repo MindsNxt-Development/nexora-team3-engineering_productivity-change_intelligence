@@ -311,6 +311,8 @@ export interface ScopeFulfilmentCounters {
   already_implemented: number;
   not_completed: number;
   unproven: number;
+  /** Criteria whose fulfilment judges disagreed without a majority (absent on older reports). */
+  needs_review?: number;
 }
 
 export interface PocSemanticScopeView {

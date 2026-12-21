@@ -26,6 +26,7 @@ class ScopeJudgeSettings:
     fulfilment_timeout_seconds: float
     fulfilment_prompt_max_chars: int
     chunk_max_chars: int = 24000
+    fulfilment_votes: int = 2
 
 
 def _provider_model() -> str:
@@ -58,4 +59,5 @@ def load_scope_judge_settings() -> ScopeJudgeSettings:
         fulfilment_timeout_seconds=float(settings.ci_fulfilment_judge_timeout_seconds),
         fulfilment_prompt_max_chars=int(settings.ci_fulfilment_prompt_max_chars),
         chunk_max_chars=int(settings.ci_scope_chunk_max_chars),
+        fulfilment_votes=min(3, max(1, int(settings.fulfilment_votes))),
     )

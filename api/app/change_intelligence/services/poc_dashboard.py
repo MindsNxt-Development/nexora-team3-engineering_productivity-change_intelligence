@@ -1582,7 +1582,7 @@ def _omit_noncovering_baseline_helper(
     # related_supporting keeps genuine covering baseline evidence only.
     if classification_value == "related_supporting":
         return True
-    if classification_value in {"insufficient_evidence", "ambiguous", "unrelated"}:
+    if classification_value in {"insufficient_evidence", "ambiguous", "needs_review", "unrelated"}:
         return True
     return False
 
