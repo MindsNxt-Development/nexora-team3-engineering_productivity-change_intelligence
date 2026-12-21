@@ -1770,10 +1770,13 @@ def _publish_hunk_scope_decision(
 ) -> TaskScopeComparisonResult:
     from app.change_intelligence.analysis.hunk_scope_verdict import scope_verdict_from_hunks
     from app.change_intelligence.analysis.scope_decision import (
+        NO_CRITERION_DELIVERED_NOTE,
+        apply_scope_fulfilment_consistency,
         fulfilment_rollup,
         overall_from_verdict,
     )
     from app.change_intelligence.analysis.scope_judge_settings import load_scope_judge_settings
+    from app.change_intelligence.schemas.semantic_scope import ScopeAssessmentOverride
 
     semantic = result.semantic_scope
     if semantic is None or semantic.scope_decision is None:
@@ -1801,8 +1804,19 @@ def _publish_hunk_scope_decision(
     ]:
         if note not in limitations:
             limitations.append(note)
+    fulfilment_summary = fulfilment_rollup(list(semantic.requirements))
+    scope_verdict, scope_override = apply_scope_fulfilment_consistency(
+        verdict.scope_verdict, fulfilment_summary
+    )
+    overrides = list(semantic.scope_decision.overrides)
+    if scope_override is not None:
+        overrides.append(
+            ScopeAssessmentOverride(component="scope_fulfilment_consistency", **scope_override)
+        )
+        if NO_CRITERION_DELIVERED_NOTE not in limitations:
+            limitations.append(NO_CRITERION_DELIVERED_NOTE)
     model = str(attribution.get("model") or settings.model)
-    logger.info("scope decision judge model=%s verdict=%s", model, verdict.scope_verdict)
+    logger.info("scope decision judge model=%s verdict=%s", model, scope_verdict)
     attributions = []
     for item in attribution.get("attributions") or []:
         attributions.append(
@@ -1823,13 +1837,14 @@ def _publish_hunk_scope_decision(
         )
     decision = semantic.scope_decision.model_copy(
         update={
-            "scope_verdict": verdict.scope_verdict,
+            "scope_verdict": scope_verdict,
             "analysis_status": "ok",
             "analysis_failure_reason": None,
             "analysis_failure_diagnostics": None,
             "confidence": verdict.confidence,
+            "overrides": overrides,
             "limitations": limitations,
-            "fulfilment_summary": fulfilment_rollup(list(semantic.requirements)),
+            "fulfilment_summary": fulfilment_summary,
             "hunk_attributions": attributions,
             "file_labels": verdict.file_labels,
             "judge_model": model,
@@ -1854,7 +1869,7 @@ def _publish_hunk_scope_decision(
     updated = semantic.model_copy(
         update={
             "scope_decision": decision,
-            "overall_classification": overall_from_verdict(verdict.scope_verdict),
+            "overall_classification": overall_from_verdict(scope_verdict),
             "requirements": traced,
             "limitations": limitations,
         }

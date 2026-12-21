@@ -134,6 +134,36 @@ def fulfilment_rollup(
     }
 
 
+NO_CRITERION_DELIVERED_NOTE = (
+    "Changes touch task-related code but deliver no acceptance criterion"
+)
+
+
+def apply_scope_fulfilment_consistency(
+    scope_verdict: str,
+    fulfilment_summary: dict[str, str],
+) -> tuple[str, dict[str, str] | None]:
+    """Veto only: an in/partially-in-scope verdict needs a criterion the PR delivers.
+
+    When every criterion has a decided label and none is delivered_by_pr or
+    partially_delivered, the verdict becomes out_of_scope. Undecided
+    (unproven) criteria leave the verdict alone.
+    """
+    if scope_verdict not in {"in_scope", "partially_in_scope"} or not fulfilment_summary:
+        return scope_verdict, None
+    labels = set(fulfilment_summary.values())
+    if "unproven" in labels or labels & {"delivered_by_pr", "partially_delivered"}:
+        return scope_verdict, None
+    return (
+        "out_of_scope",
+        {
+            "from_label": scope_verdict,
+            "to_label": "out_of_scope",
+            "reason": NO_CRITERION_DELIVERED_NOTE,
+        },
+    )
+
+
 def fulfilment_counters(fulfilment_summary: dict[str, str]) -> dict[str, int]:
     """Every published criterion counter, derived only from ``fulfilment_summary``.
 
