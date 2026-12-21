@@ -905,7 +905,17 @@ async def attribute_hunks(
         normalize_contribution_labels,
     )
 
+    from app.change_intelligence.analysis.behaviour_preserving import (
+        behaviour_preserving_hunks,
+        veto_behaviour_preserving,
+    )
+
     attributions, normalisations = normalize_contribution_labels(attributions)
+    preserving = behaviour_preserving_hunks(hunks)
+    attributions, preserving_notes = veto_behaviour_preserving(attributions, preserving)
+    normalisations.extend(preserving_notes)
+    # Votes on a behaviour-preserving hunk cannot change its role.
+    variations = [item for item in variations if item["hunk_id"] not in preserving]
     limitations: list[str] = []
     analysis_failed = bool(failure_reason) and any(not item.judged for item in attributions)
     if analysis_failed:
