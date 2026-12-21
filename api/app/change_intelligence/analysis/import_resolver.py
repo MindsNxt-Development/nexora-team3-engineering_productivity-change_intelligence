@@ -1,14 +1,17 @@
 """Deterministic import resolution against a repository module index.
 
-Does not execute imports. External classification requires explicit package
-evidence (configured names and/or dependency manifests) — missing internal
-modules are never assumed to be external.
+Does not execute imports. An import is internal only when it resolves to a
+file or package inside the repository. Standard-library modules, declared
+dependencies, and (when the full repository tree is known) names that map to
+no repository path are external.
 """
 
 from __future__ import annotations
 
+import configparser
 import re
 import sys
+import tomllib
 from dataclasses import dataclass
 
 from app.change_intelligence.analysis.module_index import ModuleIndex
@@ -55,6 +58,128 @@ def parse_requirements_txt(content: str) -> frozenset[str]:
         names.add(top.lower())
         names.add(dist.lower())
     return frozenset(names)
+
+
+def _requirement_names(specs: list[str]) -> frozenset[str]:
+    return parse_requirements_txt("\n".join(str(spec) for spec in specs))
+
+
+def parse_pyproject_toml(content: str) -> frozenset[str]:
+    """Declared dependencies from PEP 621, dependency groups, and Poetry tables."""
+    try:
+        data = tomllib.loads(content)
+    except (tomllib.TOMLDecodeError, TypeError, ValueError):
+        return frozenset()
+    specs: list[str] = []
+    project = data.get("project") or {}
+    specs.extend(project.get("dependencies") or [])
+    for group in (project.get("optional-dependencies") or {}).values():
+        specs.extend(group or [])
+    for group in (data.get("dependency-groups") or {}).values():
+        specs.extend(item for item in group or [] if isinstance(item, str))
+    poetry = (data.get("tool") or {}).get("poetry") or {}
+    tables = [poetry.get("dependencies") or {}, poetry.get("dev-dependencies") or {}]
+    tables.extend(
+        (group or {}).get("dependencies") or {}
+        for group in (poetry.get("group") or {}).values()
+    )
+    for table in tables:
+        specs.extend(name for name in table if name.lower() != "python")
+    return _requirement_names(specs)
+
+
+def parse_setup_cfg(content: str) -> frozenset[str]:
+    """install_requires / tests_require / extras_require from setup.cfg."""
+    parser = configparser.ConfigParser()
+    try:
+        parser.read_string(content)
+    except configparser.Error:
+        return frozenset()
+    specs: list[str] = []
+    if parser.has_section("options"):
+        for key in ("install_requires", "tests_require", "setup_requires"):
+            specs.extend(parser.get("options", key, fallback="").splitlines())
+    if parser.has_section("options.extras_require"):
+        for _, value in parser.items("options.extras_require"):
+            specs.extend(value.splitlines())
+    return _requirement_names(specs)
+
+
+def is_dependency_manifest(path: str) -> bool:
+    name = path.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return name in {"pyproject.toml", "setup.cfg"} or (
+        name.startswith("requirements") and name.endswith(".txt")
+    )
+
+
+def parse_dependency_manifest(path: str, content: str) -> frozenset[str]:
+    name = path.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    if name == "pyproject.toml":
+        return parse_pyproject_toml(content)
+    if name == "setup.cfg":
+        return parse_setup_cfg(content)
+    return parse_requirements_txt(content)
+
+
+_SOURCE_EXTENSIONS = frozenset(
+    {
+        ".py", ".pyi", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".go", ".rb",
+        ".java", ".kt", ".rs", ".cs", ".php", ".swift", ".scala",
+    }
+)
+
+
+_SOURCE_ROOTS = ("src", "lib")
+
+
+@dataclass(frozen=True, slots=True)
+class RepositoryLayout:
+    """Module-like names present in a complete repository tree (any language).
+
+    Only source files and directories count, so config files such as
+    ``pytest.ini`` never make an import name internal.
+    """
+
+    names: frozenset[str]
+    roots: frozenset[str]
+
+    @classmethod
+    def from_paths(cls, paths: list[str] | frozenset[str]) -> RepositoryLayout:
+        names: set[str] = set()
+        roots: set[str] = set()
+        for raw in paths:
+            path = raw.replace("\\", "/").strip("/")
+            if not path:
+                continue
+            parts = path.split("/")
+            for depth in range(1, len(parts)):
+                names.add("/".join(parts[:depth]))
+            if len(parts) > 1:
+                roots.add(parts[0])
+            stem, dot, ext = path.rpartition(".")
+            if dot and f".{ext.lower()}" in _SOURCE_EXTENSIONS:
+                names.add(stem)
+                if "/" not in stem:
+                    roots.add(stem)
+        return cls(names=frozenset(names), roots=frozenset(roots))
+
+    def contains(self, module_name: str, *, importing_file: str | None = None) -> bool:
+        rel = module_name.strip(".").replace(".", "/")
+        if not rel:
+            return False
+        if rel in self.names or rel.split("/", 1)[0] in self.roots:
+            return True
+        if any(f"{root}/{rel}" in self.names for root in _SOURCE_ROOTS):
+            return True
+        if importing_file and "/" in importing_file:
+            sibling = importing_file.replace("\\", "/").rsplit("/", 1)[0]
+            if f"{sibling}/{rel}" in self.names:
+                return True
+        if "/" not in rel:
+            # A bare name like "requests" must not match "leave/requests.py".
+            return False
+        suffix = "/" + rel
+        return any(name.endswith(suffix) for name in self.names)
 
 
 def merge_external_catalogs(*catalogs: ExternalPackageCatalog) -> ExternalPackageCatalog:
@@ -246,6 +371,7 @@ def resolve_import(
     symbols: list[CodeSymbol],
     external: ExternalPackageCatalog,
     stdlib_names: frozenset[str] | None = None,
+    repository: RepositoryLayout | None = None,
 ) -> ImportDependency:
     """Resolve one syntactic import declaration."""
     stdlib = stdlib_names if stdlib_names is not None else _stdlib_top_levels()
@@ -446,6 +572,31 @@ def resolve_import(
             }
         )
 
+    is_relative = (
+        dependency.declaration_kind == ImportDeclarationKind.RELATIVE_FROM_IMPORT
+        or level > 0
+    )
+    if (
+        repository is not None
+        and not is_relative
+        and not repository.contains(absolute_name, importing_file=dependency.from_file)
+    ):
+        return dependency.model_copy(
+            update={
+                "resolution": ImportResolutionStatus.UNRESOLVED,
+                "classification": ImportClassification.EXTERNAL,
+                "resolution_method": "not_in_repository",
+                "resolution_explanation": (
+                    f"'{absolute_name}' does not resolve to a file or package in the "
+                    "repository tree; treated as external"
+                ),
+                "absolute_module_name": absolute_name,
+                "resolved_path": None,
+                "resolved_module_id": None,
+                "imported_symbol_resolutions": [],
+            }
+        )
+
     return dependency.model_copy(
         update={
             "resolution": ImportResolutionStatus.UNRESOLVED,
@@ -600,9 +751,12 @@ def resolve_imports(
     index: ModuleIndex,
     symbols: list[CodeSymbol],
     external: ExternalPackageCatalog | None = None,
+    repository_paths: list[str] | None = None,
 ) -> list[ImportDependency]:
+    """Resolve imports; pass ``repository_paths`` only for a complete repository tree."""
     catalog = external or ExternalPackageCatalog(packages=frozenset())
     stdlib = _stdlib_top_levels()
+    layout = None if repository_paths is None else RepositoryLayout.from_paths(repository_paths)
     resolved = [
         resolve_import(
             item,
@@ -610,6 +764,7 @@ def resolve_imports(
             symbols=symbols,
             external=catalog,
             stdlib_names=stdlib,
+            repository=layout,
         )
         for item in imports
     ]

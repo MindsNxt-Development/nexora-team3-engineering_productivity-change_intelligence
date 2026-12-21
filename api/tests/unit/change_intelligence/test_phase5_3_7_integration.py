@@ -87,7 +87,9 @@ async def test_full_pipeline_classifications_coverage_and_graph(
         for item in result.imports
         if item.from_file == PATH_FEATURES_MISSING
     ]
-    assert missing and missing[0].classification == ImportClassification.UNRESOLVED
+    # Not found anywhere in the complete repository tree: external, not an internal gap.
+    assert missing and missing[0].classification == ImportClassification.EXTERNAL
+    assert missing[0].resolution_method == "not_in_repository"
 
     typed = [
         item

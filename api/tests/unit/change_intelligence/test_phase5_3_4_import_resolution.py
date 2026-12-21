@@ -234,15 +234,17 @@ async def test_stdlib_external_unresolved_and_type_checking(
         if item.from_file == PATH_FEATURES_EXTERNAL
         and item.imported_module == "not_a_real_internal_package"
     )
-    assert fake_externalish.classification == ImportClassification.UNRESOLVED
+    # The full tree is known and no repository path matches: external, not an internal gap.
+    assert fake_externalish.classification == ImportClassification.EXTERNAL
+    assert fake_externalish.resolution_method == "not_in_repository"
 
     missing = next(
         item
         for item in result.imports
         if item.from_file == PATH_FEATURES_MISSING
     )
-    assert missing.classification == ImportClassification.UNRESOLVED
-    assert "no explicit external-package evidence" in (
+    assert missing.classification == ImportClassification.EXTERNAL
+    assert "does not resolve to a file or package in the repository" in (
         missing.resolution_explanation or ""
     )
 

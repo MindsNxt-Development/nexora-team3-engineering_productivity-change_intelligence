@@ -362,7 +362,8 @@ async def test_unresolved_imports(result) -> None:
     obs = [o for o in result.observations if o.test_file_path == PATH_TEST_UNRESOLVED]
     by_kind = {(o.kind, o.module_name or o.name) for o in obs}
     assert (O.UNRESOLVED_IMPORT, "shopcore.services.ghost") in by_kind
-    assert (O.UNRESOLVED_IMPORT, "thirdparty_unknown") in by_kind
+    # Absent from the complete repository tree, so it is external rather than an internal gap.
+    assert (O.EXTERNAL_IMPORT, "thirdparty_unknown") in by_kind
     assert (O.UNRESOLVED_IMPORTED_NAME, "shopcore.services.auth") in by_kind
     case = _case_id(PATH_TEST_UNRESOLVED, "test_missing_symbol")
     assert any(

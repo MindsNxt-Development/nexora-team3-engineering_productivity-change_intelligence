@@ -15,8 +15,9 @@ from app.change_intelligence.analysis.graph_builder import build_dependency_grap
 from app.change_intelligence.analysis.import_extractor import extract_imports
 from app.change_intelligence.analysis.import_resolver import (
     ExternalPackageCatalog,
+    is_dependency_manifest,
     merge_external_catalogs,
-    parse_requirements_txt,
+    parse_dependency_manifest,
     resolve_imports,
 )
 from app.change_intelligence.analysis.module_index import build_module_index
@@ -46,13 +47,21 @@ from app.change_intelligence.schemas.impact import (
     SymbolReference,
 )
 from app.change_intelligence.schemas.repository_snapshot import (
+    InventoryCompleteness,
     RepositoryPathInventoryRequest,
     RepositorySnapshotRequest,
     SnapshotFileAvailability,
     SnapshotResultStatus,
 )
 
-_MANIFEST_FILENAMES = frozenset({"requirements.txt"})
+
+def _manifest_paths(paths: list[str]) -> list[str]:
+    """Dependency manifests at the repository root or one directory deep."""
+    return sorted(
+        path
+        for path in paths
+        if is_dependency_manifest(path) and path.replace("\\", "/").count("/") <= 1
+    )
 
 
 def _extraction_id(repository_id: str, revision: str, *, fingerprint: str = "") -> str:
@@ -145,17 +154,24 @@ class DependencyExtractionService:
         selected = list(paths) if paths is not None else list(inventory.paths)
         selected = list(dict.fromkeys(selected))
         # Ensure dependency manifests are available for external classification.
-        for manifest_name in sorted(_MANIFEST_FILENAMES):
-            if (
-                manifest_name in inventory.paths
-                and manifest_name not in selected
-            ):
-                selected.append(manifest_name)
+        for manifest_path in _manifest_paths(list(inventory.paths)):
+            if manifest_path not in selected:
+                selected.append(manifest_path)
+        repository_tree_known = inventory.completeness == InventoryCompleteness.COMPLETE
         limitations = [
             "Import declarations are resolved against the module index (Phase 5.3.4)",
-            "External classification requires explicit dependency evidence "
-            "(requirements.txt and/or configured external packages)",
-            "Missing internal modules are never assumed to be external",
+            "An import is internal only when it resolves to a file or package in the "
+            "repository; standard-library modules, declared dependencies "
+            "(requirements*.txt, pyproject.toml, setup.cfg) and names that match no "
+            "repository path are external",
+            *(
+                []
+                if repository_tree_known
+                else [
+                    "Repository tree inventory is incomplete, so imports missing from "
+                    "the analysed files are not assumed to be external"
+                ]
+            ),
             "Symbol references and calls are extracted conservatively (Phase 5.3.5)",
             "Dependency graph is constructed without traversal (Phase 5.3.6)",
             "Impact analysis is not implemented",
@@ -247,6 +263,7 @@ class DependencyExtractionService:
             index=module_index,
             symbols=symbols,
             external=external_catalog,
+            repository_paths=list(inventory.paths) if repository_tree_known else None,
         )
         classification_counts = {
             classification.value: sum(
@@ -417,12 +434,9 @@ class DependencyExtractionService:
     def _build_external_catalog(self, files) -> ExternalPackageCatalog:
         catalogs = [self._configured_external]
         for item in files:
-            name = item.path.rsplit("/", 1)[-1]
-            if name not in _MANIFEST_FILENAMES:
+            if not is_dependency_manifest(item.path) or item.content is None:
                 continue
-            if item.content is None:
-                continue
-            packages = parse_requirements_txt(item.content)
+            packages = parse_dependency_manifest(item.path, item.content)
             if packages:
                 catalogs.append(
                     ExternalPackageCatalog(
