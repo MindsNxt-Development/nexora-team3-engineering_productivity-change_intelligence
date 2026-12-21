@@ -158,6 +158,13 @@ class DependencyExtractionService:
             if manifest_path not in selected:
                 selected.append(manifest_path)
         repository_tree_known = inventory.completeness == InventoryCompleteness.COMPLETE
+        # A requested path absent from the complete tree does not exist at this
+        # revision (added or deleted by the change); it is not a missing file.
+        absent_at_revision: list[str] = []
+        if repository_tree_known:
+            present = set(inventory.paths)
+            absent_at_revision = [path for path in selected if path not in present]
+            selected = [path for path in selected if path in present]
         limitations = [
             "Import declarations are resolved against the module index (Phase 5.3.4)",
             "An import is internal only when it resolves to a file or package in the "
@@ -177,6 +184,15 @@ class DependencyExtractionService:
             "Impact analysis is not implemented",
             "Namespace packages without __init__.py are unsupported",
             *inventory.limitations,
+            *(
+                [
+                    f"{len(absent_at_revision)} requested path(s) do not exist at this "
+                    "revision (added or deleted by the change) and are not coverage "
+                    f"gaps: {', '.join(absent_at_revision[:12])}"
+                ]
+                if absent_at_revision
+                else []
+            ),
         ]
 
         if len(selected) > self._max_files:

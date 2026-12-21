@@ -413,3 +413,26 @@ async def test_orchestration_end_to_end_and_isolation(
         revision=SNAPSHOT_HEAD_REVISION,
     )
     assert missing_repo.status == ExtractionStatus.REPOSITORY_NOT_FOUND
+
+
+@pytest.mark.asyncio
+async def test_path_absent_from_complete_tree_is_not_a_missing_file(
+    service: DependencyExtractionService,
+) -> None:
+    """A file the change adds does not exist on base; that is not a coverage gap."""
+    added = "shopcore/added_by_change.py"
+    without = await service.extract(
+        repository_id=SNAPSHOT_REPOSITORY_ID,
+        revision=SNAPSHOT_BASE_REVISION,
+        paths=[PATH_SERVICES_AUTH],
+    )
+    result = await service.extract(
+        repository_id=SNAPSHOT_REPOSITORY_ID,
+        revision=SNAPSHOT_BASE_REVISION,
+        paths=[PATH_SERVICES_AUTH, added],
+    )
+    assert added not in result.coverage.missing_files
+    assert added not in result.coverage.python_files_skipped
+    assert result.status == without.status
+    assert result.file_errors == without.file_errors
+    assert any(added in note for note in result.coverage.limitations)
