@@ -179,7 +179,8 @@ class ScopeDecisionRecord(CanonicalContext):
     attribution_variations: list[dict[str, object]] = Field(default_factory=list)
     # Each rejected attribution reply: vote, attempt, model, chunk, rule, hunk_id, detail, reason.
     attribution_rejections: list[dict[str, object]] = Field(default_factory=list)
-    # Each attribution call: vote, hunks in the chunk, prompt chars, outcome (judged/rejected/provider_error).
+    # Each attribution call: vote, hunks in the chunk, prompt chars, outcome
+    # (judged/partially_judged/rejected/provider_error).
     attribution_calls: list[dict[str, object]] = Field(default_factory=list)
     # Each switch to JUDGE_FALLBACK_MODEL: stage, fallback_from, fallback_to, reason.
     judge_fallbacks: list[dict[str, object]] = Field(default_factory=list)

@@ -372,95 +372,149 @@ def validate_attribution_payload(
     hunks: list[DiffHunk],
     criterion_ids: set[str],
 ) -> tuple[list[HunkAttribution] | None, AttributionRejection | None]:
-    """Veto-only validation. Returns attributions or a rejection reason."""
+    """Veto-only validation of a whole reply: every hunk entry must be valid."""
+    valid, rejections = validate_attribution_entries(payload, hunks, criterion_ids)
+    if rejections:
+        return None, rejections[0]
+    return list(valid.values()), None
+
+
+def validate_attribution_entries(
+    payload: Any,
+    hunks: list[DiffHunk],
+    criterion_ids: set[str],
+) -> tuple[dict[str, HunkAttribution], list[AttributionRejection]]:
+    """Validate each hunk entry on its own.
+
+    Returns the valid attributions by hunk id (reply order) and one rejection
+    per invalid, duplicated, unknown or omitted entry. A hunk whose entry is
+    invalid never invalidates another hunk's entry.
+    """
     if not isinstance(payload, dict) or not isinstance(payload.get("hunks"), list):
-        return _reject("reply is not a hunk attribution object", "reply_shape")
+        return {}, [
+            AttributionRejection("reply is not a hunk attribution object", rule="reply_shape")
+        ]
     by_id = {hunk.hunk_id: hunk for hunk in hunks}
-    seen: list[str] = []
-    attributions: list[HunkAttribution] = []
-    for raw in payload["hunks"]:
-        if not isinstance(raw, dict):
-            return _reject("hunk attribution is not an object", "hunk_shape")
+    entries = [raw for raw in payload["hunks"] if isinstance(raw, dict)]
+    counts = Counter(str(raw.get("hunk_id") or "") for raw in entries)
+    valid: dict[str, HunkAttribution] = {}
+    rejections: list[AttributionRejection] = []
+    if len(entries) != len(payload["hunks"]):
+        rejections.append(
+            AttributionRejection("hunk attribution is not an object", rule="hunk_shape")
+        )
+    duplicates_reported: set[str] = set()
+    for raw in entries:
         hunk_id = str(raw.get("hunk_id") or "")
         if hunk_id not in by_id:
-            return _reject(f"unknown hunk_id {hunk_id}", "unknown_hunk_id", hunk_id)
-        if hunk_id in seen:
-            return _reject(f"duplicate hunk_id {hunk_id}", "duplicate_hunk_id", hunk_id)
-        seen.append(hunk_id)
-        role = str(raw.get("role") or "")
-        if role not in _ROLES:
-            return _reject(f"invalid role for {hunk_id}", "invalid_role", hunk_id, role)
-        serves = raw.get("serves_criteria")
-        if not isinstance(serves, list) or any(not isinstance(item, str) for item in serves):
-            return _reject(
-                f"serves_criteria is invalid for {hunk_id}", "serves_criteria_shape", hunk_id
+            rejections.append(
+                AttributionRejection(
+                    f"unknown hunk_id {hunk_id}", rule="unknown_hunk_id", hunk_id=hunk_id
+                )
             )
-        unknown = [item for item in serves if item not in criterion_ids]
-        if unknown:
-            return _reject(
-                f"unknown acceptance criterion id for {hunk_id}",
-                "unknown_criterion_id",
-                hunk_id,
-                ", ".join(unknown),
-            )
-        evidence = _complete_fragments(raw.get("evidence_lines"), by_id[hunk_id])
-        if not isinstance(evidence, list) or any(not isinstance(item, str) for item in evidence):
-            return _reject(
-                f"evidence_lines is invalid for {hunk_id}", "evidence_lines_shape", hunk_id
-            )
-        allowed_lines = _changed_line_forms(by_id[hunk_id])
-        not_verbatim = [line for line in evidence if line not in allowed_lines]
-        if not_verbatim:
-            return _reject(
-                f"evidence_lines are not verbatim changed lines for {hunk_id}",
-                "evidence_not_verbatim",
-                hunk_id,
-                not_verbatim[0],
-            )
-        raw_by_criterion = raw.get("evidence_by_criterion")
-        if isinstance(raw_by_criterion, list):
-            raw_by_criterion = [
-                {**entry, "evidence_lines": _complete_fragments(entry.get("evidence_lines"), by_id[hunk_id])}
-                if isinstance(entry, dict)
-                else entry
-                for entry in raw_by_criterion
-            ]
-        elif isinstance(raw_by_criterion, dict):
-            raw_by_criterion = {
-                key: _complete_fragments(lines, by_id[hunk_id])
-                for key, lines in raw_by_criterion.items()
-            }
-        by_criterion, criterion_error = _validated_evidence_by_criterion(
-            raw_by_criterion,
-            serves=serves,
-            allowed_lines=allowed_lines,
-            fallback=tuple(evidence),
-            hunk_id=hunk_id,
-        )
-        if criterion_error:
-            return None, criterion_error
-        what = str(raw.get("what_it_does") or "").strip()
-        if not what:
-            return _reject(f"what_it_does is empty for {hunk_id}", "empty_what_it_does", hunk_id)
-        hunk = by_id[hunk_id]
-        attributions.append(
-            HunkAttribution(
-                hunk_id=hunk_id,
-                path=hunk.path,
-                role=role,
-                serves_criteria=tuple(serves),
-                what_it_does=what,
-                evidence_lines=tuple(evidence),
-                path_kind=hunk.path_kind,
-                enclosing_symbol=hunk.enclosing_symbol,
-                judged=True,
-                evidence_by_criterion=by_criterion,
-            )
-        )
-    missing = [hunk.hunk_id for hunk in hunks if hunk.hunk_id not in seen]
+            continue
+        if counts[hunk_id] > 1:
+            if hunk_id not in duplicates_reported:
+                duplicates_reported.add(hunk_id)
+                rejections.append(
+                    AttributionRejection(
+                        f"duplicate hunk_id {hunk_id}", rule="duplicate_hunk_id", hunk_id=hunk_id
+                    )
+                )
+            continue
+        attribution, rejection = _validated_entry(raw, by_id[hunk_id], criterion_ids)
+        if rejection is not None:
+            rejections.append(rejection)
+        elif attribution is not None:
+            valid[hunk_id] = attribution
+    missing = [hunk.hunk_id for hunk in hunks if hunk.hunk_id not in counts]
     if missing:
-        return _reject("reply omitted hunk ids", "omitted_hunk_ids", missing[0], ", ".join(missing))
-    return attributions, None
+        rejections.append(
+            AttributionRejection(
+                "reply omitted hunk ids",
+                rule="omitted_hunk_ids",
+                hunk_id=missing[0],
+                detail=", ".join(missing),
+            )
+        )
+    return valid, rejections
+
+
+def _validated_entry(
+    raw: dict[str, Any],
+    hunk: DiffHunk,
+    criterion_ids: set[str],
+) -> tuple[HunkAttribution | None, AttributionRejection | None]:
+    hunk_id = hunk.hunk_id
+    role = str(raw.get("role") or "")
+    if role not in _ROLES:
+        return _reject(f"invalid role for {hunk_id}", "invalid_role", hunk_id, role)
+    serves = raw.get("serves_criteria")
+    if not isinstance(serves, list) or any(not isinstance(item, str) for item in serves):
+        return _reject(
+            f"serves_criteria is invalid for {hunk_id}", "serves_criteria_shape", hunk_id
+        )
+    unknown = [item for item in serves if item not in criterion_ids]
+    if unknown:
+        return _reject(
+            f"unknown acceptance criterion id for {hunk_id}",
+            "unknown_criterion_id",
+            hunk_id,
+            ", ".join(unknown),
+        )
+    evidence = _complete_fragments(raw.get("evidence_lines"), hunk)
+    if not isinstance(evidence, list) or any(not isinstance(item, str) for item in evidence):
+        return _reject(
+            f"evidence_lines is invalid for {hunk_id}", "evidence_lines_shape", hunk_id
+        )
+    allowed_lines = _changed_line_forms(hunk)
+    not_verbatim = [line for line in evidence if line not in allowed_lines]
+    if not_verbatim:
+        return _reject(
+            f"evidence_lines are not verbatim changed lines for {hunk_id}",
+            "evidence_not_verbatim",
+            hunk_id,
+            not_verbatim[0],
+        )
+    raw_by_criterion = raw.get("evidence_by_criterion")
+    if isinstance(raw_by_criterion, list):
+        raw_by_criterion = [
+            {**entry, "evidence_lines": _complete_fragments(entry.get("evidence_lines"), hunk)}
+            if isinstance(entry, dict)
+            else entry
+            for entry in raw_by_criterion
+        ]
+    elif isinstance(raw_by_criterion, dict):
+        raw_by_criterion = {
+            key: _complete_fragments(lines, hunk) for key, lines in raw_by_criterion.items()
+        }
+    by_criterion, criterion_error = _validated_evidence_by_criterion(
+        raw_by_criterion,
+        serves=serves,
+        allowed_lines=allowed_lines,
+        fallback=tuple(evidence),
+        hunk_id=hunk_id,
+    )
+    if criterion_error:
+        return None, criterion_error
+    what = str(raw.get("what_it_does") or "").strip()
+    if not what:
+        return _reject(f"what_it_does is empty for {hunk_id}", "empty_what_it_does", hunk_id)
+    return (
+        HunkAttribution(
+            hunk_id=hunk_id,
+            path=hunk.path,
+            role=role,
+            serves_criteria=tuple(serves),
+            what_it_does=what,
+            evidence_lines=tuple(evidence),
+            path_kind=hunk.path_kind,
+            enclosing_symbol=hunk.enclosing_symbol,
+            judged=True,
+            evidence_by_criterion=by_criterion,
+        ),
+        None,
+    )
 
 
 def _validated_evidence_by_criterion(
@@ -626,6 +680,43 @@ async def judge_hunk_chunk(
                 }
             )
 
+    valid: dict[str, HunkAttribution] = {}
+    pending = list(hunks)
+
+    def merged() -> list[HunkAttribution]:
+        unjudged = {item.hunk_id: item for item in insufficient_attributions(pending)}
+        return [valid.get(hunk.hunk_id) or unjudged[hunk.hunk_id] for hunk in hunks]
+
+    def accept(payload: Any, attempt: int, model: str) -> str | None:
+        """Keep every valid hunk entry; return the rejection text for the rest."""
+        nonlocal pending
+        found, errors = validate_attribution_entries(payload, pending, criterion_ids)
+        valid.update(found)
+        for error in errors:
+            record(attempt, model, error)
+        pending = [hunk for hunk in pending if hunk.hunk_id not in valid]
+        if not pending:
+            return None
+        return "; ".join(str(error) for error in errors) or "validation failed"
+
+    def retry_prompt(reason: str) -> str:
+        return (
+            build_attribution_prompt(
+                title=title,
+                description=description,
+                criteria=criteria,
+                allowed_paths=allowed_paths,
+                hunks=pending,
+            )
+            + "\nThe previous reply was rejected: "
+            + reason
+            + ". Return the complete corrected JSON object with one entry for every "
+            "hunk id ("
+            + ", ".join(hunk.hunk_id for hunk in pending)
+            + "), not only the corrected hunk. Copy every evidence line exactly and "
+            "in full from that hunk's changed_lines."
+        )
+
     for attempt in (1, 2):
         try:
             last_reply = await _complete_once(llm, attempt_prompt, settings)
@@ -651,47 +742,18 @@ async def judge_hunk_chunk(
                 )
                 break
             continue
-        attributions, error = validate_attribution_payload(payload, hunks, criterion_ids)
-        if attributions is not None:
-            return attributions, prompt, last_reply, None, used_model, None
-        last_error = error or "validation failed"
-        record(
-            attempt,
-            settings.model,
-            error or AttributionRejection(last_error, rule="validation_failed"),
-        )
-        attempt_prompt = (
-            prompt
-            + "\nThe previous reply was rejected: "
-            + last_error
-            + ". Return the complete corrected JSON object with one entry for every "
-            "hunk id ("
-            + ", ".join(hunk.hunk_id for hunk in hunks)
-            + "), not only the corrected hunk. Copy every evidence line exactly and "
-            "in full from that hunk's changed_lines."
-        )
+        rejected = accept(payload, attempt, settings.model)
+        if rejected is None:
+            return merged(), prompt, last_reply, None, used_model, None
+        last_error = rejected
+        attempt_prompt = retry_prompt(rejected)
     if provider_reason:
         fallback = fallback_settings(settings)
         if fallback is not None:
+            fallback_prompt = prompt if len(pending) == len(hunks) else retry_prompt(last_error)
             try:
-                last_reply = await _complete_once(llm, prompt, fallback)
+                last_reply = await _complete_once(llm, fallback_prompt, fallback)
                 payload = _parse_json_object(last_reply)
-                attributions, error = validate_attribution_payload(
-                    payload, hunks, criterion_ids
-                )
-                if attributions is not None:
-                    switched = {
-                        "fallback_from": settings.model,
-                        "fallback_to": fallback.model,
-                        "reason": provider_reason,
-                    }
-                    return attributions, prompt, last_reply, None, fallback.model, switched
-                last_error = error or "validation failed"
-                record(
-                    1,
-                    fallback.model,
-                    error or AttributionRejection(last_error, rule="validation_failed"),
-                )
             except (
                 LLMNotConfiguredError,
                 LLMTimeoutError,
@@ -704,22 +766,16 @@ async def judge_hunk_chunk(
                 if is_provider_error(exc):
                     provider_reason = provider_failure_reason(exc)
                     provider_diagnostics = provider_failure_diagnostics(exc)
-        return (
-            insufficient_attributions(hunks),
-            prompt,
-            last_reply or last_error,
-            provider_reason,
-            used_model,
-            provider_diagnostics,
-        )
-    return (
-        insufficient_attributions(hunks),
-        prompt,
-        last_reply or last_error,
-        None,
-        used_model,
-        None,
-    )
+            else:
+                accept(payload, 1, fallback.model)
+                switched = {
+                    "fallback_from": settings.model,
+                    "fallback_to": fallback.model,
+                    "reason": provider_reason,
+                }
+                return merged(), prompt, last_reply, None, fallback.model, switched
+        return merged(), prompt, last_reply or last_error, provider_reason, used_model, provider_diagnostics
+    return merged(), prompt, last_reply or last_error, None, used_model, None
 
 
 def _vote_key(item: HunkAttribution) -> tuple[str, tuple[str, ...]]:
@@ -853,6 +909,7 @@ async def attribute_hunks(
         if model:
             state["model"] = model
         judged = all(item.judged for item in attributions)
+        some_judged = any(item.judged for item in attributions)
         calls.append(
             {
                 "vote": number,
@@ -860,7 +917,11 @@ async def attribute_hunks(
                 "prompt_chars": len(_SYSTEM_PROMPT) + len(prompt),
                 "outcome": "judged"
                 if judged
-                else ("provider_error" if provider_reason else "rejected"),
+                else (
+                    "provider_error"
+                    if provider_reason
+                    else ("partially_judged" if some_judged else "rejected")
+                ),
             }
         )
         if provider_reason:
@@ -873,12 +934,20 @@ async def attribute_hunks(
             switched = fallback_settings(current)
             if switched is not None:
                 state["settings"] = switched
-        if judged or len(chunk) < 2:
+        if judged:
             return attributions
-        rows: list[HunkAttribution] = []
-        for part in split_chunk(chunk):
-            rows.extend(await judge_chunk(number, part))
-        return rows
+        # Judged hunks are kept; only the hunks still unjudged are asked again.
+        unjudged = [hunk for hunk, item in zip(chunk, attributions) if not item.judged]
+        if len(unjudged) < len(chunk):
+            retried = await judge_chunk(number, unjudged)
+        elif len(chunk) >= 2:
+            retried = []
+            for part in split_chunk(chunk):
+                retried.extend(await judge_chunk(number, part))
+        else:
+            return attributions
+        by_id = {item.hunk_id: item for item in retried}
+        return [item if item.judged else by_id.get(item.hunk_id, item) for item in attributions]
 
     async def vote(number: int) -> list[HunkAttribution]:
         run_rows: list[HunkAttribution] = []

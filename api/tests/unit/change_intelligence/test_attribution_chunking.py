@@ -12,6 +12,7 @@ from app.change_intelligence.analysis.scope_attribution_judge import (
     attribute_hunks,
     chunk_hunks,
     split_chunk,
+    validate_attribution_entries,
     validate_attribution_payload,
 )
 from app.change_intelligence.analysis.scope_judge_settings import ScopeJudgeSettings
@@ -112,7 +113,7 @@ class _PickyJudge:
 
 
 @pytest.mark.asyncio
-async def test_a_failing_chunk_is_retried_then_split_and_only_its_bad_hunk_is_lost() -> None:
+async def test_valid_hunks_are_kept_and_only_the_invalid_hunk_is_retried() -> None:
     hunks = _hunks("pkg/a.py", "pkg/b.py", "pkg/c.py", "pkg/d.py")
     judge = _PickyJudge(bad_hunk="pkg/c.py#1")
     result = await attribute_hunks(
@@ -126,19 +127,75 @@ async def test_a_failing_chunk_is_retried_then_split_and_only_its_bad_hunk_is_lo
     by_id = {item.hunk_id: item for item in result["attributions"]}
     assert [hunk_id for hunk_id, item in by_id.items() if not item.judged] == ["pkg/c.py#1"]
     assert all(by_id[hunk_id].judged for hunk_id in ("pkg/a.py#1", "pkg/b.py#1", "pkg/d.py#1"))
-    # Whole chunk twice (attempt and retry), then halves, then the failing half's halves.
-    assert judge.chunks[:2] == [[hunk.hunk_id for hunk in hunks]] * 2
-    assert ["pkg/a.py#1", "pkg/b.py#1"] in judge.chunks
-    assert judge.chunks.count(["pkg/c.py#1"]) == 2
-    assert [call["outcome"] for call in result["calls"]] == [
-        "rejected",
-        "judged",
-        "rejected",
-        "rejected",
-        "judged",
-    ]
+    # The whole chunk once; afterwards only the invalid hunk is asked again.
+    assert judge.chunks == [[hunk.hunk_id for hunk in hunks]] + [["pkg/c.py#1"]] * 3
+    assert [call["outcome"] for call in result["calls"]] == ["partially_judged", "rejected"]
     assert {row["hunk_id"] for row in result["rejections"]} == {"pkg/c.py#1"}
     assert "pkg/c.py#1" in result["limitations"][0]
+
+
+class _FlakyJudge(_PickyJudge):
+    """Paraphrases one hunk's evidence on the first call only."""
+
+    async def complete(self, request: LLMCompletionRequest) -> LLMCompletion:
+        completion = await super().complete(request)
+        self.bad_hunk = None
+        return completion
+
+
+@pytest.mark.asyncio
+async def test_retried_hunk_is_merged_with_the_hunks_kept_from_the_first_reply() -> None:
+    hunks = _hunks("pkg/a.py", "pkg/b.py", "pkg/c.py")
+    judge = _FlakyJudge(bad_hunk="pkg/b.py#1")
+    result = await attribute_hunks(
+        LLMService(judge),
+        hunks,
+        title="Compute",
+        description=None,
+        criteria=[(_AC, "The service returns one.")],
+        settings=_settings(),
+    )
+    assert judge.chunks == [["pkg/a.py#1", "pkg/b.py#1", "pkg/c.py#1"], ["pkg/b.py#1"]]
+    assert [item.hunk_id for item in result["attributions"]] == [hunk.hunk_id for hunk in hunks]
+    assert all(item.judged for item in result["attributions"])
+    assert [call["outcome"] for call in result["calls"]] == ["judged"]
+
+
+def _entry(hunk_id: str, evidence: str = "+    return 1") -> dict:
+    return {
+        "hunk_id": hunk_id,
+        "role": "implements",
+        "serves_criteria": [_AC],
+        "what_it_does": "Returns one.",
+        "evidence_lines": [evidence],
+        "evidence_by_criterion": [],
+    }
+
+
+def test_entry_validation_keeps_every_valid_hunk() -> None:
+    hunks = _hunks("pkg/a.py", "pkg/b.py", "pkg/c.py", "pkg/d.py")
+    reply = {
+        "hunks": [
+            _entry("pkg/a.py#1"),
+            _entry("pkg/b.py#1", evidence="return one"),
+            _entry("pkg/c.py#1"),
+            _entry("pkg/c.py#1"),
+            _entry("pkg/z.py#1"),
+        ]
+    }
+    valid, rejections = validate_attribution_entries(reply, hunks, {_AC})
+    assert list(valid) == ["pkg/a.py#1"]
+    assert [(row.rule, row.hunk_id) for row in rejections] == [
+        ("evidence_not_verbatim", "pkg/b.py#1"),
+        ("duplicate_hunk_id", "pkg/c.py#1"),
+        ("unknown_hunk_id", "pkg/z.py#1"),
+        ("omitted_hunk_ids", "pkg/d.py#1"),
+    ]
+    assert validate_attribution_payload(reply, hunks, {_AC})[1].rule == "evidence_not_verbatim"
+    whole, error = validate_attribution_payload(
+        {"hunks": [_entry(hunk.hunk_id) for hunk in hunks]}, hunks, {_AC}
+    )
+    assert error is None and [item.hunk_id for item in whole] == [h.hunk_id for h in hunks]
 
 
 def test_a_clipped_quote_is_completed_from_its_single_source_line() -> None:
@@ -192,4 +249,5 @@ async def test_retry_prompt_asks_for_every_hunk_id() -> None:
         criteria=[(_AC, "The service returns one.")],
         settings=_settings(),
     )
-    assert "one entry for every hunk id (pkg/a.py#1, pkg/b.py#1)" in prompts[1]
+    assert "one entry for every hunk id (pkg/a.py#1)" in prompts[1]
+    assert "pkg/b.py#1" not in prompts[1]
