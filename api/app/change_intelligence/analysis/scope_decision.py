@@ -134,6 +134,26 @@ def fulfilment_rollup(
     }
 
 
+def fulfilment_counters(fulfilment_summary: dict[str, str]) -> dict[str, int]:
+    """Every published criterion counter, derived only from ``fulfilment_summary``.
+
+    Independent of the scope verdict, so in / partially / out of scope PRs
+    count criteria the same way.
+    """
+    labels = list(fulfilment_summary.values())
+    delivered = labels.count("delivered_by_pr")
+    already = labels.count("already_on_base")
+    return {
+        "total": len(labels),
+        "satisfied": delivered + already,
+        "implemented_in_pr": delivered,
+        "partially": labels.count("partially_delivered"),
+        "already_implemented": already,
+        "not_completed": labels.count("not_delivered"),
+        "unproven": labels.count("unproven"),
+    }
+
+
 def decision_confidence(
     assessments: list[RequirementSemanticAssessment],
     *,

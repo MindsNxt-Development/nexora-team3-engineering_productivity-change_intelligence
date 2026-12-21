@@ -37,6 +37,7 @@ from app.change_intelligence.analysis.scope_assessment_utils import (
     _baseline_item_eligible,
     _package_baseline_establishes_behaviour,
 )
+from app.change_intelligence.analysis.scope_decision import fulfilment_counters
 from app.change_intelligence.analysis.semantic_scope import derive_semantic_file_scope_groups
 from app.change_intelligence.schemas.context import PullRequestBundle, PullRequestContext
 from app.change_intelligence.schemas.impact import ImpactAnalysisStatus, ImpactCoverageGapKind
@@ -1312,6 +1313,11 @@ def _semantic_scope(result: AcceptancePipelineResult) -> PocSemanticScopeView | 
             None
             if semantic.scope_decision is None
             else semantic.scope_decision.model_dump(mode="json")
+        ),
+        fulfilment_counters=(
+            None
+            if semantic.scope_decision is None
+            else fulfilment_counters(semantic.scope_decision.fulfilment_summary)
         ),
     )
 

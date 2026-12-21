@@ -148,6 +148,8 @@ class PocSemanticScopeView(BaseModel):
     out_of_scope_files: list[str] = Field(default_factory=list)
     limitations: list[str] = Field(default_factory=list)
     scope_decision: dict | None = None
+    # From scope_decision.fulfilment_summary only (scope_decision.fulfilment_counters).
+    fulfilment_counters: dict[str, int] | None = None
 
 
 class PocScopeView(BaseModel):
