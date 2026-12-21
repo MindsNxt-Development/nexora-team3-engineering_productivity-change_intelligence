@@ -184,6 +184,32 @@ def test_dependency_veto_lowers_delivered_only() -> None:
         )[2] is None
 
 
+def _veto(cases: list[dict], *, own: bool, shown: frozenset[str] = frozenset()) -> str:
+    return apply_unverified_dependency_consistency(
+        "delivered_by_pr",
+        "Done.",
+        notes=[],
+        unverified_dependencies=["pending_items"],
+        cases=cases,
+        has_own_implementation=own,
+        shown_functions=shown,
+    )[0]
+
+
+def test_case_resting_on_an_unverified_call_does_not_hold() -> None:
+    via_call = {
+        "case": "handled item",
+        "holds_after_pr": True,
+        "evidence_line": "+    targets = [i for i in pending_items(store) if i.open]",
+    }
+    direct = {"case": "other", "holds_after_pr": True, "evidence_line": "+    if i.open:"}
+    assert _veto([via_call], own=True, shown=frozenset({"pending_items"})) == "not_delivered"
+    assert _veto([via_call], own=True) == "unproven"
+    assert _veto([via_call, direct], own=True, shown=frozenset({"pending_items"})) == (
+        "partially_delivered"
+    )
+
+
 @pytest.mark.asyncio
 async def test_delivered_on_unverified_dependency_is_partial_and_traced() -> None:
     model = _ScriptedModel(

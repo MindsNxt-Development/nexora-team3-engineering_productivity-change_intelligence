@@ -567,6 +567,13 @@ async def _assess_hunk_fulfilment(
     by_id = {item.requirement_id: item for item in semantic.requirements}
     # One judge call sees every criterion's code, so any of it may be quoted.
     supplied_in_call = "\n".join(supplied_evidence_text(row) for row in pending)
+    shown_in_call = frozenset(
+        name
+        for row in pending
+        for called in row.get("called_functions") or []
+        for name in (str(called.get("function") or ""), str(called.get("function") or "").rsplit(".", 1)[-1])
+        if name
+    )
     for row in pending:
         requirement_id = row["requirement_id"]
         item = by_id[requirement_id]
@@ -604,10 +611,11 @@ async def _assess_hunk_fulfilment(
             unverified_dependencies=unverified,
             cases=cases,
             has_own_implementation=bool(evidence["has_implementation"]),
+            shown_functions=shown_in_call,
         )
         if dependency_check is not None and not missing_behaviour:
             missing_behaviour = [
-                "depends on behaviour of code that was not shown: "
+                "depends on behaviour of other code that was not verified: "
                 + ("; ".join(unverified) or rationale)
             ]
         pr_code = bool(evidence["has_implementation"] or evidence.get("pr_context_hunks"))

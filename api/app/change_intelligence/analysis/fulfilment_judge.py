@@ -82,7 +82,10 @@ _SYSTEM_PROMPT = (
     "that is set but never checked by any supplied code prevents nothing. "
     "A test that asserts an outcome shows what its author expects, not that the "
     "code produces it: derive outcome_after_pr from the implementation and "
-    "called_functions. The evidence_line of a case must handle that case; a "
+    "called_functions. When a case's outcome depends on what a called function "
+    "does, its evidence_line is the line in that function's supplied body that "
+    "produces the outcome; if no supplied line does, the case is not covered. "
+    "The evidence_line of a case must handle that case; a "
     "line that handles only a different listed value does not cover it. "
     "A missing test is a note, never a reason for "
     "covered to be false. A criterion can be satisfied implicitly by how the pull request's "
@@ -712,32 +715,54 @@ def apply_unverified_dependency_consistency(
     unverified_dependencies: list[str],
     cases: list[dict[str, Any]] | None = None,
     has_own_implementation: bool,
+    shown_functions: frozenset[str] = frozenset(),
 ) -> tuple[str, str, dict[str, str] | None]:
-    """delivered_by_pr cannot rest on behaviour of code the judge was not shown (veto only).
+    """delivered_by_pr cannot rest on behaviour of code the judge did not verify (veto only).
 
-    The label becomes partially_delivered when the criterion has its own
-    implementation and at least one case is shown to hold; otherwise unproven.
+    A case whose evidence line calls a function the judge named as unverified
+    does not hold. The label becomes partially_delivered when the criterion has
+    its own implementation and another case holds; not_delivered when no case
+    holds and every such function's body was supplied (the inspected code does
+    not show the behaviour); otherwise unproven.
     """
     if label != "delivered_by_pr":
         return label, rationale, None
     reasons = relies_on_unverified_code(rationale, notes, unverified_dependencies)
     if not reasons:
         return label, rationale, None
-    holding = any(item.get("holds_after_pr") for item in cases or [])
-    to_label = (
-        "partially_delivered"
-        if has_own_implementation and (holding or not cases)
-        else "unproven"
-    )
+    names = {
+        name
+        for entry in unverified_dependencies
+        for name in re.findall(r"[A-Za-z_][\w.]*", entry)
+    }
+    called: set[str] = set()
+    holding = False
+    for item in cases or []:
+        if not item.get("holds_after_pr"):
+            continue
+        evidence = str(item.get("evidence_line") or "")
+        hits = {name for name in names if re.search(rf"\b{re.escape(name)}\s*\(", evidence)}
+        called |= hits
+        holding = holding or not hits
+    if has_own_implementation and (holding or not cases):
+        to_label = "partially_delivered"
+    elif called and all(
+        name in shown_functions or name.rsplit(".", 1)[-1] in shown_functions for name in called
+    ):
+        to_label = "not_delivered"
+    else:
+        to_label = "unproven"
+    reason = "the label depends on unverified behaviour of other code: " + "; ".join(reasons)
+    if to_label == "not_delivered":
+        reason += (
+            "; the supplied body of "
+            + ", ".join(sorted(called))
+            + " does not show that behaviour"
+        )
     return (
         to_label,
         rationale,
-        {
-            "from_label": label,
-            "to_label": to_label,
-            "reason": "the label depends on unverified behaviour of other code: "
-            + "; ".join(reasons),
-        },
+        {"from_label": label, "to_label": to_label, "reason": reason},
     )
 
 
