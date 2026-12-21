@@ -168,6 +168,56 @@ def build_attribution_prompt(
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
 
 
+_TEST_AFFIXES = ("test_", "tests_")
+_TEST_SUFFIXES = ("_test", "_tests", ".test", ".spec", "_spec", "test", "tests")
+
+
+def _subject_stem(path: str) -> str:
+    """File stem without test prefixes/suffixes: tests/test_a.py and pkg/a.py share 'a'."""
+    name = path.rsplit("/", 1)[-1]
+    stem = name.split(".", 1)[0] if not name.startswith(".") else name
+    lowered = stem.lower()
+    for prefix in _TEST_AFFIXES:
+        if lowered.startswith(prefix) and len(lowered) > len(prefix):
+            lowered = lowered[len(prefix):]
+            break
+    for suffix in _TEST_SUFFIXES:
+        if lowered.endswith(suffix) and len(lowered) > len(suffix):
+            lowered = lowered[: -len(suffix)]
+            break
+    return lowered.strip("_.-")
+
+
+def _file_groups(hunks: list[DiffHunk]) -> list[list[DiffHunk]]:
+    """Hunks grouped by file; each implementation file is followed by its test files."""
+    from app.change_intelligence.analysis.hunk_scope_verdict import is_test_file_path
+
+    by_path: dict[str, list[DiffHunk]] = {}
+    for hunk in hunks:
+        by_path.setdefault(hunk.path, []).append(hunk)
+    tests = {
+        path: rows for path, rows in by_path.items() if is_test_file_path(path, rows[0].path_kind)
+    }
+    placed: set[str] = set()
+    groups: list[list[DiffHunk]] = []
+    for path, rows in by_path.items():
+        if path in placed or path in tests:
+            continue
+        group = list(rows)
+        placed.add(path)
+        stem = _subject_stem(path)
+        for test_path, test_rows in tests.items():
+            if test_path not in placed and stem and _subject_stem(test_path) == stem:
+                group.extend(test_rows)
+                placed.add(test_path)
+        groups.append(group)
+    for path, rows in by_path.items():
+        if path not in placed:
+            groups.append(list(rows))
+            placed.add(path)
+    return groups
+
+
 def chunk_hunks(
     hunks: list[DiffHunk],
     *,
@@ -177,27 +227,67 @@ def chunk_hunks(
     allowed_paths: list[str] | None,
     prompt_max_chars: int,
 ) -> list[list[DiffHunk]]:
+    """Pack whole files (tests beside their implementation) into prompts under the budget.
+
+    A group that does not fit a fresh chunk is packed file by file, and a file
+    that does not fit is packed hunk by hunk. A single hunk is never split.
+    """
     if not hunks:
         return []
-    chunks: list[list[DiffHunk]] = []
-    current: list[DiffHunk] = []
-    for hunk in hunks:
-        candidate = [*current, hunk]
+
+    def fits(rows: list[DiffHunk]) -> bool:
         prompt = build_attribution_prompt(
             title=title,
             description=description,
             criteria=criteria,
             allowed_paths=allowed_paths,
-            hunks=candidate,
+            hunks=rows,
         )
-        if current and len(_SYSTEM_PROMPT) + len(prompt) > prompt_max_chars:
+        return len(_SYSTEM_PROMPT) + len(prompt) <= prompt_max_chars
+
+    chunks: list[list[DiffHunk]] = []
+    current: list[DiffHunk] = []
+
+    def place(unit: list[DiffHunk]) -> bool:
+        nonlocal current
+        if fits([*current, *unit]):
+            current = [*current, *unit]
+            return True
+        if current and fits(unit):
             chunks.append(current)
-            current = [hunk]
-        else:
-            current = candidate
+            current = list(unit)
+            return True
+        return False
+
+    for group in _file_groups(hunks):
+        if place(group):
+            continue
+        by_file: dict[str, list[DiffHunk]] = {}
+        for hunk in group:
+            by_file.setdefault(hunk.path, []).append(hunk)
+        for rows in by_file.values():
+            if place(rows):
+                continue
+            for hunk in rows:
+                if not place([hunk]):
+                    if current:
+                        chunks.append(current)
+                    current = [hunk]
     if current:
         chunks.append(current)
     return chunks
+
+
+def split_chunk(chunk: list[DiffHunk]) -> list[list[DiffHunk]]:
+    """Two halves, cut at the file boundary nearest the middle when there is one."""
+    if len(chunk) < 2:
+        return [chunk]
+    middle = len(chunk) // 2
+    boundaries = [
+        index for index in range(1, len(chunk)) if chunk[index].path != chunk[index - 1].path
+    ]
+    cut = min(boundaries, key=lambda index: abs(index - middle)) if boundaries else middle
+    return [chunk[:cut], chunk[cut:]]
 
 
 def _changed_line_forms(hunk: DiffHunk) -> set[str]:
@@ -207,6 +297,34 @@ def _changed_line_forms(hunk: DiffHunk) -> set[str]:
         if line[:1] in {"+", "-"}:
             forms.add(line[1:])
     return forms
+
+
+_MIN_FRAGMENT_CHARS = 24
+
+
+def _complete_fragments(lines: Any, hunk: DiffHunk) -> Any:
+    """Replace a clipped quote with the one changed line it was clipped from.
+
+    Only a fragment of at least ``_MIN_FRAGMENT_CHARS`` characters that occurs in
+    exactly one changed line is completed; anything else is left for validation.
+    """
+    if not isinstance(lines, list):
+        return lines
+    allowed = _changed_line_forms(hunk)
+    completed: list[Any] = []
+    for line in lines:
+        if not isinstance(line, str) or line in allowed:
+            completed.append(line)
+            continue
+        fragment = line[1:] if line[:1] in {"+", "-"} else line
+        fragment = fragment.strip()
+        sources = (
+            [changed for changed in hunk.changed_lines if fragment in changed]
+            if len(fragment) >= _MIN_FRAGMENT_CHARS
+            else []
+        )
+        completed.append(sources[0] if len(sources) == 1 else line)
+    return completed
 
 
 class AttributionRejection(str):
@@ -281,7 +399,7 @@ def validate_attribution_payload(
                 hunk_id,
                 ", ".join(unknown),
             )
-        evidence = raw.get("evidence_lines")
+        evidence = _complete_fragments(raw.get("evidence_lines"), by_id[hunk_id])
         if not isinstance(evidence, list) or any(not isinstance(item, str) for item in evidence):
             return _reject(
                 f"evidence_lines is invalid for {hunk_id}", "evidence_lines_shape", hunk_id
@@ -295,8 +413,21 @@ def validate_attribution_payload(
                 hunk_id,
                 not_verbatim[0],
             )
+        raw_by_criterion = raw.get("evidence_by_criterion")
+        if isinstance(raw_by_criterion, list):
+            raw_by_criterion = [
+                {**entry, "evidence_lines": _complete_fragments(entry.get("evidence_lines"), by_id[hunk_id])}
+                if isinstance(entry, dict)
+                else entry
+                for entry in raw_by_criterion
+            ]
+        elif isinstance(raw_by_criterion, dict):
+            raw_by_criterion = {
+                key: _complete_fragments(lines, by_id[hunk_id])
+                for key, lines in raw_by_criterion.items()
+            }
         by_criterion, criterion_error = _validated_evidence_by_criterion(
-            raw.get("evidence_by_criterion"),
+            raw_by_criterion,
             serves=serves,
             allowed_lines=allowed_lines,
             fallback=tuple(evidence),
@@ -529,8 +660,11 @@ async def judge_hunk_chunk(
             prompt
             + "\nThe previous reply was rejected: "
             + last_error
-            + ". Return a corrected JSON object. Copy every evidence line exactly "
-            "from that hunk's changed_lines."
+            + ". Return the complete corrected JSON object with one entry for every "
+            "hunk id ("
+            + ", ".join(hunk.hunk_id for hunk in hunks)
+            + "), not only the corrected hunk. Copy every evidence line exactly and "
+            "in full from that hunk's changed_lines."
         )
     if provider_reason:
         fallback = fallback_settings(settings)
@@ -667,7 +801,7 @@ async def attribute_hunks(
         description=description,
         criteria=criteria,
         allowed_paths=allowed_paths,
-        prompt_max_chars=resolved.prompt_max_chars,
+        prompt_max_chars=min(resolved.prompt_max_chars, resolved.chunk_max_chars),
     )
     from app.change_intelligence.analysis.judge_runtime import fallback_settings
 
@@ -676,6 +810,7 @@ async def attribute_hunks(
     replies: list[str] = []
     fallbacks: list[dict[str, Any]] = []
     rejections: list[dict[str, Any]] = []
+    calls: list[dict[str, Any]] = []
     state: dict[str, Any] = {
         "settings": resolved,
         "model": resolved.model,
@@ -683,48 +818,68 @@ async def attribute_hunks(
         "failure_diagnostics": None,
     }
 
+    async def judge_chunk(number: int, chunk: list[DiffHunk]) -> list[HunkAttribution]:
+        """Judge (with one retry); a chunk that still fails is split and judged again."""
+        if state["failure_reason"]:
+            # The provider already failed; more calls would only add to the burst.
+            return insufficient_attributions(chunk)
+        chunk_rejections: list[dict[str, Any]] = []
+        current = state["settings"]
+        (
+            attributions,
+            prompt,
+            reply,
+            provider_reason,
+            model,
+            diagnostics,
+        ) = await judge_hunk_chunk(
+            llm,
+            chunk,
+            title=title,
+            description=description,
+            criteria=criteria,
+            allowed_paths=allowed_paths,
+            settings=current,
+            rejections=chunk_rejections,
+        )
+        rejections.extend({"vote": number, **row} for row in chunk_rejections)
+        prompts.append(prompt)
+        if reply:
+            replies.append(reply)
+        if model:
+            state["model"] = model
+        judged = all(item.judged for item in attributions)
+        calls.append(
+            {
+                "vote": number,
+                "hunks": len(chunk),
+                "prompt_chars": len(_SYSTEM_PROMPT) + len(prompt),
+                "outcome": "judged"
+                if judged
+                else ("provider_error" if provider_reason else "rejected"),
+            }
+        )
+        if provider_reason:
+            state["failure_reason"] = provider_reason
+            state["failure_diagnostics"] = diagnostics
+            return attributions
+        if diagnostics and diagnostics.get("fallback_from"):
+            # The primary failed and the fallback answered: stay on the fallback.
+            fallbacks.append({"stage": "attribution", **diagnostics})
+            switched = fallback_settings(current)
+            if switched is not None:
+                state["settings"] = switched
+        if judged or len(chunk) < 2:
+            return attributions
+        rows: list[HunkAttribution] = []
+        for part in split_chunk(chunk):
+            rows.extend(await judge_chunk(number, part))
+        return rows
+
     async def vote(number: int) -> list[HunkAttribution]:
         run_rows: list[HunkAttribution] = []
         for chunk in chunks:
-            chunk_rejections: list[dict[str, Any]] = []
-            if state["failure_reason"]:
-                # The provider already failed; more calls would only add to the burst.
-                run_rows.extend(insufficient_attributions(chunk))
-                continue
-            current = state["settings"]
-            (
-                attributions,
-                prompt,
-                reply,
-                provider_reason,
-                model,
-                diagnostics,
-            ) = await judge_hunk_chunk(
-                llm,
-                chunk,
-                title=title,
-                description=description,
-                criteria=criteria,
-                allowed_paths=allowed_paths,
-                settings=current,
-                rejections=chunk_rejections,
-            )
-            rejections.extend({"vote": number, **row} for row in chunk_rejections)
-            run_rows.extend(attributions)
-            prompts.append(prompt)
-            if reply:
-                replies.append(reply)
-            if provider_reason:
-                state["failure_reason"] = provider_reason
-                state["failure_diagnostics"] = diagnostics
-            elif diagnostics and diagnostics.get("fallback_from"):
-                # The primary failed and the fallback answered: stay on the fallback.
-                fallbacks.append({"stage": "attribution", **diagnostics})
-                switched = fallback_settings(current)
-                if switched is not None:
-                    state["settings"] = switched
-            if model:
-                state["model"] = model
+            run_rows.extend(await judge_chunk(number, chunk))
         return run_rows
 
     max_votes = resolved.self_consistency_runs
@@ -752,7 +907,11 @@ async def attribute_hunks(
     if analysis_failed:
         limitations.append(failure_reason or "AI provider unavailable")
     elif any(not item.judged for item in attributions):
-        limitations.append("One or more hunks could not be judged.")
+        limitations.append(
+            "One or more hunks could not be judged: "
+            + ", ".join(item.hunk_id for item in attributions if not item.judged)
+            + "."
+        )
     for note in normalisations:
         limitations.append(
             "Normalised hunk "
@@ -768,7 +927,8 @@ async def attribute_hunks(
         "variations": variations,
         "votes": len(runs),
         "fallbacks": fallbacks,
-        "rejections": sorted(rejections, key=lambda row: (row["vote"], row["attempt"])),
+        "rejections": sorted(rejections, key=lambda row: row["vote"]),
+        "calls": sorted(calls, key=lambda row: row["vote"]),
         "limitations": limitations,
         "normalisations": normalisations,
         "analysis_failed": analysis_failed,

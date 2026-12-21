@@ -158,6 +158,16 @@ class Settings(BaseSettings):
     ci_scope_judge_max_tokens: int = Field(default=8000, ge=256, le=128000)
     ci_scope_judge_timeout_seconds: float = Field(default=240.0, ge=1.0, le=600.0)
     ci_scope_prompt_max_chars: int = Field(default=96000, ge=1000, le=500000)
+    ci_scope_chunk_max_chars: int = Field(
+        default=24000,
+        ge=1000,
+        le=500000,
+        description=(
+            "Prompt budget for one attribution call. Hunks are packed by file "
+            "(tests beside their implementation) under this budget so each call, "
+            "and its reply, stays well below the model's limits."
+        ),
+    )
     ci_scope_hunk_context_lines: int = Field(default=8, ge=0, le=40)
     attribution_votes: int = Field(
         default=3,
