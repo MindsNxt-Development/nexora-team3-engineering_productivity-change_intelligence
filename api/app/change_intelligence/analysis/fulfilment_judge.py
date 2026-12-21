@@ -563,13 +563,19 @@ def supplied_evidence_text(row: dict[str, Any]) -> str:
     return "\n".join(bare for line in lines if (bare := _bare_line(line)))
 
 
-def evidence_line_supplied(line: str, supplied: str) -> bool:
+def _single_line_supplied(line: str, supplied: str) -> bool:
     bare = _bare_line(line)
     if len(bare) < 4:
         return False
     if bare in supplied:
         return True
     return len(bare) >= 20 and bare[: max(20, int(len(bare) * 0.6))] in supplied
+
+
+def evidence_line_supplied(line: str, supplied: str) -> bool:
+    """Every line of the (possibly multi-line) evidence appears in the supplied code."""
+    parts = [part for part in str(line or "").splitlines() if _bare_line(part)]
+    return bool(parts) and all(_single_line_supplied(part, supplied) for part in parts)
 
 
 def apply_case_coverage(

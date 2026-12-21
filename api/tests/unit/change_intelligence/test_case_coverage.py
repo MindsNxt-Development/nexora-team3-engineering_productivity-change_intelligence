@@ -63,6 +63,8 @@ def test_evidence_line_must_come_from_supplied_code() -> None:
     assert evidence_line_supplied("if item.state in ACTIVE_STATES:", supplied)
     assert evidence_line_supplied("+    if   item.state in ACTIVE_STATES:", supplied)
     assert evidence_line_supplied("return 1", supplied)
+    assert evidence_line_supplied("+def helper():\n+    return 1", supplied)
+    assert not evidence_line_supplied("+def helper():\n+    return 2", supplied)
     assert not evidence_line_supplied("if item.state == OTHER:", supplied)
     assert not evidence_line_supplied("", supplied)
 
