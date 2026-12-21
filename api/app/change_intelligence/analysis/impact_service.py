@@ -55,7 +55,8 @@ from app.change_intelligence.schemas.repository_snapshot import (
 )
 from app.llm.service import LLMService
 
-_MAX_ONE_HOP_IMPORT_NEIGHBOURS = 24
+_MAX_ONE_HOP_IMPORT_NEIGHBOURS = 48
+_MAX_IMPORT_ROUNDS = 4
 
 if TYPE_CHECKING:
     from app.change_intelligence.services.change_analysis import ChangeAnalysisService
@@ -702,7 +703,14 @@ class RepositoryImpactService:
         head_revision: str,
         seed_paths: list[str],
     ) -> tuple[list[str], list[str]]:
-        """Fetch seed files, resolve one-hop internal imports via inventory."""
+        """Fetch seed files and the internal modules they import, transitively.
+
+        Each round fetches the files added by the previous round and resolves
+        their imports against the inventory (``pkg/mod.py``, ``pkg/mod/__init__.py``),
+        so an unchanged internal module imported by an analysed file is
+        snapshotted rather than reported unresolved. Bounded by
+        ``_MAX_IMPORT_ROUNDS`` and ``_MAX_ONE_HOP_IMPORT_NEIGHBOURS``.
+        """
         seeds = list(dict.fromkeys(path for path in seed_paths if path))
         if not seeds:
             return seeds, []
@@ -726,29 +734,63 @@ class RepositoryImpactService:
                 "was empty or unavailable."
             ]
 
-        seed_maps = await self._load_content_maps(
-            repository_id=repository_id,
-            base_revision=base_revision,
-            head_revision=head_revision,
-            paths=seeds,
-        )
-        # Prefer head bodies for import declarations; fall back to base.
-        seed_contents: dict[str, str | None] = {}
-        for path in seeds:
-            head_body = seed_maps["head_content"].get(path)
-            base_body = seed_maps["base_content"].get(path)
-            seed_contents[path] = (
-                head_body if isinstance(head_body, str) else base_body
+        paths = list(seeds)
+        frontier = list(seeds)
+        added: list[str] = []
+        unresolved: list[str] = []
+        budget_reached = False
+        for _round in range(_MAX_IMPORT_ROUNDS):
+            frontier_maps = await self._load_content_maps(
+                repository_id=repository_id,
+                base_revision=base_revision,
+                head_revision=head_revision,
+                paths=frontier,
             )
-
-        expansion = expand_paths_with_one_hop_imports(
-            seed_paths=seeds,
-            seed_contents=seed_contents,
-            inventory_paths=inventory,
-            max_neighbours=_MAX_ONE_HOP_IMPORT_NEIGHBOURS,
-            revision_label=head_revision,
-        )
-        return expansion.paths, list(expansion.notes)
+            # Prefer head bodies for import declarations; fall back to base.
+            contents: dict[str, str | None] = {}
+            for path in frontier:
+                head_body = frontier_maps["head_content"].get(path)
+                base_body = frontier_maps["base_content"].get(path)
+                contents[path] = head_body if isinstance(head_body, str) else base_body
+            remaining = _MAX_ONE_HOP_IMPORT_NEIGHBOURS - len(added)
+            expansion = expand_paths_with_one_hop_imports(
+                seed_paths=frontier,
+                seed_contents=contents,
+                inventory_paths=inventory,
+                max_neighbours=max(remaining, 0),
+                revision_label=head_revision,
+                include_test_importers=True,
+                known_paths=paths,
+            )
+            unresolved.extend(expansion.unresolved_modules)
+            new = [path for path in expansion.neighbour_paths if path not in paths]
+            paths.extend(new)
+            added.extend(new)
+            if len(added) >= _MAX_ONE_HOP_IMPORT_NEIGHBOURS:
+                budget_reached = True
+                break
+            if not new:
+                break
+            frontier = new
+        notes: list[str] = []
+        if added:
+            notes.append(
+                f"Expanded scoped snapshot with {len(added)} internal import "
+                "neighbour(s) for baseline/helper evidence."
+            )
+        if budget_reached:
+            notes.append(
+                f"Internal import neighbour budget ({_MAX_ONE_HOP_IMPORT_NEIGHBOURS}) "
+                "reached; additional internal imports were not snapshotted."
+            )
+        unresolved = [name for name in dict.fromkeys(unresolved)]
+        if unresolved:
+            notes.append(
+                "Unresolved internal import module(s) after inventory lookup: "
+                + ", ".join(unresolved[:12])
+                + ("…" if len(unresolved) > 12 else "")
+            )
+        return paths, notes
 
     async def _load_content_maps(
         self,

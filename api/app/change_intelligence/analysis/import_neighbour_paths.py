@@ -48,9 +48,19 @@ def expand_paths_with_one_hop_imports(
     inventory_paths: list[str],
     max_neighbours: int = _DEFAULT_MAX_NEIGHBOURS,
     revision_label: str = "head",
+    include_test_importers: bool = False,
+    known_paths: list[str] | None = None,
 ) -> ImportNeighbourExpansion:
-    """Add inventory-resolved internal import targets of seed Python files."""
+    """Add inventory-resolved internal import targets of seed Python files.
+
+    ``include_test_importers`` also reads the imports of test seeds, so modules a
+    changed test depends on are snapshotted (test files are never added as
+    neighbours). ``from pkg import name`` also tries ``pkg.name`` as a submodule;
+    that candidate is never reported unresolved when it is not a module.
+    ``known_paths`` are already snapshotted and are not added again.
+    """
     seeds = list(dict.fromkeys(path for path in seed_paths if path))
+    known = set(seeds) | set(known_paths or [])
     inventory = {
         path.replace("\\", "/").lstrip("./")
         for path in inventory_paths
@@ -68,22 +78,27 @@ def expand_paths_with_one_hop_imports(
         normalized = path.replace("\\", "/").lstrip("./")
         if not normalized.endswith(".py"):
             continue
-        if classify_file_role(normalized) == RepositoryFileRole.TEST:
+        if (
+            classify_file_role(normalized) == RepositoryFileRole.TEST
+            and not include_test_importers
+        ):
             continue
         body = seed_contents.get(path)
         if body is None:
             body = seed_contents.get(normalized)
         if not isinstance(body, str) or not body.strip():
             continue
-        module_names = _import_module_names_for_file(
+        module_names, submodule_candidates = _import_module_names_for_file(
             path=normalized,
             source=body,
             index=index,
         )
-        for absolute_name in module_names:
+        optional = set(submodule_candidates) - set(module_names)
+        for absolute_name in [*module_names, *sorted(optional)]:
             top = absolute_name.split(".", 1)[0]
             if top in stdlib or absolute_name in stdlib:
-                skipped.append(absolute_name)
+                if absolute_name not in optional:
+                    skipped.append(absolute_name)
                 continue
             resolved = _resolve_internal_path(
                 absolute_name=absolute_name,
@@ -91,10 +106,11 @@ def expand_paths_with_one_hop_imports(
                 inventory=inventory,
             )
             if resolved is None:
-                unresolved.append(absolute_name)
+                if absolute_name not in optional:
+                    unresolved.append(absolute_name)
                 continue
             if (
-                resolved in seeds
+                resolved in known
                 or resolved in neighbour_paths
                 or classify_file_role(resolved) == RepositoryFileRole.TEST
             ):
@@ -138,11 +154,12 @@ def _import_module_names_for_file(
     path: str,
     source: str,
     index: ModuleIndex,
-) -> list[str]:
+) -> tuple[list[str], list[str]]:
+    """Imported module names, and ``pkg.name`` submodule candidates of ``from pkg import name``."""
     try:
         tree = ast.parse(source)
     except SyntaxError:
-        return _import_module_names_text(source)
+        return _import_module_names_text(source), []
 
     source_mod = index.by_path.get(path)
     source_module_id = source_mod.module_id if source_mod is not None else None
@@ -154,7 +171,12 @@ def _import_module_names_for_file(
     )
 
     names: list[str] = []
-    for node in tree.body:
+    submodules: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            submodules.extend(
+                f"{node.module}.{alias.name}" for alias in node.names if alias.name != "*"
+            )
         if isinstance(node, ast.Import):
             for alias in node.names:
                 if alias.name:
@@ -184,7 +206,7 @@ def _import_module_names_for_file(
                             names.append(absolute)
             elif module:
                 names.append(module)
-    return list(dict.fromkeys(names))
+    return list(dict.fromkeys(names)), list(dict.fromkeys(submodules))
 
 
 def _import_module_names_text(source: str) -> list[str]:
