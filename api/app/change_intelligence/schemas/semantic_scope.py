@@ -177,6 +177,8 @@ class ScopeDecisionRecord(CanonicalContext):
     # Attribution judge runs voted on per hunk, and the non-test hunks they disagreed on.
     attribution_votes: int | None = None
     attribution_variations: list[dict[str, object]] = Field(default_factory=list)
+    # Each rejected attribution reply: vote, attempt, model, chunk, rule, hunk_id, detail, reason.
+    attribution_rejections: list[dict[str, object]] = Field(default_factory=list)
     # Each switch to JUDGE_FALLBACK_MODEL: stage, fallback_from, fallback_to, reason.
     judge_fallbacks: list[dict[str, object]] = Field(default_factory=list)
 

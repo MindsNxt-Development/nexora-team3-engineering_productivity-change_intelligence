@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 
 import pytest
 
@@ -83,12 +84,14 @@ class _AlternatingJudge:
     model = "gpt-4.1"
     provider_name = "test"
 
-    def __init__(self, roles: list[str]) -> None:
+    def __init__(self, roles: list[str], evidence: list[str] | None = None) -> None:
         self.roles = roles
+        self.evidence = evidence or ["+    return 1"]
         self.calls = 0
 
     async def complete(self, request: LLMCompletionRequest) -> LLMCompletion:
         role = self.roles[self.calls % len(self.roles)]
+        line = self.evidence[self.calls % len(self.evidence)]
         self.calls += 1
         reply = {
             "hunks": [
@@ -97,7 +100,7 @@ class _AlternatingJudge:
                     "role": role,
                     "serves_criteria": [_AC] if role == "implements" else [],
                     "what_it_does": "Returns one.",
-                    "evidence_lines": ["+    return 1"],
+                    "evidence_lines": [line],
                 }
             ]
         }
@@ -122,6 +125,40 @@ def _settings(votes: int) -> ScopeJudgeSettings:
         fulfilment_timeout_seconds=5.0,
         fulfilment_prompt_max_chars=20000,
     )
+
+
+@pytest.mark.asyncio
+async def test_rejected_replies_are_logged_and_recorded(caplog) -> None:
+    # The first reply paraphrases the changed line; the retry copies it verbatim.
+    judge = _AlternatingJudge(["implements"], evidence=["return 1  # one", "+    return 1"])
+    caplog.set_level(
+        logging.INFO, logger="app.change_intelligence.analysis.scope_attribution_judge"
+    )
+    result = await attribute_hunks(
+        LLMService(judge),
+        parse_file_hunks("src/service.py", _PATCH),
+        title="Compute",
+        description=None,
+        criteria=[(_AC, "The service returns one.")],
+        settings=_settings(1),
+    )
+    assert judge.calls == 2
+    assert result["attributions"][0].judged
+    assert result["rejections"] == [
+        {
+            "vote": 1,
+            "attempt": 1,
+            "model": "gpt-4.1",
+            "chunk": ["src/service.py#1"],
+            "rule": "evidence_not_verbatim",
+            "hunk_id": "src/service.py#1",
+            "detail": "return 1  # one",
+            "reason": "evidence_lines are not verbatim changed lines for src/service.py#1",
+        }
+    ]
+    logged = [row for row in caplog.records if "rejected" in row.getMessage()]
+    assert [row.levelno for row in logged] == [logging.INFO]
+    assert "rule=evidence_not_verbatim hunk=src/service.py#1" in logged[0].getMessage()
 
 
 @pytest.mark.asyncio

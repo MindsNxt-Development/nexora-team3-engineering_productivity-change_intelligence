@@ -1838,6 +1838,7 @@ def _publish_hunk_scope_decision(
             "attribution_normalisations": list(attribution.get("normalisations") or []),
             "attribution_votes": attribution.get("votes"),
             "attribution_variations": list(attribution.get("variations") or []),
+            "attribution_rejections": list(attribution.get("rejections") or []),
             "judge_fallbacks": fallbacks,
         }
     )
