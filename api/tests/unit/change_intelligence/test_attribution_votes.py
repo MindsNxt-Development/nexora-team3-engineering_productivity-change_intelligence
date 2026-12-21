@@ -125,7 +125,23 @@ def _settings(votes: int) -> ScopeJudgeSettings:
 
 
 @pytest.mark.asyncio
-async def test_attribute_hunks_votes_once_per_configured_run() -> None:
+async def test_two_agreeing_votes_skip_the_third() -> None:
+    judge = _AlternatingJudge(["unrelated"])
+    result = await attribute_hunks(
+        LLMService(judge),
+        parse_file_hunks("src/service.py", _PATCH),
+        title="Compute",
+        description=None,
+        criteria=[(_AC, "The service returns one.")],
+        settings=_settings(3),
+    )
+    assert judge.calls == 2
+    assert result["votes"] == 2
+    assert result["disagreement"] is False
+
+
+@pytest.mark.asyncio
+async def test_disagreeing_votes_add_a_third() -> None:
     judge = _AlternatingJudge(["unrelated", "implements", "unrelated"])
     result = await attribute_hunks(
         LLMService(judge),

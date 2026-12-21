@@ -7,6 +7,7 @@ and veto-only.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from collections import Counter
@@ -561,19 +562,27 @@ async def attribute_hunks(
         allowed_paths=allowed_paths,
         prompt_max_chars=resolved.prompt_max_chars,
     )
+    from app.change_intelligence.analysis.judge_runtime import fallback_settings
+
     runs: list[list[HunkAttribution]] = []
     prompts: list[str] = []
     replies: list[str] = []
-    used_model = resolved.model
-    failure_reason = None
-    failure_diagnostics = None
-    for _ in range(resolved.self_consistency_runs):
+    fallbacks: list[dict[str, Any]] = []
+    state: dict[str, Any] = {
+        "settings": resolved,
+        "model": resolved.model,
+        "failure_reason": None,
+        "failure_diagnostics": None,
+    }
+
+    async def vote() -> list[HunkAttribution]:
         run_rows: list[HunkAttribution] = []
         for chunk in chunks:
-            if failure_reason:
+            if state["failure_reason"]:
                 # The provider already failed; more calls would only add to the burst.
                 run_rows.extend(insufficient_attributions(chunk))
                 continue
+            current = state["settings"]
             (
                 attributions,
                 prompt,
@@ -588,21 +597,40 @@ async def attribute_hunks(
                 description=description,
                 criteria=criteria,
                 allowed_paths=allowed_paths,
-                settings=resolved,
+                settings=current,
             )
             run_rows.extend(attributions)
             prompts.append(prompt)
             if reply:
                 replies.append(reply)
             if provider_reason:
-                failure_reason = provider_reason
-                failure_diagnostics = diagnostics
+                state["failure_reason"] = provider_reason
+                state["failure_diagnostics"] = diagnostics
+            elif diagnostics and diagnostics.get("fallback_from"):
+                # The primary failed and the fallback answered: stay on the fallback.
+                fallbacks.append({"stage": "attribution", **diagnostics})
+                switched = fallback_settings(current)
+                if switched is not None:
+                    state["settings"] = switched
             if model:
-                used_model = model
-        runs.append(run_rows)
-        if failure_reason:
-            break
+                state["model"] = model
+        return run_rows
+
+    max_votes = resolved.self_consistency_runs
+    # Two votes in parallel; more only while a non-test hunk lacks a strict majority.
+    first_wave = min(2, max_votes)
+    runs.extend(await asyncio.gather(*(vote() for _ in range(first_wave))))
     attributions, variations = majority_attributions(runs)
+    while (
+        len(runs) < max_votes
+        and not state["failure_reason"]
+        and any(not item["majority"] for item in variations)
+    ):
+        runs.append(await vote())
+        attributions, variations = majority_attributions(runs)
+    failure_reason = state["failure_reason"]
+    failure_diagnostics = state["failure_diagnostics"]
+    used_model = state["model"]
     from app.change_intelligence.analysis.hunk_scope_verdict import (
         normalize_contribution_labels,
     )
@@ -628,6 +656,7 @@ async def attribute_hunks(
         "disagreement": bool(variations),
         "variations": variations,
         "votes": len(runs),
+        "fallbacks": fallbacks,
         "limitations": limitations,
         "normalisations": normalisations,
         "analysis_failed": analysis_failed,
