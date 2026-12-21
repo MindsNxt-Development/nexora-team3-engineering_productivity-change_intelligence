@@ -9,9 +9,16 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from typing import Any
 
-from app.change_intelligence.analysis.hunk_inventory import DiffHunk
+from app.change_intelligence.analysis.hunk_inventory import (
+    DiffHunk,
+    head_lines_for_evidence,
+    is_logic_line,
+    prefer_logic_lines,
+    split_evidence_by_symbol,
+)
 from app.change_intelligence.analysis.hunk_scope_verdict import (
     HunkAttribution,
     is_test_hunk,
@@ -111,19 +118,49 @@ def _hunk_payload(
     hunk: DiffHunk,
     attribution: HunkAttribution | None,
     requirement_id: str | None = None,
+    *,
+    evidence_lines: list[str] | None = None,
+    enclosing_symbol: str | None = None,
 ) -> dict[str, Any]:
+    lines = (
+        list(evidence_lines)
+        if evidence_lines is not None
+        else _criterion_lines(attribution, hunk, requirement_id)
+    )
     return {
         "hunk_id": hunk.hunk_id,
         "path": hunk.path,
         "path_kind": hunk.path_kind,
-        "enclosing_symbol": hunk.enclosing_symbol,
+        "enclosing_symbol": hunk.enclosing_symbol if enclosing_symbol is None else enclosing_symbol,
         "changed_lines": list(hunk.changed_lines),
         "surrounding_head_context": list(hunk.surrounding_context),
         "role": None if attribution is None else attribution.role,
         "what_it_does": None if attribution is None else attribution.what_it_does,
         "serves_criteria": [] if attribution is None else list(attribution.serves_criteria),
-        "evidence_lines": _criterion_lines(attribution, hunk, requirement_id),
+        "evidence_lines": lines,
     }
+
+
+def _card_payloads(
+    hunk: DiffHunk,
+    attribution: HunkAttribution | None,
+    requirement_id: str | None,
+    lines: list[str],
+) -> list[dict[str, Any]]:
+    payloads = []
+    for symbol, group in split_evidence_by_symbol(hunk, lines):
+        if not group:
+            continue
+        payloads.append(
+            _hunk_payload(
+                hunk,
+                attribution,
+                requirement_id,
+                evidence_lines=group,
+                enclosing_symbol=symbol or "",
+            )
+        )
+    return payloads
 
 
 def criterion_evidence(
@@ -137,17 +174,42 @@ def criterion_evidence(
     hunk_by_id = {item.hunk_id: item for item in hunks}
     implementation = []
     tests = []
+    selected: list[tuple[HunkAttribution, DiffHunk, list[str]]] = []
     for attribution in attributions:
         if requirement_id not in attribution.serves_criteria:
             continue
         hunk = hunk_by_id.get(attribution.hunk_id)
         if hunk is None:
             continue
-        payload = _hunk_payload(hunk, attribution, requirement_id)
+        selected.append((attribution, hunk, _criterion_lines(attribution, hunk, requirement_id)))
+    criterion_has_logic = False
+    for _attribution, hunk, lines in selected:
+        for line, head_line in zip(lines, head_lines_for_evidence(hunk, lines), strict=True):
+            if is_logic_line(hunk.path, hunk.head_source, head_line, line):
+                criterion_has_logic = True
+                break
+        if criterion_has_logic:
+            break
+    for attribution, hunk, lines in selected:
+        kept = prefer_logic_lines(
+            hunk.path,
+            hunk.head_source,
+            hunk,
+            lines,
+            criterion_has_logic=criterion_has_logic,
+        )
+        if not kept:
+            if lines:
+                continue
+            payloads = [
+                _hunk_payload(hunk, attribution, requirement_id, evidence_lines=[])
+            ]
+        else:
+            payloads = _card_payloads(hunk, attribution, requirement_id, kept)
         if is_test_hunk(attribution):
-            tests.append(payload)
+            tests.extend(payloads)
         elif attribution.role in {"implements", "supports"}:
-            implementation.append(payload)
+            implementation.extend(payloads)
     inspected = bool(hunks) and all(item.judged for item in attributions)
     return {
         "requirement_id": requirement_id,

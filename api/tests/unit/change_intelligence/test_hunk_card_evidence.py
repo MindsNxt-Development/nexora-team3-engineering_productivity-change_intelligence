@@ -68,6 +68,8 @@ def _hunk(*, evidence_lines: tuple[str, ...] = (_LINE,), changed: tuple[str, ...
         enclosing_symbol="compute",
         symbol_limitation=None,
         path_kind="source",
+        body_lines=(" def compute():", "     return 0", _LINE),
+        head_source="def compute():\n    return 0\n    return compute(limit)\n",
     )
 
 

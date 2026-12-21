@@ -968,7 +968,8 @@ function DirectEvidenceItem({ item }: { item: PocSemanticEvidenceItemView }) {
   const origin = evidenceOriginLabel(item);
   const path = (item.path ?? "").trim();
   const viewerId = `scope-evidence-${item.evidence_id ?? `${path}-${symbol ?? "excerpt"}`}`;
-  const reference = path && symbol ? `${path} → ${symbol}()` : path || (symbol ? `${symbol}()` : "Evidence excerpt");
+  const symbolLabel = symbol === "module level" ? "module level" : symbol ? `${symbol}()` : "";
+  const reference = path && symbolLabel ? `${path} → ${symbolLabel}` : path || symbolLabel || "Evidence excerpt";
 
   return (
     <li className="cid-scope-evidence-item">
@@ -983,7 +984,7 @@ function DirectEvidenceItem({ item }: { item: PocSemanticEvidenceItemView }) {
           <>
             <span className="cid-scope-evidence-link">{path}</span>
             <span aria-hidden="true"> → </span>
-            <span className="cid-scope-evidence-symbol">{symbol}()</span>
+            <span className="cid-scope-evidence-symbol">{symbolLabel}</span>
           </>
         ) : (
           <span className="cid-scope-evidence-link">{reference}</span>
@@ -1005,7 +1006,8 @@ function DirectEvidenceItem({ item }: { item: PocSemanticEvidenceItemView }) {
           ) : null}
           {symbol ? (
             <p>
-              Function: <code>{symbol}()</code>
+              {symbol === "module level" ? "Scope" : "Function"}:{" "}
+              <code>{symbolLabel}</code>
             </p>
           ) : null}
           {lineRange ? <p>{lineRange}</p> : null}

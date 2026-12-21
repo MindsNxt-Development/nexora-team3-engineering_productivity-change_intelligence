@@ -283,7 +283,8 @@ def _hunk_citations(
             path = str(hunk.get("path") or hunk_id or "hunk")
             lines = hunk.get("evidence_lines") or hunk.get("changed_lines") or []
             excerpt = "\n".join(str(line) for line in lines)
-            symbol = str(hunk.get("enclosing_symbol") or "").strip() or None
+            raw_symbol = hunk.get("enclosing_symbol")
+            symbol = None if raw_symbol is None else (str(raw_symbol).strip() or None)
             citations.append(
                 SemanticEvidenceCitation(
                     kind=kind,

@@ -271,17 +271,25 @@ def _repository_context(
         body = (available[path] or "").strip()
         if not body:
             continue
-        excerpt = body[: min(3000, remaining)]
+        # Changed files stay complete so excerpt symbols can use head line numbers.
+        if path in changed:
+            excerpt = body
+            truncated = False
+        else:
+            if remaining <= 0:
+                break
+            excerpt = body[: min(3000, remaining)]
+            truncated = len(body) > len(excerpt)
+            remaining -= len(excerpt)
         result.append(
             ScopeRepositoryContext(
                 path=path,
                 revision=revision,
                 kind="test" if path in tests else "source",
                 content=excerpt,
-                truncated=len(body) > len(excerpt),
+                truncated=truncated,
             )
         )
-        remaining -= len(excerpt)
     return result
 
 

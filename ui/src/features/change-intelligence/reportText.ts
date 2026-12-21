@@ -1009,6 +1009,9 @@ export function evidenceSymbolName(item: PocSemanticEvidenceItemView): string | 
   }
   const excerpt = item.excerpt ?? "";
   const kind = (item.kind ?? "").trim().toLowerCase();
+  if (kind === "implementation_hunk" || kind === "test_hunk") {
+    return null;
+  }
   if (kind === "diff") {
     const added = addedDiffSymbols(excerpt);
     return added.length === 1 ? added[0] : null;
@@ -1360,7 +1363,11 @@ export function evidenceSupportExplanation(
   }
   const origin = evidenceOriginLabel(item);
   const symbol = evidenceSymbolName(item);
-  const subject = symbol ? `${symbol}()` : "This excerpt";
+  const subject = symbol
+    ? symbol === "module level"
+      ? "module level"
+      : `${symbol}()`
+    : "This excerpt";
   if (origin === "PR diff" || origin === "Changed in this PR") {
     return `${subject} is the pull-request change cited for this conclusion.`;
   }

@@ -72,6 +72,8 @@ class DiffHunk:
     symbol_limitation: str | None
     path_kind: str
     surrounding_context: tuple[str, ...] = field(default_factory=tuple)
+    body_lines: tuple[str, ...] = field(default_factory=tuple)
+    head_source: str | None = None
 
 
 def normalize_path(path: str) -> str:
@@ -178,6 +180,8 @@ def parse_file_hunks(
                 symbol_limitation=limitation,
                 path_kind=path_kind(path),
                 surrounding_context=tuple(context),
+                body_lines=tuple(body),
+                head_source=head_source,
             )
         )
     return hunks
@@ -220,6 +224,9 @@ def surrounding_context(
     return [f"{number}:{lines[number - 1]}" for number in range(start, end + 1)]
 
 
+MODULE_LEVEL = "module level"
+
+
 def enclosing_symbol(
     path: str,
     *,
@@ -229,30 +236,37 @@ def enclosing_symbol(
     hunk_lines: list[str],
 ) -> tuple[str | None, str | None]:
     """Return the enclosing function or class, or a limitation when unknown."""
+    del hunk_trailer  # Card and hunk symbols come from the head file, not @@ text.
     introduced = _introduced_definition(hunk_lines)
     if introduced:
         return introduced, None
-    if head_source and normalize_path(path).endswith(".py"):
-        symbol = _python_enclosing_symbol(head_source, new_start)
-        if symbol:
-            return symbol, None
-    if head_source:
-        symbol = _nearest_definition(head_source.splitlines(), new_start)
-        if symbol:
-            return symbol, None
-    trailer_symbol = _symbol_from_trailer(hunk_trailer)
-    if trailer_symbol:
-        return trailer_symbol, None
-    symbol = _nearest_definition(
-        [line[1:] if line[:1] in {" ", "+", "-"} else line for line in hunk_lines],
-        max(1, len(hunk_lines)),
-    )
-    if symbol:
+    symbol = card_symbol(path, head_source, new_start)
+    if symbol and symbol != MODULE_LEVEL:
         return symbol, None
+    if symbol == MODULE_LEVEL:
+        return None, None
     return None, "enclosing symbol could not be determined"
 
 
-def _python_enclosing_symbol(source: str, line_number: int) -> str | None:
+def card_symbol(path: str, head_source: str | None, line_number: int | None) -> str | None:
+    """Enclosing symbol for one head line.
+
+    Returns a function or class name, ``module level``, or None when the
+    symbol cannot be determined. Does not guess from diff text.
+    """
+    if not head_source or line_number is None or line_number < 1:
+        return None
+    lines = head_source.splitlines()
+    if line_number > len(lines):
+        return None
+    if normalize_path(path).endswith(".py"):
+        parsed = _python_card_symbol(head_source, line_number)
+        if parsed is not None:
+            return parsed
+    return _regex_card_symbol(lines, line_number)
+
+
+def _python_card_symbol(source: str, line_number: int) -> str | None:
     try:
         tree = ast.parse(source)
     except SyntaxError:
@@ -269,26 +283,80 @@ def _python_enclosing_symbol(source: str, line_number: int) -> str | None:
             if best is None or start >= getattr(best, "lineno", 0):
                 best = node
     if best is None:
-        return None
+        return MODULE_LEVEL
     return getattr(best, "name", None)
 
 
-def _nearest_definition(lines: list[str], line_number: int) -> str | None:
-    limit = min(max(line_number, 1), len(lines))
-    for index in range(limit, 0, -1):
+def _python_enclosing_symbol(source: str, line_number: int) -> str | None:
+    symbol = _python_card_symbol(source, line_number)
+    if symbol in {None, MODULE_LEVEL}:
+        return None
+    return symbol
+
+
+def _regex_card_symbol(lines: list[str], line_number: int) -> str | None:
+    if line_number < 1 or line_number > len(lines):
+        return None
+    current = lines[line_number - 1]
+    own = _definition_name(current)
+    if own:
+        return own
+    target_indent = _line_indent(current)
+    if not current.strip():
+        target_indent = _nearby_indent(lines, line_number)
+    if target_indent <= 0:
+        return MODULE_LEVEL
+    for index in range(line_number - 1, 0, -1):
         text = lines[index - 1]
-        py_def = _PY_DEF.match(text)
-        if py_def:
-            return py_def.group(2)
-        py_class = _PY_CLASS.match(text)
-        if py_class:
-            return py_class.group(2)
-        generic = _GENERIC_DEF.match(text)
-        if generic:
-            for group in generic.groups():
-                if group:
-                    return group
+        if not text.strip():
+            continue
+        indent = _line_indent(text)
+        name = _definition_name(text)
+        if name and indent < target_indent:
+            return name
+        if indent < target_indent:
+            if indent == 0:
+                return MODULE_LEVEL
+            target_indent = indent
+    return MODULE_LEVEL
+
+
+def _nearby_indent(lines: list[str], line_number: int) -> int:
+    for index in range(line_number, len(lines) + 1):
+        text = lines[index - 1]
+        if text.strip():
+            return _line_indent(text)
+    for index in range(line_number - 1, 0, -1):
+        text = lines[index - 1]
+        if text.strip():
+            return _line_indent(text)
+    return 0
+
+
+def _line_indent(text: str) -> int:
+    return len(text) - len(text.lstrip(" \t"))
+
+
+def _definition_name(text: str) -> str | None:
+    py_def = _PY_DEF.match(text)
+    if py_def:
+        return py_def.group(2)
+    py_class = _PY_CLASS.match(text)
+    if py_class:
+        return py_class.group(2)
+    generic = _GENERIC_DEF.match(text)
+    if generic:
+        for group in generic.groups():
+            if group:
+                return group
     return None
+
+
+def _nearest_definition(lines: list[str], line_number: int) -> str | None:
+    symbol = _regex_card_symbol(lines, line_number)
+    if symbol in {None, MODULE_LEVEL}:
+        return None
+    return symbol
 
 
 def _introduced_definition(hunk_lines: list[str]) -> str | None:
@@ -310,20 +378,173 @@ def _introduced_definition(hunk_lines: list[str]) -> str | None:
     return None
 
 
-def _symbol_from_trailer(trailer: str) -> str | None:
-    text = (trailer or "").strip()
-    if not text:
+def head_lines_for_evidence(hunk: DiffHunk, lines: list[str]) -> list[int | None]:
+    """Head line of each evidence line, matched in hunk order."""
+    body = list(hunk.body_lines)
+    mapped: list[int | None] = []
+    if not body:
+        return [None] * len(lines)
+    cursor = 0
+    for target in lines:
+        head_line = hunk.new_start
+        found: int | None = None
+        index = 0
+        for raw in body:
+            at_head = head_line
+            advances = False
+            if raw.startswith("-") and not raw.startswith("---"):
+                at_head = max(head_line, 1)
+            elif raw.startswith("+") and not raw.startswith("+++"):
+                advances = True
+            elif raw.startswith(" ") or raw == "":
+                advances = True
+            if index >= cursor and raw == target and (
+                raw.startswith("+") or raw.startswith("-")
+            ):
+                found = at_head
+                cursor = index + 1
+                break
+            if advances:
+                head_line += 1
+            index += 1
+        mapped.append(found)
+    return mapped
+
+
+def head_line_for_evidence(hunk: DiffHunk, evidence_line: str, *, start_at: int = 0) -> int | None:
+    """Head line of one changed evidence line, using the hunk body."""
+    del start_at
+    mapped = head_lines_for_evidence(hunk, [evidence_line])
+    return mapped[0] if mapped else None
+
+
+_IMPORT_LINE = re.compile(
+    r"^\s*(?:"
+    r"from\s+\S+\s+import\b"
+    r"|import\s+\S+"
+    r"|export\s+(?:type\s+)?(?:\*|\{|default\b|async\b|function\b|class\b|const\b|let\b|var\b)"
+    r"|export\s*\{"
+    r")"
+)
+
+
+def is_import_or_export_line(text: str) -> bool:
+    stripped = text[1:] if text[:1] in {"+", "-", " "} else text
+    return bool(_IMPORT_LINE.match(stripped))
+
+
+def is_docstring_only_line(path: str, head_source: str | None, line_number: int | None, text: str) -> bool:
+    stripped = (text[1:] if text[:1] in {"+", "-", " "} else text).strip()
+    if not stripped:
+        return False
+    if head_source and line_number and normalize_path(path).endswith(".py"):
+        marked = _python_docstring_lines(head_source)
+        if marked is not None:
+            return line_number in marked
+    if stripped.startswith(('"""', "'''")) or stripped.endswith(('"""', "'''")):
+        return True
+    return False
+
+
+def _python_docstring_lines(source: str) -> set[int] | None:
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
         return None
-    py_def = _PY_DEF.match(text)
-    if py_def:
-        return py_def.group(2)
-    py_class = _PY_CLASS.match(text)
-    if py_class:
-        return py_class.group(2)
-    generic = _GENERIC_DEF.match(text)
-    if generic:
-        for group in generic.groups():
-            if group:
-                return group
-    token = re.search(r"([A-Za-z_][\w]*)", text)
-    return token.group(1) if token else None
+    lines: set[int] = set()
+
+    def _mark(node: ast.AST) -> None:
+        body = getattr(node, "body", None)
+        if not body:
+            return
+        first = body[0]
+        if not isinstance(first, ast.Expr):
+            return
+        value = first.value
+        if not isinstance(value, ast.Constant) or not isinstance(value.value, str):
+            return
+        start = getattr(first, "lineno", None)
+        end = getattr(first, "end_lineno", None) or start
+        if start is None or end is None:
+            return
+        lines.update(range(start, end + 1))
+
+    _mark(tree)
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            _mark(node)
+    return lines
+
+
+def is_logic_line(path: str, head_source: str | None, line_number: int | None, text: str) -> bool:
+    stripped = (text[1:] if text[:1] in {"+", "-", " "} else text).strip()
+    if not stripped:
+        return False
+    if is_import_or_export_line(text):
+        return False
+    if is_docstring_only_line(path, head_source, line_number, text):
+        return False
+    # Continuation lines inside a parenthesised import are not logic.
+    if head_source and line_number and _inside_import_block(head_source, line_number):
+        return False
+    return True
+
+
+def _inside_import_block(source: str, line_number: int) -> bool:
+    lines = source.splitlines()
+    if line_number < 1 or line_number > len(lines):
+        return False
+    depth = 0
+    started = False
+    for index, text in enumerate(lines, start=1):
+        code = text.split("#", 1)[0]
+        if not started and _IMPORT_LINE.match(code):
+            started = True
+            depth = code.count("(") - code.count(")")
+            if index == line_number:
+                return True
+            if depth <= 0:
+                started = False
+            continue
+        if started:
+            depth += code.count("(") - code.count(")")
+            if index == line_number:
+                return True
+            if depth <= 0:
+                started = False
+    return False
+
+
+def prefer_logic_lines(
+    path: str,
+    head_source: str | None,
+    hunk: DiffHunk,
+    lines: list[str],
+    *,
+    criterion_has_logic: bool,
+) -> list[str]:
+    if not criterion_has_logic:
+        return list(lines)
+    kept: list[str] = []
+    for line, head_line in zip(lines, head_lines_for_evidence(hunk, lines), strict=True):
+        if is_logic_line(path, head_source or hunk.head_source, head_line, line):
+            kept.append(line)
+    return kept
+
+
+def split_evidence_by_symbol(
+    hunk: DiffHunk,
+    lines: list[str],
+    *,
+    head_source: str | None = None,
+) -> list[tuple[str | None, list[str]]]:
+    """Split one excerpt so each piece has a single enclosing symbol."""
+    source = head_source or hunk.head_source
+    groups: list[tuple[str | None, list[str]]] = []
+    for line, head_line in zip(lines, head_lines_for_evidence(hunk, lines), strict=True):
+        symbol = card_symbol(hunk.path, source, head_line)
+        if groups and groups[-1][0] == symbol:
+            groups[-1][1].append(line)
+        else:
+            groups.append((symbol, [line]))
+    return groups
