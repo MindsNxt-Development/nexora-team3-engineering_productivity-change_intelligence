@@ -1231,12 +1231,18 @@ def _evaluate_impact(
             result_id=rid,
             evidence=list(impact.change_summary.unavailable_files),
         )
-    if impact.unresolved_dependencies:
+    # Standard-library and external targets are classified, not unresolved.
+    unresolved = [
+        item
+        for item in impact.unresolved_dependencies
+        if not (item.label or "").startswith(("stdlib:", "external:"))
+    ]
+    if unresolved:
         out.warn(
             dim, "unresolved_dependencies", rid,
-            f"{len(impact.unresolved_dependencies)} unresolved dependency reference(s)",
+            f"{len(unresolved)} unresolved dependency reference(s)",
             result_id=rid,
-            evidence=sorted({u.edge_id or u.label for u in impact.unresolved_dependencies}),
+            evidence=sorted({u.edge_id or u.label for u in unresolved}),
         )
     return impact
 
