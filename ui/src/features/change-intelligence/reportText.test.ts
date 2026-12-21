@@ -18,6 +18,7 @@ import {
   scopeDashboardMetrics,
   scopeCompletionLine,
   scopeFulfilmentCounters,
+  countersAreConsistent,
   scopeSummarySentence,
   semanticCriterionCounts,
   directScopeEvidenceItems,
@@ -408,6 +409,50 @@ describe("recommendation, impact and risk summaries", () => {
       unproven: 0,
     };
     expect(scopeFulfilmentCounters({ ...legacy, fulfilment_counters: published })).toEqual(published);
+  });
+
+  it("counts each shown criterion once when published counters double count", () => {
+    const requirement = (classification: string) => ({
+      statement: classification,
+      classification,
+      certainty: "high",
+      explanation: "",
+      source_kind: "acceptance_criterion",
+      supported_behaviours: [],
+      unsupported_behaviours: [],
+      files: [],
+      symbols: [],
+      direct_evidence: [],
+      indirect_evidence: [],
+      missing_evidence: [],
+    });
+    const semantic = {
+      available: true,
+      overall: "not_addressed",
+      summary: null,
+      requirements: Array.from({ length: 5 }, () => requirement("not_implemented")),
+      fulfilment_counters: {
+        total: 10,
+        satisfied: 5,
+        implemented_in_pr: 0,
+        partially: 0,
+        already_implemented: 5,
+        not_completed: 5,
+        unproven: 0,
+      },
+    };
+    const counters = scopeFulfilmentCounters(semantic);
+    expect(counters).toEqual({
+      total: 5,
+      satisfied: 0,
+      implemented_in_pr: 0,
+      partially: 0,
+      already_implemented: 0,
+      not_completed: 5,
+      unproven: 0,
+    });
+    expect(countersAreConsistent(counters, 5)).toBe(true);
+    expect(countersAreConsistent(semantic.fulfilment_counters, 5)).toBe(false);
   });
 
   it("prefers authoritative backend file groups when present", () => {

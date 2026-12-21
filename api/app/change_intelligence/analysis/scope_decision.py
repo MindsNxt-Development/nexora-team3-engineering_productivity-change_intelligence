@@ -36,13 +36,19 @@ _VERDICT_TO_OVERALL = {
 def _authoritative(
     assessments: list[RequirementSemanticAssessment],
 ) -> list[RequirementSemanticAssessment]:
-    selected = [
-        item
-        for item in assessments
-        if (item.source_kind or "").strip().lower()
-        in {"acceptance_criterion", "inferred_from_task", ""}
-    ]
-    return selected or list(assessments)
+    """Explicit acceptance criteria, else inferred requirements, else all rows.
+
+    Same precedence as the judged and displayed criteria, so a task that also
+    carries inferred requirements never counts them alongside its criteria.
+    """
+    def kind(item: RequirementSemanticAssessment) -> str:
+        return (item.source_kind or "").strip().lower()
+
+    criteria = [item for item in assessments if kind(item) == "acceptance_criterion"]
+    if criteria:
+        return criteria
+    inferred = [item for item in assessments if kind(item) in {"inferred_from_task", ""}]
+    return inferred or list(assessments)
 
 
 _NEGATIVE = {
@@ -168,20 +174,37 @@ def fulfilment_counters(fulfilment_summary: dict[str, str]) -> dict[str, int]:
     """Every published criterion counter, derived only from ``fulfilment_summary``.
 
     Independent of the scope verdict, so in / partially / out of scope PRs
-    count criteria the same way.
+    count criteria the same way. Each criterion lands in exactly one bucket
+    (an unknown label counts as unproven), so the buckets sum to ``total``.
     """
-    labels = list(fulfilment_summary.values())
-    delivered = labels.count("delivered_by_pr")
-    already = labels.count("already_on_base")
-    return {
-        "total": len(labels),
-        "satisfied": delivered + already,
-        "implemented_in_pr": delivered,
-        "partially": labels.count("partially_delivered"),
-        "already_implemented": already,
-        "not_completed": labels.count("not_delivered"),
-        "unproven": labels.count("unproven"),
+    buckets = {
+        "implemented_in_pr": 0,
+        "partially": 0,
+        "already_implemented": 0,
+        "not_completed": 0,
+        "unproven": 0,
     }
+    for label in fulfilment_summary.values():
+        buckets[_COUNTER_BUCKET.get(label, "unproven")] += 1
+    total = len(fulfilment_summary)
+    if sum(buckets.values()) != total:
+        raise AssertionError(
+            f"fulfilment counters {buckets} do not sum to {total} criteria"
+        )
+    return {
+        "total": total,
+        "satisfied": buckets["implemented_in_pr"] + buckets["already_implemented"],
+        **buckets,
+    }
+
+
+_COUNTER_BUCKET = {
+    "delivered_by_pr": "implemented_in_pr",
+    "partially_delivered": "partially",
+    "already_on_base": "already_implemented",
+    "not_delivered": "not_completed",
+    "unproven": "unproven",
+}
 
 
 def decision_confidence(

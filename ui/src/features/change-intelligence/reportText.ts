@@ -700,15 +700,34 @@ export function semanticCriterionCounts(
   return counts;
 }
 
+/** Each criterion sits in exactly one bucket, so the buckets sum to ``total``. */
+export function countersAreConsistent(
+  counters: ScopeFulfilmentCounters,
+  criteriaShown: number,
+): boolean {
+  const buckets =
+    counters.implemented_in_pr +
+    counters.partially +
+    counters.already_implemented +
+    counters.not_completed +
+    counters.unproven;
+  return counters.total === criteriaShown && buckets === counters.total;
+}
+
 /**
  * Criterion counters. The API derives them from ``fulfilment_summary``; the
- * recount from per-criterion classifications only serves legacy payloads.
+ * recount from per-criterion classifications serves legacy payloads and any
+ * published counters that do not count the shown criteria exactly once.
  */
 export function scopeFulfilmentCounters(
   semantic: PocPullRequest["scope"]["semantic"] | null | undefined,
 ): ScopeFulfilmentCounters {
   const published = semantic?.fulfilment_counters;
-  if (published && published.total > 0) {
+  if (
+    published &&
+    published.total > 0 &&
+    countersAreConsistent(published, scopeAcceptanceCriteria(semantic).length)
+  ) {
     return { ...published };
   }
   const counters: ScopeFulfilmentCounters = {
