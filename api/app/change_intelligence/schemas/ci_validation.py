@@ -37,6 +37,8 @@ class ContinuousIntegrationRequirementProvenance(StrEnum):
 
     BRANCH_PROTECTION = "branch_protection"
     CONFIGURED_LIST = "configured_list"
+    # No configured list or branch protection: every reported check is treated as required.
+    ALL_REPORTED = "all_reported"
     PROVIDER_HINT = "provider_hint"
     UNKNOWN = "unknown"
     NOT_CONFIGURED = "not_configured"

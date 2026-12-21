@@ -169,6 +169,14 @@ class Settings(BaseSettings):
         ),
     )
     ci_scope_hunk_context_lines: int = Field(default=8, ge=0, le=40)
+    required_checks: str = Field(
+        default="",
+        description=(
+            "Optional comma-separated names of required CI checks. When empty, "
+            "required checks are read from the base branch's protection rules; "
+            "when neither exists, every reported check is treated as required."
+        ),
+    )
     attribution_votes: int = Field(
         default=3,
         ge=1,

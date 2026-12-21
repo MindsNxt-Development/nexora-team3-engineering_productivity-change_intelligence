@@ -41,6 +41,17 @@ _TRANSIENT_STATUS_CODES = frozenset({502, 503, 504})
 OWNER_TYPE_ORGANISATION = "organisation"
 OWNER_TYPE_USER = "user"
 
+_BRANCH_RULE_ERRORS = (
+    GitHubAPIError,
+    GitHubAuthError,
+    GitHubPermissionError,
+    GitHubRateLimitError,
+    GitHubTimeoutError,
+    GitHubUnavailableError,
+    GitHubValidationError,
+    NotFoundError,
+)
+
 
 @dataclass(frozen=True, slots=True)
 class OrganisationAccessResult:
@@ -922,6 +933,61 @@ class GitHubClient:
         if not isinstance(payload, dict):
             raise GitHubAPIError("Unexpected GitHub git tree response.")
         return payload
+
+    async def get_branch_required_checks(
+        self, owner: str, repo: str, branch: str
+    ) -> list[str] | None:
+        """Required status-check names for ``branch`` from protection and rulesets.
+
+        Reads GET /repos/{owner}/{repo}/branches/{branch} (classic protection)
+        and GET /repos/{owner}/{repo}/rules/branches/{branch} (rulesets).
+        Returns ``None`` when neither could be read, else the (possibly empty)
+        list of required check names.
+        """
+        names: list[str] = []
+        read_any = False
+        branch_ref = quote(branch.strip(), safe="")
+        try:
+            response = await self.request(
+                "GET", f"/repos/{owner.strip()}/{repo.strip()}/branches/{branch_ref}"
+            )
+            payload = response.json()
+            read_any = True
+            protection = payload.get("protection") if isinstance(payload, dict) else None
+            status_checks = (
+                protection.get("required_status_checks")
+                if isinstance(protection, dict)
+                else None
+            )
+            if isinstance(status_checks, dict):
+                names.extend(str(item) for item in status_checks.get("contexts") or [])
+                names.extend(
+                    str(item.get("context"))
+                    for item in status_checks.get("checks") or []
+                    if isinstance(item, dict) and item.get("context")
+                )
+        except _BRANCH_RULE_ERRORS:
+            pass
+        try:
+            response = await self.request(
+                "GET", f"/repos/{owner.strip()}/{repo.strip()}/rules/branches/{branch_ref}"
+            )
+            rules = response.json()
+            read_any = True
+            for rule in rules if isinstance(rules, list) else []:
+                if not isinstance(rule, dict) or rule.get("type") != "required_status_checks":
+                    continue
+                parameters = rule.get("parameters") or {}
+                names.extend(
+                    str(item.get("context"))
+                    for item in parameters.get("required_status_checks") or []
+                    if isinstance(item, dict) and item.get("context")
+                )
+        except _BRANCH_RULE_ERRORS:
+            pass
+        if not read_any:
+            return None
+        return list(dict.fromkeys(name.strip() for name in names if name.strip()))
 
     async def list_check_runs_for_ref(
         self,

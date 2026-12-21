@@ -48,10 +48,14 @@ class LiveContinuousIntegrationProvider:
         *,
         max_list_pages: int = 10,
         per_page: int = 100,
+        required_checks: list[str] | tuple[str, ...] = (),
     ) -> None:
         if max_list_pages < 1:
             raise ValueError("max_list_pages must be >= 1")
         self._client = client
+        self._required_checks = tuple(
+            dict.fromkeys(name.strip() for name in required_checks if name.strip())
+        )
         self._max_list_pages = max_list_pages
         self._per_page = min(100, max(1, int(per_page)))
 
@@ -63,17 +67,21 @@ class LiveContinuousIntegrationProvider:
         expected_commit_sha: str | None = None,
     ) -> ContinuousIntegrationValidationResult:
         head_sha = (expected_commit_sha or "").strip() or None
-        if head_sha is None:
-            # Without an expected head SHA we refuse to invent one from the PR
-            # number alone when the caller omitted it — try to load the PR.
-            try:
-                owner, repo = parse_repository_ref(repository_id)
-                pr = await self._client.get_pull_request(
-                    owner, repo, int(pull_request_number)
-                )
-                head = pr.get("head") if isinstance(pr.get("head"), dict) else {}
+        base_branch: str | None = None
+        try:
+            owner, repo = parse_repository_ref(repository_id)
+            pr = await self._client.get_pull_request(
+                owner, repo, int(pull_request_number)
+            )
+            head = pr.get("head") if isinstance(pr.get("head"), dict) else {}
+            base = pr.get("base") if isinstance(pr.get("base"), dict) else {}
+            base_branch = str(base.get("ref") or "").strip() or None
+            if head_sha is None:
                 head_sha = str(head.get("sha") or "").strip() or None
-            except Exception as exc:
+        except Exception as exc:
+            if head_sha is None:
+                # Without an expected head SHA we refuse to invent one from the PR
+                # number alone when the pull request cannot be loaded.
                 return self._unavailable(
                     repository_id=repository_id,
                     pull_request_number=pull_request_number,
@@ -106,7 +114,7 @@ class LiveContinuousIntegrationProvider:
         if stale:
             availability = ContinuousIntegrationValidationAvailability.PARTIAL
             limitations.append("One or more checks target a different commit SHA")
-        return result.model_copy(
+        updated = result.model_copy(
             update={
                 "pull_request_number": int(pull_request_number),
                 "head_commit_sha": head_sha,
@@ -118,6 +126,51 @@ class LiveContinuousIntegrationProvider:
                 "availability": availability,
                 "limitations": list(dict.fromkeys(limitations)),
             }
+        )
+        if updated.availability == ContinuousIntegrationValidationAvailability.UNAVAILABLE:
+            return updated
+        names, provenance, note = await self._required_check_policy(
+            repository_id, base_branch, normalized
+        )
+        return apply_required_check_policy(
+            updated, names=names, provenance=provenance, note=note
+        )
+
+    async def _required_check_policy(
+        self,
+        repository_id: str,
+        base_branch: str | None,
+        checks: list[ContinuousIntegrationCheckEvidence],
+    ) -> tuple[list[str], ContinuousIntegrationRequirementProvenance, str]:
+        """Configured list, else base-branch protection, else every reported check."""
+        if self._required_checks:
+            return (
+                list(self._required_checks),
+                ContinuousIntegrationRequirementProvenance.CONFIGURED_LIST,
+                "Required checks from REQUIRED_CHECKS configuration: "
+                + ", ".join(self._required_checks),
+            )
+        if base_branch:
+            try:
+                owner, repo = parse_repository_ref(repository_id)
+                protected = await self._client.get_branch_required_checks(
+                    owner, repo, base_branch
+                )
+            except Exception as exc:  # pragma: no cover - defensive
+                logger.info("branch protection lookup failed: %s", exc)
+                protected = None
+            if protected:
+                return (
+                    protected,
+                    ContinuousIntegrationRequirementProvenance.BRANCH_PROTECTION,
+                    f"Required checks from {base_branch} branch protection: "
+                    + ", ".join(protected),
+                )
+        reported = list(dict.fromkeys(item.name for item in checks))
+        return (
+            reported,
+            ContinuousIntegrationRequirementProvenance.ALL_REPORTED,
+            ALL_REPORTED_NOTE,
         )
 
     async def get_validation_for_revision(
@@ -397,12 +450,72 @@ def normalize_check_status(
     return ContinuousIntegrationCheckStatus.MISSING
 
 
+ALL_REPORTED_NOTE = (
+    "No required-check configuration or branch protection was found; "
+    "all reported checks are treated as required."
+)
+_NOT_CONFIGURED_NOTES = frozenset(
+    {
+        "Required-check configuration not fetched (branch protection out of scope)",
+        "Missing required-check configuration must not be treated as all-clear",
+    }
+)
+_CHECK_UNKNOWN_NOTE = "Requirement (required/optional) unknown without branch protection data"
+
+
+def parse_required_checks(value: str | None) -> list[str]:
+    return list(dict.fromkeys(item.strip() for item in (value or "").split(",") if item.strip()))
+
+
+def apply_required_check_policy(
+    result: ContinuousIntegrationValidationResult,
+    *,
+    names: list[str],
+    provenance: ContinuousIntegrationRequirementProvenance,
+    note: str,
+) -> ContinuousIntegrationValidationResult:
+    """Mark each check required or optional by ``names`` and record where they came from."""
+    required = set(names)
+    checks = [
+        item.model_copy(
+            update={
+                "requirement": (
+                    ContinuousIntegrationCheckRequirement.REQUIRED
+                    if item.name in required
+                    else ContinuousIntegrationCheckRequirement.OPTIONAL
+                ),
+                "requirement_provenance": provenance,
+                "limitations": [
+                    entry for entry in item.limitations if entry != _CHECK_UNKNOWN_NOTE
+                ],
+            }
+        )
+        for item in result.checks
+    ]
+    limitations = [
+        entry for entry in result.limitations if entry not in _NOT_CONFIGURED_NOTES
+    ]
+    limitations.append(note)
+    return result.model_copy(
+        update={
+            "checks": checks,
+            "required_checks_configured": True,
+            "required_check_names": list(names),
+            "limitations": list(dict.fromkeys(limitations)),
+        }
+    )
+
+
 def create_live_continuous_integration_provider(
     client: GitHubClient,
     *,
     max_list_pages: int = 10,
     per_page: int = 100,
+    required_checks: list[str] | tuple[str, ...] = (),
 ) -> LiveContinuousIntegrationProvider:
     return LiveContinuousIntegrationProvider(
-        client, max_list_pages=max_list_pages, per_page=per_page
+        client,
+        max_list_pages=max_list_pages,
+        per_page=per_page,
+        required_checks=required_checks,
     )

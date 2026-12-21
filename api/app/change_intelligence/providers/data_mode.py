@@ -214,6 +214,7 @@ def create_hybrid_providers(
     )
     from app.change_intelligence.providers.github_live_checks import (
         create_live_continuous_integration_provider,
+        parse_required_checks,
     )
     from app.change_intelligence.providers.github_live_snapshot import (
         create_live_repository_snapshot_provider,
@@ -242,7 +243,10 @@ def create_hybrid_providers(
         project_task=project_task,
         pull_request=live_pr,
         repository_snapshot=live_snapshot,
-        continuous_integration=create_live_continuous_integration_provider(client),
+        continuous_integration=create_live_continuous_integration_provider(
+            client,
+            required_checks=parse_required_checks(resolved_settings.required_checks),
+        ),
         historical_reliability=base.historical_reliability,
         test_discovery=live_discovery,
         validation_evidence=base.validation_evidence,
