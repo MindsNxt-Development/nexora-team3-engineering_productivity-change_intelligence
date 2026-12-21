@@ -565,6 +565,8 @@ async def _assess_hunk_fulfilment(
         judge_error = "fulfilment judge was not configured"
 
     by_id = {item.requirement_id: item for item in semantic.requirements}
+    # One judge call sees every criterion's code, so any of it may be quoted.
+    supplied_in_call = "\n".join(supplied_evidence_text(row) for row in pending)
     for row in pending:
         requirement_id = row["requirement_id"]
         item = by_id[requirement_id]
@@ -587,7 +589,7 @@ async def _assess_hunk_fulfilment(
             label, rationale, missing_behaviour, cases
         )
         label, rationale, coverage_check, uncovered = apply_case_coverage(
-            label, rationale, cases, supplied_evidence_text(row)
+            label, rationale, cases, supplied_in_call
         )
         mentioned = " ".join(missing_behaviour).casefold()
         missing_behaviour = [

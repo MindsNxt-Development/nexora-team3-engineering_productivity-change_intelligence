@@ -157,6 +157,31 @@ async def test_uncovered_listed_case_makes_delivery_partial_and_is_missing() -> 
 
 
 @pytest.mark.asyncio
+async def test_evidence_from_another_criterions_hunk_in_the_same_call_counts() -> None:
+    other = "req:ac:example:2"
+    model = _ScriptedModel(
+        {
+            _REQ1: {
+                "label": "delivered_by_pr",
+                "cases": [_case("only case", True, _LINE)],
+            },
+            other: {
+                "label": "delivered_by_pr",
+                "cases": [_case("shared condition", True, _LINE)],
+            },
+        }
+    )
+    result = await _assess_hunk_fulfilment(
+        _result([_REQ1, other], (_REQ1,)),
+        {"hunks": [_hunk()], "attributions": [_attribution((_REQ1,))]},
+        LLMService(model),
+    )
+    judged = {item.requirement_id: item for item in result.semantic_scope.requirements}
+    components = [row.component for row in judged[other].assessment_trace.overrides]
+    assert "fulfilment_case_coverage" not in components
+
+
+@pytest.mark.asyncio
 async def test_case_reported_not_covered_is_listed_as_missing() -> None:
     model = _ScriptedModel(
         {

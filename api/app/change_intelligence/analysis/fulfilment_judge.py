@@ -705,6 +705,13 @@ _DECLARATION = re.compile(
 )
 
 
+# A call statement that is not an assertion (assertEqual, expect, ...).
+_BARE_CALL = re.compile(
+    r"^(?:await\s+)?(?![\w.]*(?:assert|expect))[A-Za-z_][\w.]*\(.*\)\s*;?\s*(?:(?:#|//).*)?$",
+    re.IGNORECASE,
+)
+
+
 def _cited_in(line: str, excerpt: str) -> bool:
     # Excerpts are clipped mid-line, so a long enough leading part of the line suffices.
     if line in excerpt:
@@ -732,11 +739,14 @@ def apply_baseline_consistency(
     if label != "already_on_base":
         return label, rationale, None
     excerpts = [_squash(str(item.get("excerpt") or "")) for item in baseline_excerpts]
-    # A declaration header names code; it does not show behaviour.
+    # A declaration header names code and a bare call shows that code runs;
+    # neither shows what the behaviour is.
     cited = [
         _squash(line)
         for line in baseline_lines
-        if _squash(line) and not _DECLARATION.match(_squash(line))
+        if _squash(line)
+        and not _DECLARATION.match(_squash(line))
+        and not _BARE_CALL.match(_squash(line))
     ]
     if any(_cited_in(line, excerpt) for line in cited for excerpt in excerpts):
         return label, rationale, None

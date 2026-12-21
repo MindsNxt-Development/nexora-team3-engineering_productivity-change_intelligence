@@ -316,6 +316,28 @@ def test_already_on_base_requires_a_cited_baseline_line() -> None:
         "not_delivered", "No.", [], excerpts, criterion_has_own_implementation=True
     )[2] is None
 
+    # A bare call shows that code runs, not what it does; an assertion call does.
+    calls = [
+        {
+            "path": "tests/test_service.py",
+            "excerpt": "reject(store, item.id)  # setup\nself.assertEqual(submit(store).state, 'open')",
+        }
+    ]
+    assert apply_baseline_consistency(
+        "already_on_base",
+        "Base allows it.",
+        ["reject(store, item.id)  # setup"],
+        calls,
+        criterion_has_own_implementation=False,
+    )[0] == "not_delivered"
+    assert apply_baseline_consistency(
+        "already_on_base",
+        "Base allows it.",
+        ["self.assertEqual(submit(store).state, 'open')"],
+        calls,
+        criterion_has_own_implementation=False,
+    )[0] == "already_on_base"
+
     # A declaration header names code but shows no behaviour.
     assert apply_baseline_consistency(
         "already_on_base",
