@@ -372,6 +372,10 @@ async def _assess_hunk_fulfilment(
     llm: LLMService | None,
 ) -> TaskScopeComparisonResult:
     """Judge fulfilment from attributed hunks. Does not change the scope verdict."""
+    from app.change_intelligence.analysis.callee_bodies import (
+        callee_bodies,
+        function_definitions,
+    )
     from app.change_intelligence.analysis.fulfilment_judge import (
         ALREADY_ON_MAIN_NOT_VERIFIED,
         apply_baseline_consistency,
@@ -379,6 +383,7 @@ async def _assess_hunk_fulfilment(
         apply_fulfilment_guards,
         apply_label_consistency,
         apply_pr_code_consistency,
+        apply_unverified_dependency_consistency,
         criterion_evidence,
         judge_fulfilment_batch,
         pr_context_hunks,
@@ -406,6 +411,26 @@ async def _assess_hunk_fulfilment(
     pending: list[dict] = []
     decided: dict[str, RequirementSemanticAssessment] = {}
     evidence_by_id: dict[str, dict] = {}
+
+    head_sources = dict(spine.head_sources or {})
+    for context_item in spine.repository_context:
+        if not context_item.truncated:
+            head_sources.setdefault(context_item.path, context_item.content)
+    for hunk in hunks:
+        if hunk.head_source:
+            head_sources[hunk.path] = hunk.head_source
+    definitions = function_definitions(head_sources)
+
+    def _with_callees(row: dict) -> dict:
+        called = callee_bodies(
+            [
+                *row.get("implementation_hunks", []),
+                *row.get("pr_context_hunks", []),
+            ],
+            head_sources,
+            index=definitions,
+        )
+        return {**row, "called_functions": called} if called else row
 
     judged_ids = {item[0] for item in _acceptance_criteria(result)}
     for item in semantic.requirements:
@@ -462,19 +487,21 @@ async def _assess_hunk_fulfilment(
             evidence["pr_context_hunks"] = context
             if (evidence["baseline_excerpts"] or context) and llm is not None:
                 pending.append(
-                    {
-                        "requirement_id": item.requirement_id,
-                        "statement": item.statement,
-                        **{
-                            key: evidence[key]
-                            for key in (
-                                "implementation_hunks",
-                                "test_hunks",
-                                "baseline_excerpts",
-                            )
-                        },
-                        **({"pr_context_hunks": context} if context else {}),
-                    }
+                    _with_callees(
+                        {
+                            "requirement_id": item.requirement_id,
+                            "statement": item.statement,
+                            **{
+                                key: evidence[key]
+                                for key in (
+                                    "implementation_hunks",
+                                    "test_hunks",
+                                    "baseline_excerpts",
+                                )
+                            },
+                            **({"pr_context_hunks": context} if context else {}),
+                        }
+                    )
                 )
                 continue
             decided[item.requirement_id] = item.model_copy(
@@ -492,13 +519,15 @@ async def _assess_hunk_fulfilment(
             )
             continue
         pending.append(
-            {
-                "requirement_id": item.requirement_id,
-                "statement": item.statement,
-                "implementation_hunks": evidence["implementation_hunks"],
-                "test_hunks": evidence["test_hunks"],
-                "baseline_excerpts": evidence["baseline_excerpts"],
-            }
+            _with_callees(
+                {
+                    "requirement_id": item.requirement_id,
+                    "statement": item.statement,
+                    "implementation_hunks": evidence["implementation_hunks"],
+                    "test_hunks": evidence["test_hunks"],
+                    "baseline_excerpts": evidence["baseline_excerpts"],
+                }
+            )
         )
 
     prompt = None
@@ -555,6 +584,20 @@ async def _assess_hunk_fulfilment(
         label, rationale, consistency = apply_label_consistency(
             label, rationale, missing_behaviour, cases
         )
+        unverified = list(raw.get("unverified_dependencies") or [])
+        label, rationale, dependency_check = apply_unverified_dependency_consistency(
+            label,
+            rationale,
+            notes=notes,
+            unverified_dependencies=unverified,
+            cases=cases,
+            has_own_implementation=bool(evidence["has_implementation"]),
+        )
+        if dependency_check is not None and not missing_behaviour:
+            missing_behaviour = [
+                "depends on behaviour of code that was not shown: "
+                + ("; ".join(unverified) or rationale)
+            ]
         pr_code = bool(evidence["has_implementation"] or evidence.get("pr_context_hunks"))
         label, rationale, pr_code_check = apply_pr_code_consistency(
             label,
@@ -638,6 +681,7 @@ async def _assess_hunk_fulfilment(
             for component, change in (
                 ("fulfilment_guard", guard),
                 ("fulfilment_consistency", consistency),
+                ("fulfilment_dependency_consistency", dependency_check),
                 ("fulfilment_pr_code_consistency", pr_code_check),
                 ("fulfilment_baseline_consistency", baseline_check),
                 ("fulfilment_evidence", card_check),

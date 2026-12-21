@@ -110,6 +110,12 @@ _SYSTEM_PROMPT = (
     "the criterion's behaviour itself; it is required for already_on_base and "
     "empty otherwise. The absence of code that would contradict the criterion "
     "is not such a line. "
+    "called_functions are the head-version bodies of repository functions that "
+    "the criterion's hunks call; use them to decide what the called code "
+    "actually does, not what its name suggests. "
+    "Do not assume behaviour of code you were not shown. If the criterion "
+    "depends on code not provided, say so in missing_behaviour and name that "
+    "code in unverified_dependencies; otherwise unverified_dependencies is empty. "
     "Return JSON only, matching the supplied schema."
 )
 
@@ -135,6 +141,7 @@ _RESPONSE_SCHEMA: dict[str, Any] = {
                             "missing_behaviour",
                             "notes",
                             "baseline_lines",
+                            "unverified_dependencies",
                             "label",
                         ],
                         "properties": {
@@ -165,6 +172,10 @@ _RESPONSE_SCHEMA: dict[str, Any] = {
                             },
                             "notes": {"type": "array", "items": {"type": "string"}},
                             "baseline_lines": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                            },
+                            "unverified_dependencies": {
                                 "type": "array",
                                 "items": {"type": "string"},
                             },
@@ -375,6 +386,9 @@ def build_fulfilment_prompt(
                         "verbatim baseline_excerpts line showing the behaviour; "
                         "required for already_on_base"
                     ],
+                    "unverified_dependencies": [
+                        "code the label depends on whose behaviour was not shown"
+                    ],
                     "label": (
                         "delivered_by_pr|partially_delivered|already_on_base|"
                         "not_delivered|unproven"
@@ -449,6 +463,7 @@ def validate_fulfilment_payload(
             "missing_behaviour": _string_list(raw.get("missing_behaviour")),
             "notes": _string_list(raw.get("notes")),
             "baseline_lines": _string_list(raw.get("baseline_lines")),
+            "unverified_dependencies": _string_list(raw.get("unverified_dependencies")),
             "cases": _cases(raw.get("cases")),
         }
     missing = sorted(expected_ids - set(found))
@@ -508,6 +523,72 @@ def apply_pr_code_consistency(
             "from_label": label,
             "to_label": "not_delivered",
             "reason": "the pull request changes no code attributed to the task's criteria",
+        },
+    )
+
+
+_UNVERIFIED_PHRASES = re.compile(
+    r"\b(?:assum\w*|presum\w*|not (?:shown|provided|supplied|visible)|"
+    r"unverified|(?:cannot|can't|could not|unable to) (?:be )?(?:verif\w*|confirm\w*|determin\w*)|"
+    r"not (?:been )?(?:verified|confirmed))\b",
+    re.IGNORECASE,
+)
+_CODE_REFERENCE = re.compile(
+    r"\b(?:code|function|helper|method|module|implementation|definition|body|"
+    r"callee|called|call|returns?|behaviou?r of)\b|\w+\(\)",
+    re.IGNORECASE,
+)
+
+
+def relies_on_unverified_code(
+    rationale: str, notes: list[str], unverified_dependencies: list[str]
+) -> list[str]:
+    """What the judge said its label depends on without having seen it.
+
+    A rationale or note counts only when one sentence both hedges (assumed, not
+    shown, cannot verify) and refers to code.
+    """
+    reasons = list(unverified_dependencies)
+    for text in [rationale, *notes]:
+        for sentence in re.split(r"(?<=[.;!?])\s+", text or ""):
+            if _UNVERIFIED_PHRASES.search(sentence) and _CODE_REFERENCE.search(sentence):
+                reasons.append(sentence.strip())
+    return list(dict.fromkeys(item for item in reasons if item))
+
+
+def apply_unverified_dependency_consistency(
+    label: str,
+    rationale: str,
+    *,
+    notes: list[str],
+    unverified_dependencies: list[str],
+    cases: list[dict[str, Any]] | None = None,
+    has_own_implementation: bool,
+) -> tuple[str, str, dict[str, str] | None]:
+    """delivered_by_pr cannot rest on behaviour of code the judge was not shown (veto only).
+
+    The label becomes partially_delivered when the criterion has its own
+    implementation and at least one case is shown to hold; otherwise unproven.
+    """
+    if label != "delivered_by_pr":
+        return label, rationale, None
+    reasons = relies_on_unverified_code(rationale, notes, unverified_dependencies)
+    if not reasons:
+        return label, rationale, None
+    holding = any(item.get("holds_after_pr") for item in cases or [])
+    to_label = (
+        "partially_delivered"
+        if has_own_implementation and (holding or not cases)
+        else "unproven"
+    )
+    return (
+        to_label,
+        rationale,
+        {
+            "from_label": label,
+            "to_label": to_label,
+            "reason": "the label depends on unverified behaviour of other code: "
+            + "; ".join(reasons),
         },
     )
 
@@ -816,6 +897,7 @@ async def judge_fulfilment_batch(
             "missing_behaviour": [],
             "notes": [],
             "baseline_lines": [],
+            "unverified_dependencies": [],
             "cases": [],
         }
         for requirement_id in expected

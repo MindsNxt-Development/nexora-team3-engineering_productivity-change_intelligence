@@ -178,6 +178,7 @@ def build_scope_evidence_spine(
         task=task,
         files=files,
         repository_context=repository_context,
+        head_sources=_head_sources(head_content) if repository_revision else {},
         repository_intelligence=intelligence,
         requirement_evidence_packages=list(packages),
         symbols=symbols,
@@ -290,6 +291,24 @@ def _repository_context(
                 truncated=truncated,
             )
         )
+    return result
+
+
+_HEAD_SOURCES_MAX_CHARS = 600_000
+
+
+def _head_sources(content: dict[str, str | None]) -> dict[str, str]:
+    """Complete head bodies of snapshotted Python source files, bounded in total."""
+    result: dict[str, str] = {}
+    remaining = _HEAD_SOURCES_MAX_CHARS
+    for path in sorted(content):
+        body = content[path]
+        if not body or not path.endswith(".py") or _is_test_path(path):
+            continue
+        if len(body) > remaining:
+            continue
+        result[path] = body
+        remaining -= len(body)
     return result
 
 

@@ -170,6 +170,8 @@ class ScopeEvidenceSpine(CanonicalContext):
     repository_context: list[ScopeRepositoryContext] = Field(
         default_factory=list, exclude=True
     )
+    # Ephemeral complete head sources of snapshotted non-test files, for callee bodies.
+    head_sources: dict[str, str] = Field(default_factory=dict, exclude=True)
     # Additive repository intelligence (languages, frameworks, capabilities).
     repository_intelligence: RepositoryIntelligence | None = None
     # Phase-2 requirement-driven evidence packages (one per functional requirement).
