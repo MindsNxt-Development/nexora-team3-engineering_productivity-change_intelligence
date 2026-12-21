@@ -535,12 +535,13 @@ def apply_baseline_consistency(
     baseline_lines: list[str],
     baseline_excerpts: list[dict[str, Any]],
     *,
-    pr_changes_criterion_code: bool,
+    criterion_has_own_implementation: bool,
 ) -> tuple[str, str, dict[str, str] | None]:
     """Veto already_on_base unless the judge cited a baseline line that was supplied.
 
-    When vetoed, the behaviour the judge says holds is attributed to this pull
-    request if it changed code for the task's criteria, otherwise not delivered.
+    When vetoed the label becomes unproven. The one exception: a criterion with
+    its own attributed implementation hunk in this pull request becomes
+    delivered_by_pr, the only post-step allowed to raise a label.
     """
     if label != "already_on_base":
         return label, rationale, None
@@ -553,16 +554,61 @@ def apply_baseline_consistency(
     ]
     if any(_cited_in(line, excerpt) for line in cited for excerpt in excerpts):
         return label, rationale, None
-    to_label = "delivered_by_pr" if pr_changes_criterion_code else "not_delivered"
+    if criterion_has_own_implementation:
+        return (
+            "delivered_by_pr",
+            rationale,
+            {
+                "from_label": "already_on_base",
+                "to_label": "delivered_by_pr",
+                "reason": (
+                    "judge cited no baseline line showing the behaviour, and the "
+                    "criterion has its own attributed implementation hunk in this "
+                    "pull request"
+                ),
+            },
+        )
     return (
-        to_label,
+        "unproven",
         rationale,
         {
             "from_label": "already_on_base",
-            "to_label": to_label,
+            "to_label": "unproven",
             "reason": "judge cited no baseline line showing the behaviour",
         },
     )
+
+
+def apply_card_evidence_consistency(
+    label: str,
+    rationale: str,
+    *,
+    has_card_evidence: bool,
+) -> tuple[str, str, dict[str, str] | None]:
+    """A delivered or partial label needs attributed hunk lines to show."""
+    if label not in {"delivered_by_pr", "partially_delivered"} or has_card_evidence:
+        return label, rationale, None
+    return (
+        "unproven",
+        "The criterion was labelled delivered, but no attributed hunk evidence "
+        "lines were available to show.",
+        {
+            "from_label": label,
+            "to_label": "unproven",
+            "reason": "delivered_by_pr requires attributed hunk evidence lines",
+        },
+    )
+
+
+# Credit a fulfilment label gives the pull request. Post-steps may only keep or
+# lower it, except apply_baseline_consistency's documented already_on_base case.
+FULFILMENT_RANK: dict[str, int] = {
+    "not_delivered": 0,
+    "unproven": 0,
+    "partially_delivered": 1,
+    "already_on_base": 2,
+    "delivered_by_pr": 3,
+}
 
 
 def apply_fulfilment_guards(
@@ -570,7 +616,11 @@ def apply_fulfilment_guards(
     label: str,
     rationale: str,
 ) -> tuple[str, str, dict[str, str] | None]:
-    """Keep unproven only when evidence could not be inspected."""
+    """Uninspected evidence is unproven; never raises the judge's label.
+
+    An unproven label on inspected evidence with no attributed implementation or
+    test hunk becomes not_delivered: the pull request contributes nothing.
+    """
     inspected = bool(evidence.get("evidence_inspected"))
     has_impl = bool(evidence.get("has_implementation"))
     has_test = bool(evidence.get("has_asserting_test"))
@@ -586,49 +636,14 @@ def apply_fulfilment_guards(
                 },
             )
         return label, rationale, None
-    if label == "unproven":
-        if has_impl and has_test:
-            return (
-                "delivered_by_pr",
-                "Attributed implementation and asserting tests were inspected.",
-                {
-                    "from_label": "unproven",
-                    "to_label": "delivered_by_pr",
-                    "reason": "unproven is reserved for uninspected evidence",
-                },
-            )
-        if has_impl:
-            return (
-                "partially_delivered",
-                "Attributed implementation was inspected; asserting tests were not present.",
-                {
-                    "from_label": "unproven",
-                    "to_label": "partially_delivered",
-                    "reason": "unproven is reserved for uninspected evidence",
-                },
-            )
+    if label == "unproven" and not has_impl and not has_test:
         return (
             "not_delivered",
             "Inspected evidence does not show this criterion delivered by the pull request.",
             {
                 "from_label": "unproven",
                 "to_label": "not_delivered",
-                "reason": "unproven is reserved for uninspected evidence",
-            },
-        )
-    if has_impl and has_test and label not in {"delivered_by_pr", "already_on_base"}:
-        if label == "partially_delivered":
-            return label, rationale, None
-        return (
-            "delivered_by_pr",
-            rationale or "Attributed implementation and asserting tests were inspected.",
-            {
-                "from_label": label,
-                "to_label": "delivered_by_pr",
-                "reason": (
-                    "implementation hunk and asserting test hunk are present "
-                    "and the code was not shown to contradict the criterion"
-                ),
+                "reason": "no implementation or test hunk is attributed to this criterion",
             },
         )
     return label, rationale, None

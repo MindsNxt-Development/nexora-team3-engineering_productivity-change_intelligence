@@ -374,6 +374,7 @@ async def _assess_hunk_fulfilment(
     """Judge fulfilment from attributed hunks. Does not change the scope verdict."""
     from app.change_intelligence.analysis.fulfilment_judge import (
         apply_baseline_consistency,
+        apply_card_evidence_consistency,
         apply_fulfilment_guards,
         apply_label_consistency,
         apply_pr_code_consistency,
@@ -556,7 +557,7 @@ async def _assess_hunk_fulfilment(
             rationale,
             list(raw.get("baseline_lines") or []),
             evidence.get("baseline_excerpts") or [],
-            pr_changes_criterion_code=pr_code,
+            criterion_has_own_implementation=bool(evidence["has_implementation"]),
         )
         if (
             baseline_check is not None
@@ -571,25 +572,9 @@ async def _assess_hunk_fulfilment(
             citations = _hunk_citations(
                 {"implementation_hunks": evidence["pr_context_hunks"]}, requirement_id
             )
-        extra = []
-        if label in {"delivered_by_pr", "partially_delivered"} and not _has_attributed_card_evidence(
-            citations
-        ):
-            extra.append(
-                ScopeAssessmentOverride(
-                    component="fulfilment_evidence",
-                    from_label=label,
-                    to_label="unproven",
-                    reason=(
-                        "delivered_by_pr requires attributed hunk evidence lines"
-                    ),
-                )
-            )
-            label = "unproven"
-            rationale = (
-                "The criterion was labelled delivered, but no attributed hunk "
-                "evidence lines were available to show."
-            )
+        label, rationale, card_check = apply_card_evidence_consistency(
+            label, rationale, has_card_evidence=_has_attributed_card_evidence(citations)
+        )
         classification = _FULFILMENT_TO_CLASSIFICATION[label]
         if label in {"delivered_by_pr", "partially_delivered"}:
             card_evidence = citations
@@ -620,46 +605,26 @@ async def _assess_hunk_fulfilment(
                 "evidence": card_evidence,
                 "related_paths": related_paths,
                 "direct_implementation": direct or item.direct_implementation,
-                "missing_functionality": missing or item.missing_functionality,
+                "missing_functionality": missing,
                 "fulfilment_notes": notes,
             }
         )
-        if guard is not None:
-            extra.append(
-                ScopeAssessmentOverride(
-                    component="fulfilment_guard",
-                    from_label=guard["from_label"],
-                    to_label=guard["to_label"],
-                    reason=guard["reason"],
-                )
+        extra = [
+            ScopeAssessmentOverride(
+                component=component,
+                from_label=change["from_label"],
+                to_label=change["to_label"],
+                reason=change["reason"],
             )
-        if consistency is not None:
-            extra.append(
-                ScopeAssessmentOverride(
-                    component="fulfilment_consistency",
-                    from_label=consistency["from_label"],
-                    to_label=consistency["to_label"],
-                    reason=consistency["reason"],
-                )
+            for component, change in (
+                ("fulfilment_guard", guard),
+                ("fulfilment_consistency", consistency),
+                ("fulfilment_pr_code_consistency", pr_code_check),
+                ("fulfilment_baseline_consistency", baseline_check),
+                ("fulfilment_evidence", card_check),
             )
-        if pr_code_check is not None:
-            extra.append(
-                ScopeAssessmentOverride(
-                    component="fulfilment_pr_code_consistency",
-                    from_label=pr_code_check["from_label"],
-                    to_label=pr_code_check["to_label"],
-                    reason=pr_code_check["reason"],
-                )
-            )
-        if baseline_check is not None:
-            extra.append(
-                ScopeAssessmentOverride(
-                    component="fulfilment_baseline_consistency",
-                    from_label=baseline_check["from_label"],
-                    to_label=baseline_check["to_label"],
-                    reason=baseline_check["reason"],
-                )
-            )
+            if change is not None
+        ]
         decided[requirement_id] = attach_trace(
             updated,
             prompt=prompt,

@@ -101,7 +101,7 @@ def test_test_file_helper_keeps_role_test_and_stays_in_scope() -> None:
     assert unrelated_non_test == []
 
 
-def test_unproven_only_when_evidence_was_not_inspected() -> None:
+def test_guards_never_raise_an_unproven_label() -> None:
     label, _, guard = apply_fulfilment_guards(
         {
             "evidence_inspected": True,
@@ -111,7 +111,18 @@ def test_unproven_only_when_evidence_was_not_inspected() -> None:
         "unproven",
         "unsure",
     )
-    assert label == "delivered_by_pr"
+    assert label == "unproven"
+    assert guard is None
+    label, _, guard = apply_fulfilment_guards(
+        {
+            "evidence_inspected": True,
+            "has_implementation": False,
+            "has_asserting_test": False,
+        },
+        "unproven",
+        "unsure",
+    )
+    assert label == "not_delivered"
     assert guard is not None
     label, _, _ = apply_fulfilment_guards(
         {
