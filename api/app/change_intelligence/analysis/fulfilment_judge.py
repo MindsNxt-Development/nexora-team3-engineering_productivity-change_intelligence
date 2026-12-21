@@ -361,7 +361,9 @@ async def judge_fulfilment_batch(
     description: str | None,
     criteria: list[dict[str, Any]],
     settings: ScopeJudgeSettings | None = None,
-) -> tuple[dict[str, dict[str, str]], str, str | None, str | None]:
+) -> tuple[
+    dict[str, dict[str, Any]], str, str | None, str | None, dict[str, object] | None
+]:
     resolved = settings or load_scope_judge_settings()
     prompt = build_fulfilment_prompt(
         title=title, description=description, criteria=criteria
@@ -371,11 +373,13 @@ async def judge_fulfilment_batch(
     last_error = "judge did not run"
     attempt_prompt = prompt
     provider_reason = None
+    provider_diagnostics = None
     used = resolved
     from app.change_intelligence.analysis.judge_runtime import (
         fallback_settings,
         is_provider_error,
         llm_for_judge_model,
+        provider_failure_diagnostics,
         provider_failure_reason,
     )
 
@@ -411,11 +415,18 @@ async def judge_fulfilment_batch(
             logger.info("fulfilment attempt %s failed: %s", attempt, last_error)
             if is_provider_error(exc):
                 provider_reason = provider_failure_reason(exc)
+                provider_diagnostics = provider_failure_diagnostics(exc)
+                logger.warning(
+                    "fulfilment provider failure model=%s reason=%s diagnostics=%s",
+                    used.model,
+                    provider_reason,
+                    provider_diagnostics,
+                )
                 break
             continue
         parsed, error = validate_fulfilment_payload(payload, expected)
         if parsed is not None:
-            return parsed, prompt, last_reply, None
+            return parsed, prompt, last_reply, None, None
         last_error = error or "validation failed"
         logger.info("fulfilment attempt %s rejected: %s", attempt, last_error)
         attempt_prompt = (
@@ -448,7 +459,7 @@ async def judge_fulfilment_batch(
                     _parse_json_object(last_reply), expected
                 )
                 if parsed is not None:
-                    return parsed, prompt, last_reply, None
+                    return parsed, prompt, last_reply, None, None
                 last_error = error or "validation failed"
             except (
                 LLMNotConfiguredError,
@@ -461,12 +472,17 @@ async def judge_fulfilment_batch(
                 last_error = str(exc) or exc.__class__.__name__
                 if is_provider_error(exc):
                     provider_reason = provider_failure_reason(exc)
+                    provider_diagnostics = provider_failure_diagnostics(exc)
         last_error = provider_reason
     fallback_rows = {
         requirement_id: {
             "label": "unproven",
             "rationale": "Fulfilment evidence could not be judged.",
+            "missing_behaviour": [],
+            "notes": [],
+            "baseline_lines": [],
+            "cases": [],
         }
         for requirement_id in expected
     }
-    return fallback_rows, prompt, last_reply or last_error, last_error
+    return fallback_rows, prompt, last_reply or last_error, last_error, provider_diagnostics

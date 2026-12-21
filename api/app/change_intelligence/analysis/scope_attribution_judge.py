@@ -377,10 +377,11 @@ async def judge_hunk_chunk(
     criteria: list[tuple[str, str]],
     allowed_paths: list[str] | None,
     settings: ScopeJudgeSettings,
-) -> tuple[list[HunkAttribution], str, str | None, str | None, str]:
+) -> tuple[list[HunkAttribution], str, str | None, str | None, str, dict[str, object] | None]:
     from app.change_intelligence.analysis.judge_runtime import (
         fallback_settings,
         is_provider_error,
+        provider_failure_diagnostics,
         provider_failure_reason,
     )
 
@@ -397,6 +398,7 @@ async def judge_hunk_chunk(
     attempt_prompt = prompt
     used_model = settings.model
     provider_reason = None
+    provider_diagnostics = None
     for attempt in (1, 2):
         try:
             last_reply = await _complete_once(llm, attempt_prompt, settings)
@@ -406,11 +408,18 @@ async def judge_hunk_chunk(
             logger.info("scope attribution attempt %s failed: %s", attempt, last_error)
             if is_provider_error(exc):
                 provider_reason = provider_failure_reason(exc)
+                provider_diagnostics = provider_failure_diagnostics(exc)
+                logger.warning(
+                    "scope attribution provider failure model=%s reason=%s diagnostics=%s",
+                    settings.model,
+                    provider_reason,
+                    provider_diagnostics,
+                )
                 break
             continue
         attributions, error = validate_attribution_payload(payload, hunks, criterion_ids)
         if attributions is not None:
-            return attributions, prompt, last_reply, None, used_model
+            return attributions, prompt, last_reply, None, used_model, None
         last_error = error or "validation failed"
         logger.info("scope attribution attempt %s rejected: %s", attempt, last_error)
         attempt_prompt = (
@@ -430,7 +439,7 @@ async def judge_hunk_chunk(
                     payload, hunks, criterion_ids
                 )
                 if attributions is not None:
-                    return attributions, prompt, last_reply, None, fallback.model
+                    return attributions, prompt, last_reply, None, fallback.model, None
                 last_error = error or "validation failed"
             except (
                 LLMNotConfiguredError,
@@ -443,14 +452,23 @@ async def judge_hunk_chunk(
                 last_error = str(exc) or exc.__class__.__name__
                 if is_provider_error(exc):
                     provider_reason = provider_failure_reason(exc)
+                    provider_diagnostics = provider_failure_diagnostics(exc)
         return (
             insufficient_attributions(hunks),
             prompt,
             last_reply or last_error,
             provider_reason,
             used_model,
+            provider_diagnostics,
         )
-    return insufficient_attributions(hunks), prompt, last_reply or last_error, None, used_model
+    return (
+        insufficient_attributions(hunks),
+        prompt,
+        last_reply or last_error,
+        None,
+        used_model,
+        None,
+    )
 
 
 def majority_attributions(
@@ -530,10 +548,22 @@ async def attribute_hunks(
     replies: list[str] = []
     used_model = resolved.model
     failure_reason = None
+    failure_diagnostics = None
     for _ in range(resolved.self_consistency_runs):
         run_rows: list[HunkAttribution] = []
         for chunk in chunks:
-            attributions, prompt, reply, provider_reason, model = await judge_hunk_chunk(
+            if failure_reason:
+                # The provider already failed; more calls would only add to the burst.
+                run_rows.extend(insufficient_attributions(chunk))
+                continue
+            (
+                attributions,
+                prompt,
+                reply,
+                provider_reason,
+                model,
+                diagnostics,
+            ) = await judge_hunk_chunk(
                 llm,
                 chunk,
                 title=title,
@@ -548,9 +578,12 @@ async def attribute_hunks(
                 replies.append(reply)
             if provider_reason:
                 failure_reason = provider_reason
+                failure_diagnostics = diagnostics
             if model:
                 used_model = model
         runs.append(run_rows)
+        if failure_reason:
+            break
     attributions, disagreed = majority_attributions(runs)
     from app.change_intelligence.analysis.hunk_scope_verdict import (
         normalize_contribution_labels,
@@ -579,4 +612,5 @@ async def attribute_hunks(
         "normalisations": normalisations,
         "analysis_failed": analysis_failed,
         "analysis_failure_reason": failure_reason if analysis_failed else None,
+        "analysis_failure_diagnostics": failure_diagnostics if analysis_failed else None,
     }

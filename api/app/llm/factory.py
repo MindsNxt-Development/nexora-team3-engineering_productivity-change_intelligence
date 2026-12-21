@@ -11,6 +11,7 @@ from __future__ import annotations
 from app.core.config import Settings, get_settings
 from app.llm.errors import LLMConfigurationError
 from app.llm.openai_compatible import OpenAICompatibleLLMProvider
+from app.llm.retry import RateLimitRetryPolicy
 from app.llm.service import LLMService
 
 _SUPPORTED_PROVIDERS = frozenset({"nvidia", "gemini", "openai"})
@@ -25,6 +26,14 @@ def normalize_llm_provider(raw: str | None) -> str:
             f"Unsupported LLM_PROVIDER={raw!r}. Supported values: {supported}."
         )
     return provider
+
+
+def rate_limit_retry_policy(settings: Settings) -> RateLimitRetryPolicy:
+    return RateLimitRetryPolicy(
+        max_retries=int(settings.llm_rate_limit_max_retries),
+        base_delay_seconds=float(settings.llm_rate_limit_base_delay_seconds),
+        max_delay_seconds=float(settings.llm_rate_limit_max_delay_seconds),
+    )
 
 
 def build_llm_service(settings: Settings | None = None) -> LLMService:
@@ -54,6 +63,7 @@ def _nvidia_service(settings: Settings) -> LLMService:
     return LLMService(
         provider,
         health_timeout_seconds=settings.nvidia_health_timeout_seconds,
+        retry_policy=rate_limit_retry_policy(settings),
     )
 
 
@@ -68,6 +78,7 @@ def _gemini_service(settings: Settings) -> LLMService:
     return LLMService(
         provider,
         health_timeout_seconds=settings.gemini_health_timeout_seconds,
+        retry_policy=rate_limit_retry_policy(settings),
     )
 
 
@@ -83,4 +94,5 @@ def _openai_service(settings: Settings) -> LLMService:
     return LLMService(
         provider,
         health_timeout_seconds=settings.openai_health_timeout_seconds,
+        retry_policy=rate_limit_retry_policy(settings),
     )

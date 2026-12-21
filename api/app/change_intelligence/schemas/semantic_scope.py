@@ -160,6 +160,8 @@ class ScopeDecisionRecord(CanonicalContext):
     ] | None = None
     analysis_status: Literal["ok", "analysis_failed"] = "ok"
     analysis_failure_reason: str | None = None
+    # Safe provider facts: HTTP status, error type/code, Retry-After, rate-limit headers.
+    analysis_failure_diagnostics: dict[str, object] | None = None
     fulfilment_summary: dict[str, str] = Field(default_factory=dict)
     confidence: Literal["high", "medium", "low"] = "low"
     overrides: list[ScopeAssessmentOverride] = Field(default_factory=list)

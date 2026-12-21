@@ -9,6 +9,7 @@ from app.core.config import get_settings
 from app.llm.errors import (
     LLMAuthError,
     LLMError,
+    LLMInsufficientQuotaError,
     LLMRateLimitError,
     LLMTimeoutError,
     LLMUnavailableError,
@@ -17,6 +18,7 @@ from app.llm.service import LLMService
 
 _PROVIDER_ERRORS = (
     LLMRateLimitError,
+    LLMInsufficientQuotaError,
     LLMTimeoutError,
     LLMAuthError,
     LLMUnavailableError,
@@ -28,20 +30,35 @@ def is_provider_error(exc: BaseException) -> bool:
 
 
 def provider_failure_reason(exc: BaseException) -> str:
-    text = str(exc).lower()
-    if "no credits" in text or "credit" in text:
-        return "AI provider unavailable: no credits"
+    if isinstance(exc, LLMInsufficientQuotaError):
+        if "credit" in str(exc).lower():
+            return "AI provider unavailable: no credits"
+        return "AI provider unavailable: insufficient quota"
     if isinstance(exc, LLMRateLimitError):
+        if "credit" in str(exc).lower():
+            return "AI provider unavailable: no credits"
         return "AI provider unavailable: rate limit"
     if isinstance(exc, LLMTimeoutError):
         return "AI provider unavailable: timeout"
     if isinstance(exc, LLMAuthError):
         return "AI provider unavailable: authentication failed"
-    if isinstance(exc, LLMUnavailableError):
-        return "AI provider unavailable"
     if isinstance(exc, LLMError):
+        details = exc.details
+        if details is not None and details.status_code is not None:
+            code = f" {details.error_code}" if details.error_code else ""
+            return f"AI provider unavailable: HTTP {details.status_code}{code}"
         return "AI provider unavailable"
     return "AI provider unavailable"
+
+
+def provider_failure_diagnostics(exc: BaseException) -> dict[str, object] | None:
+    """Safe status/type/code/Retry-After/rate-limit headers for the analysis trace."""
+    if not isinstance(exc, LLMError):
+        return None
+    payload: dict[str, object] = {"classification": exc.classification}
+    if exc.details is not None:
+        payload.update(exc.details.as_dict())
+    return payload
 
 
 def llm_for_judge_model(model: str, primary: LLMService) -> LLMService:

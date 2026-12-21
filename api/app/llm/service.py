@@ -6,11 +6,15 @@ HTTP client or see the API key. Module analysis is not invoked from here.
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import time
+from collections.abc import Awaitable, Callable
 
 from app.llm.errors import (
     LLMAuthError,
     LLMError,
+    LLMInsufficientQuotaError,
     LLMNotConfiguredError,
     LLMRateLimitError,
     LLMRequestError,
@@ -26,13 +30,26 @@ from app.llm.models import (
     LLMMessage,
 )
 from app.llm.provider import LLMProvider
+from app.llm.retry import RateLimitRetryPolicy
+
+logger = logging.getLogger(__name__)
+
 
 class LLMService:
     """Small facade over any object that implements the provider contract."""
 
-    def __init__(self, provider: LLMProvider, *, health_timeout_seconds: float = 20.0) -> None:
+    def __init__(
+        self,
+        provider: LLMProvider,
+        *,
+        health_timeout_seconds: float = 20.0,
+        retry_policy: RateLimitRetryPolicy | None = None,
+        sleep: Callable[[float], Awaitable[None]] | None = None,
+    ) -> None:
         self._provider = provider
         self._health_timeout_seconds = health_timeout_seconds
+        self._retry_policy = retry_policy
+        self._sleep = sleep or asyncio.sleep
 
     @property
     def model(self) -> str:
@@ -54,7 +71,26 @@ class LLMService:
     async def complete(self, request: LLMCompletionRequest) -> LLMCompletion:
         if not request.messages:
             raise LLMRequestError("A language model request needs at least one message.")
-        return await self._provider.complete(request)
+        retries = 0
+        while True:
+            try:
+                return await self._provider.complete(request)
+            except LLMRateLimitError as exc:
+                policy = self._retry_policy
+                delay = None if policy is None else policy.delay_for(retries + 1, exc)
+                if delay is None:
+                    raise
+                retries += 1
+                logger.warning(
+                    "LLM rate limit; retry %s/%s in %.1fs model=%s call_kind=%s code=%s",
+                    retries,
+                    policy.max_retries,
+                    delay,
+                    request.model or self.model,
+                    request.call_kind,
+                    exc.details.error_code if exc.details is not None else None,
+                )
+                await self._sleep(delay)
 
     async def check_connection(self) -> LLMConnectionReport:
         """One short completion. Failures become a report and are not retried."""
@@ -94,7 +130,7 @@ def _status_for(exc: LLMError) -> LLMConnectionStatus:
         return "auth_error"
     if isinstance(exc, LLMTimeoutError):
         return "timeout"
-    if isinstance(exc, LLMRateLimitError):
+    if isinstance(exc, (LLMRateLimitError, LLMInsufficientQuotaError)):
         return "rate_limit"
     if isinstance(exc, LLMRequestError):
         return "request_error"

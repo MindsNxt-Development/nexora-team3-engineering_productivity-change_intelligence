@@ -494,7 +494,13 @@ async def _assess_hunk_fulfilment(
     judged_labels: dict[str, dict[str, str]] = {}
     judge_error = None
     if pending and llm is not None:
-        judged_labels, prompt, raw_reply, judge_error = await judge_fulfilment_batch(
+        (
+            judged_labels,
+            prompt,
+            raw_reply,
+            judge_error,
+            judge_diagnostics,
+        ) = await judge_fulfilment_batch(
             llm,
             title=title,
             description=description,
@@ -503,6 +509,7 @@ async def _assess_hunk_fulfilment(
         if judge_error and str(judge_error).startswith("AI provider unavailable"):
             attribution["analysis_failed"] = True
             attribution["analysis_failure_reason"] = judge_error
+            attribution["analysis_failure_diagnostics"] = judge_diagnostics
             return _publish_analysis_failed(result, attribution)
     elif pending:
         judge_error = "fulfilment judge was not configured"
@@ -1744,6 +1751,7 @@ def _publish_hunk_scope_decision(
             "scope_verdict": verdict.scope_verdict,
             "analysis_status": "ok",
             "analysis_failure_reason": None,
+            "analysis_failure_diagnostics": None,
             "confidence": verdict.confidence,
             "limitations": limitations,
             "fulfilment_summary": fulfilment_rollup(list(semantic.requirements)),
@@ -1791,6 +1799,7 @@ def _publish_analysis_failed(
             "scope_verdict": None,
             "analysis_status": "analysis_failed",
             "analysis_failure_reason": reason,
+            "analysis_failure_diagnostics": attribution.get("analysis_failure_diagnostics"),
             "confidence": "low",
             "limitations": limitations,
             "judge_model": model,

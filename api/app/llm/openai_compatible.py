@@ -7,6 +7,9 @@ The API key is sent only as a bearer token and is removed from any error text.
 from __future__ import annotations
 
 import json
+import logging
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 import httpx
@@ -14,12 +17,15 @@ import httpx
 from app.core.security import redact_secrets
 from app.llm.errors import (
     LLMAuthError,
+    LLMInsufficientQuotaError,
     LLMNotConfiguredError,
+    LLMProviderErrorDetails,
     LLMRateLimitError,
     LLMRequestError,
     LLMResponseError,
     LLMTimeoutError,
     LLMUnavailableError,
+    ProviderErrorClassification,
 )
 from app.llm.models import (
     LLMCompletion,
@@ -29,6 +35,25 @@ from app.llm.models import (
 )
 
 _MAX_DETAIL = 300
+_MAX_HEADER_VALUE = 64
+
+# Response headers that describe limits only. Request headers are never read.
+_RATE_LIMIT_HEADERS = (
+    "x-ratelimit-limit-requests",
+    "x-ratelimit-limit-tokens",
+    "x-ratelimit-remaining-requests",
+    "x-ratelimit-remaining-tokens",
+    "x-ratelimit-reset-requests",
+    "x-ratelimit-reset-tokens",
+    "retry-after",
+    "retry-after-ms",
+)
+
+_RATE_LIMIT_TYPES = frozenset(
+    {"tokens", "requests", "tokens_usage_based", "requests_usage_based"}
+)
+
+logger = logging.getLogger(__name__)
 
 
 class OpenAICompatibleLLMProvider:
@@ -133,16 +158,51 @@ class OpenAICompatibleLLMProvider:
     def _raise_for_status(self, response: httpx.Response) -> None:
         if response.status_code < 400:
             return
-        detail = self._error_detail(response)
-        if response.status_code in {401, 403}:
-            raise LLMAuthError(detail or "Language model API rejected the credentials.")
-        if response.status_code == 429:
-            raise LLMRateLimitError(detail or "Language model API rate limit was reached.")
-        if response.status_code in {408, 504}:
-            raise LLMTimeoutError(detail or "Language model request timed out.")
-        if 400 <= response.status_code < 500:
-            raise LLMRequestError(detail or "Language model API rejected the request.")
-        raise LLMUnavailableError(detail or "Language model API is unavailable.")
+        status = response.status_code
+        error = _error_object(response)
+        detail = self._error_detail(error, status)
+        details = self._error_details(response, error)
+        classification: ProviderErrorClassification = "provider_error"
+        if status == 429:
+            classification = classify_rate_limit_response(details, detail)
+        logger.warning(
+            "LLM provider error status=%s classification=%s type=%s code=%s "
+            "retry_after_seconds=%s request_id=%s rate_limit=%s model=%s message=%s",
+            status,
+            classification,
+            details.error_type,
+            details.error_code,
+            details.retry_after_seconds,
+            details.request_id,
+            details.rate_limit_headers,
+            self.model,
+            detail,
+        )
+        if status in {401, 403}:
+            raise LLMAuthError(
+                detail or "Language model API rejected the credentials.", details=details
+            )
+        if status == 429:
+            if classification == "insufficient_quota":
+                raise LLMInsufficientQuotaError(
+                    detail or "Language model API quota is exhausted.", details=details
+                )
+            if classification == "rate_limit_exceeded":
+                raise LLMRateLimitError(
+                    detail or "Language model API rate limit was reached.",
+                    details=details,
+                    retryable=_rate_limit_is_transient(detail),
+                )
+            raise LLMUnavailableError(
+                detail or "Language model API returned HTTP 429.", details=details
+            )
+        if status in {408, 504}:
+            raise LLMTimeoutError(detail or "Language model request timed out.", details=details)
+        if 400 <= status < 500:
+            raise LLMRequestError(
+                detail or "Language model API rejected the request.", details=details
+            )
+        raise LLMUnavailableError(detail or "Language model API is unavailable.", details=details)
 
     def _parse_completion(self, response: httpx.Response) -> LLMCompletion:
         try:
@@ -177,19 +237,110 @@ class OpenAICompatibleLLMProvider:
             completion_tokens=completion_tokens if isinstance(completion_tokens, int) else None,
         )
 
-    def _error_detail(self, response: httpx.Response) -> str:
-        message = f"Language model API returned HTTP {response.status_code}."
-        try:
-            payload = response.json()
-        except json.JSONDecodeError:
-            return message
-        if isinstance(payload, dict):
-            error = payload.get("error")
-            if isinstance(error, dict) and isinstance(error.get("message"), str):
-                message = error["message"]
-            elif isinstance(payload.get("message"), str):
-                message = payload["message"]
+    def _error_detail(self, error: dict[str, Any], status: int) -> str:
+        message = f"Language model API returned HTTP {status}."
+        if isinstance(error.get("message"), str) and error["message"].strip():
+            message = error["message"]
         return self._redact(message)[:_MAX_DETAIL]
+
+    def _error_details(
+        self, response: httpx.Response, error: dict[str, Any]
+    ) -> LLMProviderErrorDetails:
+        headers = {}
+        for name in _RATE_LIMIT_HEADERS:
+            value = response.headers.get(name)
+            if value is not None:
+                headers[name] = self._redact(value.strip())[:_MAX_HEADER_VALUE]
+        request_id = response.headers.get("x-request-id")
+        return LLMProviderErrorDetails(
+            status_code=response.status_code,
+            error_type=self._safe_token(error.get("type") or error.get("status")),
+            error_code=self._safe_token(error.get("code")),
+            retry_after_seconds=parse_retry_after(response.headers),
+            request_id=self._redact(request_id.strip())[:_MAX_HEADER_VALUE]
+            if request_id
+            else None,
+            rate_limit_headers=headers,
+        )
+
+    def _safe_token(self, value: object) -> str | None:
+        if not isinstance(value, str) or not value.strip():
+            return None
+        return self._redact(value.strip())[:_MAX_HEADER_VALUE]
 
     def _redact(self, text: str) -> str:
         return redact_secrets(text, self._api_key)
+
+
+def _error_object(response: httpx.Response) -> dict[str, Any]:
+    """Return the provider's ``error`` object (OpenAI, Gemini list form, or flat)."""
+    try:
+        payload = response.json()
+    except (json.JSONDecodeError, ValueError):
+        return {}
+    if isinstance(payload, list) and payload and isinstance(payload[0], dict):
+        payload = payload[0]
+    if not isinstance(payload, dict):
+        return {}
+    error = payload.get("error")
+    if isinstance(error, dict):
+        return error
+    if isinstance(payload.get("message"), str):
+        return {"message": payload["message"]}
+    return {}
+
+
+def classify_rate_limit_response(
+    details: LLMProviderErrorDetails, message: str
+) -> ProviderErrorClassification:
+    """Classify an HTTP 429. Explicit provider codes win over message text."""
+    code = (details.error_code or "").strip().lower()
+    error_type = (details.error_type or "").strip().lower()
+    if code == "insufficient_quota" or error_type == "insufficient_quota":
+        return "insufficient_quota"
+    if code == "rate_limit_exceeded" or error_type in _RATE_LIMIT_TYPES:
+        return "rate_limit_exceeded"
+    if code or (error_type and error_type != "resource_exhausted"):
+        return "provider_error"
+    lowered = (message or "").lower()
+    if any(marker in lowered for marker in ("quota", "billing", "credit")):
+        return "insufficient_quota"
+    if (
+        "rate limit" in lowered
+        or "too many requests" in lowered
+        or details.retry_after_seconds is not None
+        or any(name.startswith("x-ratelimit-") for name in details.rate_limit_headers)
+    ):
+        return "rate_limit_exceeded"
+    return "provider_error"
+
+
+def _rate_limit_is_transient(message: str) -> bool:
+    """A single request above the per-minute token limit will fail again after waiting."""
+    return "request too large" not in (message or "").lower()
+
+
+def parse_retry_after(headers: httpx.Headers) -> float | None:
+    """Seconds from ``retry-after-ms`` or ``Retry-After`` (seconds or HTTP date)."""
+    raw_ms = headers.get("retry-after-ms")
+    if raw_ms:
+        try:
+            value = float(raw_ms) / 1000.0
+        except ValueError:
+            value = None
+        if value is not None and value >= 0:
+            return value
+    raw = headers.get("retry-after")
+    if not raw:
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        try:
+            when = parsedate_to_datetime(raw)
+        except (TypeError, ValueError):
+            return None
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=UTC)
+        return max(0.0, (when - datetime.now(UTC)).total_seconds())
+    return value if value >= 0 else None

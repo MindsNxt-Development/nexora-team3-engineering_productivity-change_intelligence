@@ -65,6 +65,10 @@ class Settings(BaseSettings):
     openai_base_url: str = "https://api.openai.com/v1"
     openai_api_timeout_seconds: float = Field(default=120.0, ge=1.0, le=600.0)
     openai_health_timeout_seconds: float = Field(default=20.0, ge=1.0, le=120.0)
+    # Bounded retry for transient provider rate limits (never quota exhaustion).
+    llm_rate_limit_max_retries: int = Field(default=2, ge=0, le=5)
+    llm_rate_limit_base_delay_seconds: float = Field(default=2.0, ge=0.0, le=60.0)
+    llm_rate_limit_max_delay_seconds: float = Field(default=30.0, ge=0.0, le=120.0)
     # Bounded retries for transient network / GitHub 5xx failures only.
     github_api_transient_retries: int = Field(default=2, ge=0, le=3)
     github_api_retry_backoff_seconds: float = Field(default=0.05, ge=0.0)
