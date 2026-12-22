@@ -6,6 +6,15 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.change_intelligence.analysis.cross_task_cases import case_covered, criterion_cases
+from app.change_intelligence.analysis.cross_task_cases import extra_listed_values
+from app.change_intelligence.analysis.cross_task_conflict import (
+    PullPatch,
+    merge_file_conflict,
+    patch_conflicts,
+    ranges_touch,
+    semantic_conflicts,
+)
 from app.change_intelligence.analysis.cross_task_facts import (
     behaviour_facts,
     bodies_match_after_rename,
@@ -155,8 +164,14 @@ def test_veto_lowers_finding_without_verbatim_evidence_or_criterion() -> None:
         task,
         {
             "impact_type": "implements_other_task",
-            "affected_criteria": ["Export writes a header row."],
-            "evidence_lines": ["def export_items():"],
+            "criteria": [
+                {
+                    "criterion": "Export writes a header row.",
+                    "evidence_lines": ["def export_items():"],
+                    "how_affected": "The new function writes the export.",
+                    "cases": [],
+                }
+            ],
             "reason": "adds the export",
         },
         status="to_do",
@@ -207,14 +222,20 @@ def test_regression_and_conflict_rules() -> None:
         task,
         {
             "impact_type": "no_impact",
-            "affected_criteria": ["Export writes a header row."],
-            "evidence_lines": ["def export_items():"],
+            "criteria": [
+                {
+                    "criterion": "Export writes a header row.",
+                    "evidence_lines": ["def export_items():"],
+                    "how_affected": "The delivered export function changed.",
+                    "cases": [],
+                }
+            ],
             "reason": "",
         },
         status="done",
         repository="acme/app",
         reach=reach,
-        code=CodeMap(delivered_files={"export.py"}),
+        code=CodeMap(delivered_files={"export.py"}, delivered_symbols={"export_items"}),
         links=[{"repository": "acme/app", "number": 3, "state": "merged"}],
     )
     assert regression["impact_type"] == "regression_risk"
@@ -223,8 +244,7 @@ def test_regression_and_conflict_rules() -> None:
         _task(status="Working on it"),
         {
             "impact_type": "no_impact",
-            "affected_criteria": ["Export writes a header row."],
-            "evidence_lines": ["def export_items():"],
+            "criteria": [],
             "reason": "",
         },
         status="in_progress",
@@ -232,8 +252,142 @@ def test_regression_and_conflict_rules() -> None:
         reach=reach,
         code=CodeMap(open_files={"export.py"}, open_symbols={"export.py"}),
         links=[{"repository": "acme/app", "number": 8, "state": "open"}],
+        conflicts=[],
     )
-    assert conflict["impact_type"] == "conflict_risk"
+    assert conflict["impact_type"] == "no_impact"
+
+    real = _apply_rules(
+        _task(status="Working on it"),
+        {"impact_type": "no_impact", "criteria": [], "reason": ""},
+        status="in_progress",
+        repository="acme/app",
+        reach=reach,
+        code=CodeMap(open_files={"export.py"}),
+        links=[{"repository": "acme/app", "number": 8, "state": "open"}],
+        conflicts=[
+            __import__(
+                "app.change_intelligence.analysis.cross_task_conflict",
+                fromlist=["ConflictFact"],
+            ).ConflictFact(
+                kind="same_symbol",
+                path="export.py",
+                detail="Both pull requests edit export_items.",
+                evidence=("export_items",),
+            )
+        ],
+    )
+    assert real["impact_type"] == "conflict_risk"
+
+
+def test_criterion_without_its_own_evidence_is_dropped() -> None:
+    task = _task(
+        acceptance_criteria=[
+            "Lists items.",
+            "Uses the existing calculation.",
+        ]
+    )
+    row = _apply_rules(
+        task,
+        {
+            "impact_type": "possibly_impacted",
+            "criteria": [
+                {
+                    "criterion": "Lists items.",
+                    "evidence_lines": [],
+                    "how_affected": "mentions the same area",
+                    "cases": [],
+                },
+                {
+                    "criterion": "Uses the existing calculation.",
+                    "evidence_lines": ["def export_items():"],
+                    "how_affected": "The calculation this criterion requires was renamed.",
+                    "cases": [],
+                },
+            ],
+            "reason": "rename",
+        },
+        status="to_do",
+        repository="acme/app",
+        reach={
+            "changed_lines": ["def export_items():"],
+            "added_lines": [],
+            "files": {"export.py"},
+            "symbols": [{"name": "export_items", "kind": "modified"}],
+            "renames": [],
+            "callers": [],
+            "side_hunks": [],
+        },
+        code=CodeMap(),
+        links=[],
+    )
+    assert row["affected_criteria"] == ["Uses the existing calculation."]
+
+
+def test_listed_cases_make_delivery_partial_when_a_name_differs() -> None:
+    criterion = "Header row: id, title, team, assignee."
+    assert criterion_cases(criterion) == ["id", "title", "team", "assignee"]
+    lines = ['    "id",', '    "title",', '    "team_id",', '    "assignee_id",', '    "created_at",', '    "tags",']
+    assert case_covered("id", lines)
+    assert not case_covered("team", lines)
+    assert not case_covered("team", ['def make(store, clock, org, priority, team=None):'])
+    assert "team_id" in extra_listed_values(["id", "title", "team", "assignee", "created_at"], lines)
+    assert "tags" in extra_listed_values(["id", "title", "team", "assignee", "created_at"], lines)
+    task = _task(acceptance_criteria=[criterion])
+    row = _apply_rules(
+        task,
+        {
+            "impact_type": "implements_other_task",
+            "criteria": [
+                {
+                    "criterion": criterion,
+                    "evidence_lines": ['    "team_id",'],
+                    "how_affected": "The header uses different names.",
+                    "cases": [],
+                }
+            ],
+            "reason": "adds the export",
+        },
+        status="to_do",
+        repository="acme/app",
+        reach={
+            "changed_lines": lines,
+            "added_lines": lines,
+            "files": {"export.py"},
+            "symbols": [{"name": "export_items", "kind": "added"}],
+            "renames": [],
+            "callers": [],
+            "side_hunks": [],
+        },
+        code=CodeMap(),
+        links=[],
+    )
+    assert row["impact_type"] == "implements_other_task"
+    assert row["delivery"] == "partially"
+    assert "Largely" in row["reason"] or row["criteria"][0]["delivery"] == "partially"
+
+
+def test_distant_hunks_in_one_file_are_not_a_conflict() -> None:
+    left = PullPatch("reports.py", "@@ -10,2 +10,3 @@\n def first():\n+    return 1\n")
+    right = PullPatch("reports.py", "@@ -80,2 +90,3 @@\n def last():\n+    return 2\n")
+    assert patch_conflicts([left], [right]) == []
+    near = PullPatch("reports.py", "@@ -12,2 +13,3 @@\n def first():\n+    return 3\n")
+    assert ranges_touch([(10, 11)], [(12, 13)])
+    assert patch_conflicts([left], [near])
+    facts = semantic_conflicts(
+        removed_or_renamed={"old_name"},
+        other_text="value = old_name(item)",
+        other_removed_or_renamed=set(),
+        current_text="",
+        path="mod.py",
+    )
+    assert facts and facts[0].kind == "semantic"
+    base = "def first():\n    return 1\n\ndef last():\n    return 2\n"
+    left = "def first():\n    return 1\n\ndef middle():\n    return 3\n\ndef last():\n    return 2\n"
+    right = base + "\ndef tail():\n    return 4\n"
+    assert merge_file_conflict(base, left, right) is False
+    clash_left = "def first():\n    return 8\n\ndef last():\n    return 2\n"
+    clash_right = "def first():\n    return 9\n\ndef last():\n    return 2\n"
+    assert merge_file_conflict(base, clash_left, clash_right) is True
 
 
 def test_modified_symbol_facts_raise_behaviour_change_when_criteria_match() -> None:

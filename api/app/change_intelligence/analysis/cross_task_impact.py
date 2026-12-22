@@ -15,6 +15,19 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from app.change_intelligence.analysis.cross_task_cases import (
+    case_covered,
+    case_line,
+    criterion_cases,
+    extra_listed_values,
+)
+from app.change_intelligence.analysis.cross_task_conflict import (
+    ConflictFact,
+    PullPatch,
+    merge_file_conflict,
+    patch_conflicts,
+    semantic_conflicts,
+)
 from app.change_intelligence.analysis.cross_task_facts import (
     behaviour_facts,
     pair_renames,
@@ -63,10 +76,15 @@ _SYSTEM = (
     "behaviour_change: the pull request changes behaviour that one of the task's "
     "acceptance criteria relies on. State what that criterion expects and what "
     "the pull request now does differently. "
-    "conflict_risk: another task's open pull request edits the same code. "
+    "conflict_risk: another task's open pull request conflicts with this one. "
+    "A conflict is the same symbol edited by both, overlapping or adjacent hunks "
+    "in the same file, or one pull request removing or renaming a symbol the other "
+    "still uses. Editing different regions of the same file is not a conflict. "
     "regression_risk: the pull request changes code a done task delivered. "
     "implements_other_task: changed code delivers some or all of another task. "
-    "Say which criteria, and whether each is delivered fully or partially. "
+    "For each criterion, list every case it names, whether that case is covered, "
+    "and a verbatim evidence line. Any uncovered or mismatched case makes that "
+    "criterion partial. "
     "possibly_impacted: weaker overlap, such as renaming or moving code the task "
     "is meant to use, while the calculation or interface itself still behaves the same. "
     "A rename or move is possibly_impacted, not behaviour_change, unless callers now "
@@ -76,10 +94,15 @@ _SYSTEM = (
     "behaviour_change requires a modified symbol whose behaviour a criterion relies on. "
     "New code that only calls an unchanged function does not affect a task that uses "
     "that function. "
-    "Name every acceptance criterion the change affects, not only the first. "
+    "List a criterion only when you give an evidence line for that criterion and "
+    "say how it is affected, using that criterion's own words. A criterion that "
+    "merely mentions the same subject is not affected. A rename or a removed "
+    "name affects only a criterion that requires using that existing calculation "
+    "or interface. "
+    "For implements_other_task, assess every acceptance criterion of that task. "
     "no_impact: none of the above. "
     "evidence_lines must be copied verbatim from the supplied changed lines. "
-    "affected_criteria must be copied verbatim from that task's acceptance criteria. "
+    "Each criterion text must be copied verbatim from that task's acceptance criteria. "
     "Do not use a criterion from a different task."
 )
 
@@ -90,6 +113,7 @@ class CodeMap:
     symbols: set[str] = field(default_factory=set)
     inferred: bool = False
     delivered_files: set[str] = field(default_factory=set)
+    delivered_symbols: set[str] = field(default_factory=set)
     open_files: set[str] = field(default_factory=set)
     open_symbols: set[str] = field(default_factory=set)
 
@@ -122,7 +146,8 @@ async def attach_cross_task_impact(
         return impact
     repository = getattr(context, "repository", None)
     full_name = str(getattr(repository, "full_name", "") or "")
-    key = cache_key(impact.repository_id, impact.head_revision, tasks)
+    fingerprint = await _pull_fingerprint(github, full_name)
+    key = cache_key(impact.repository_id, impact.head_revision, tasks) + "|" + fingerprint
     cached = cached_result(key)
     if cached is None:
         try:
@@ -198,6 +223,7 @@ async def assess_cross_task_impact(
     llm: Any | None,
     base_content: dict[str, str],
     head_content: dict[str, str],
+    current_patches: list[PullPatch] | None = None,
 ) -> dict[str, Any]:
     """Return cross_task_impacts and data-quality notes."""
     settings = get_settings()
@@ -252,10 +278,27 @@ async def assess_cross_task_impact(
         github=github,
         head_content=head_content,
     )
+    patches = current_patches
+    if patches is None and github is not None:
+        patches = await _pull_patches(github, repository_full_name, pull_request_number)
+    conflicts = await _conflict_facts(
+        scoped,
+        links=links,
+        repository_full_name=repository_full_name,
+        repository_id=repository_id,
+        pull_request_number=pull_request_number,
+        base_revision=base_revision,
+        head_revision=head_revision,
+        github=github,
+        snapshot=snapshot,
+        current_patches=patches or [],
+        reach=reach,
+        head_content=head_content,
+    )
     shortlisted: list[TaskContext] = []
     for task in scoped:
         code = maps[task.task_id]
-        if _overlaps(reach, code, task):
+        if _overlaps(reach, code, task) or conflicts.get(task.task_id):
             shortlisted.append(task)
         else:
             impacts.append(
@@ -276,6 +319,7 @@ async def assess_cross_task_impact(
             shortlisted=shortlisted,
             reach=reach,
             maps=maps,
+            conflicts=conflicts,
             votes=max(1, int(settings.cross_task_votes)),
         )
     elif shortlisted:
@@ -298,6 +342,7 @@ async def assess_cross_task_impact(
                 reach=reach,
                 code=maps[task.task_id],
                 links=links.get(task.task_id, []),
+                conflicts=conflicts.get(task.task_id, []),
             )
         )
 
@@ -356,6 +401,8 @@ def _row(
         "evidence": evidence or [],
         "reason": reason,
         "confidence": confidence,
+        "delivery": None,
+        "criteria": [],
     }
 
 
@@ -580,6 +627,9 @@ async def _code_maps(
             target = code.delivered_files if link["state"] == "merged" else code.open_files
             target.update(files)
             code.files.update(files)
+            if link["state"] == "merged":
+                for patch in await _pull_patches(github, repository_full_name, int(link["number"])):
+                    code.delivered_symbols.update(_symbols_in_patch(patch.patch))
             if link["state"] != "merged":
                 code.open_symbols.update(files)
         if task.allowed_paths:
@@ -599,6 +649,201 @@ async def _code_maps(
                     code.symbols.update(name for name in names if name.casefold() in tokens or _tokens(name) & tokens)
         maps[task.task_id] = code
     return maps
+
+
+async def _pull_patches(github: Any, full_name: str, number: int) -> list[PullPatch]:
+    owner, repo = full_name.split("/", 1)
+    patches: list[PullPatch] = []
+    page = 1
+    while page <= 3:
+        batch, more = await github.list_pull_request_files(
+            owner, repo, number, page=page, per_page=100
+        )
+        for item in batch:
+            path = str(item.get("filename") or "")
+            if path:
+                patches.append(PullPatch(path=path, patch=str(item.get("patch") or "")))
+        if not more:
+            break
+        page += 1
+    return patches
+
+
+async def _pull_fingerprint(github: Any | None, full_name: str) -> str:
+    if github is None or "/" not in full_name:
+        return ""
+    owner, repo = full_name.split("/", 1)
+    pulls = await _list_pulls(github, owner, repo)
+    payload = [
+        {
+            "number": pull.get("number"),
+            "state": pull.get("state"),
+            "merged_at": pull.get("merged_at"),
+            "head": ((pull.get("head") or {}) if isinstance(pull.get("head"), dict) else {}).get("sha"),
+        }
+        for pull in pulls
+    ]
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()
+
+
+async def _revision_text(
+    snapshot: Any,
+    repository_id: str,
+    revision: str,
+    path: str,
+) -> str:
+    loaded = await _contents(snapshot, repository_id, revision, [path])
+    return loaded.get(path) or ""
+
+
+async def _merge_base(github: Any, full_name: str, left: str, right: str) -> str:
+    compare = getattr(github, "compare_commits", None)
+    if compare is None or not left or not right:
+        return ""
+    owner, repo = full_name.split("/", 1)
+    try:
+        payload = await compare(owner, repo, left, right)
+    except Exception:  # noqa: BLE001 — conflict check falls back without a merge base
+        return ""
+    base = payload.get("merge_base_commit") if isinstance(payload, dict) else None
+    if isinstance(base, dict):
+        return str(base.get("sha") or "")
+    return ""
+
+
+async def _conflict_facts(
+    tasks: list[TaskContext],
+    *,
+    links: dict[str, list[dict[str, Any]]],
+    repository_full_name: str,
+    repository_id: str,
+    pull_request_number: int,
+    base_revision: str,
+    head_revision: str,
+    github: Any | None,
+    snapshot: Any,
+    current_patches: list[PullPatch],
+    reach: dict[str, Any],
+    head_content: dict[str, str],
+) -> dict[str, list[ConflictFact]]:
+    found: dict[str, list[ConflictFact]] = {task.task_id: [] for task in tasks}
+    if github is None:
+        return found
+    removed = {
+        item["name"].split(".")[-1]
+        for item in reach["symbols"]
+        if item.get("kind") == "deleted"
+    } | {pair.old_name.split(".")[-1] for pair in reach["renames"]}
+    current_text = "\n".join(head_content.values())
+    owner_repo = repository_full_name
+    for task in tasks:
+        for link in links.get(task.task_id, []):
+            if link["state"] != "open" or link["repository"] != repository_full_name.lower():
+                continue
+            if int(link["number"]) == int(pull_request_number):
+                continue
+            other_number = int(link["number"])
+            other = await _pull_patches(github, repository_full_name, other_number)
+            other_head = ""
+            other_base = ""
+            getter = getattr(github, "get_pull_request", None)
+            if getter is not None and "/" in owner_repo:
+                owner, repo = owner_repo.split("/", 1)
+                try:
+                    payload = await getter(owner, repo, other_number)
+                    other_head = str(((payload.get("head") or {}) if isinstance(payload.get("head"), dict) else {}).get("sha") or "")
+                    other_base = str(((payload.get("base") or {}) if isinstance(payload.get("base"), dict) else {}).get("sha") or "")
+                except Exception:  # noqa: BLE001
+                    other_head = ""
+            merge_base = await _merge_base(github, repository_full_name, head_revision, other_head) if other_head else ""
+            facts = await _textual_facts(
+                current_patches,
+                other,
+                snapshot=snapshot,
+                repository_id=repository_id,
+                current_base=base_revision,
+                current_head=head_revision,
+                other_base=other_base,
+                other_head=other_head,
+                merge_base=merge_base,
+                head_content=head_content,
+            )
+            other_heads: list[str] = []
+            for item in other:
+                text = await _revision_text(snapshot, repository_id, other_head, item.path) if other_head else ""
+                other_heads.append(text or item.patch)
+            other_text = "\n".join(other_heads)
+            other_removed = set()
+            for item in other:
+                for line in item.patch.splitlines():
+                    if line.startswith("-") and not line.startswith("---"):
+                        match = re.match(
+                            r"-\s*(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]*)",
+                            line,
+                        )
+                        if match:
+                            other_removed.add(match.group(1))
+            facts.extend(
+                semantic_conflicts(
+                    removed_or_renamed=removed,
+                    other_text=other_text,
+                    other_removed_or_renamed=other_removed,
+                    current_text=current_text or "\n".join(item.patch for item in current_patches),
+                    path=other[0].path if other else "",
+                )
+            )
+            found[task.task_id].extend(facts)
+    return found
+
+
+async def _textual_facts(
+    current: list[PullPatch],
+    other: list[PullPatch],
+    *,
+    snapshot: Any,
+    repository_id: str,
+    current_base: str,
+    current_head: str,
+    other_base: str,
+    other_head: str,
+    merge_base: str,
+    head_content: dict[str, str],
+) -> list[ConflictFact]:
+    """Textual conflicts from a three-way merge, plus same-symbol edits.
+
+    Hunk-range overlap is used only when both pull requests share a base and
+    file contents cannot be merged.
+    """
+    ranged = patch_conflicts(current, other)
+    symbol_facts = [fact for fact in ranged if fact.kind == "same_symbol"]
+    shared = sorted({item.path for item in current} & {item.path for item in other})
+    if not shared or not other_head or not merge_base:
+        if current_base and current_base == other_base:
+            return ranged
+        return symbol_facts
+    facts = list(symbol_facts)
+    current_by_path = {item.path: item for item in current}
+    for path in shared:
+        base_text = await _revision_text(snapshot, repository_id, merge_base, path)
+        left = head_content.get(path)
+        if left is None:
+            left = await _revision_text(snapshot, repository_id, current_head, path)
+        right = await _revision_text(snapshot, repository_id, other_head, path)
+        conflicted = merge_file_conflict(base_text, left or "", right or "")
+        if conflicted:
+            evidence = tuple(
+                line for line in (current_by_path[path].patch.splitlines())
+                if line.startswith("+") and not line.startswith("+++")
+            )[:3]
+            facts.append(
+                ConflictFact(
+                    kind="textual",
+                    path=path,
+                    detail="The two pull requests conflict when merged.",
+                    evidence=tuple(line[1:] for line in evidence) or (path,),
+                )
+            )
+    return facts
 
 
 async def _pull_files(github: Any, full_name: str, number: int) -> list[str]:
@@ -632,6 +877,20 @@ async def _load_sources(
         if item.content:
             loaded[item.path] = item.content
     return loaded
+
+
+def _symbols_in_patch(patch: str) -> set[str]:
+    names: set[str] = set()
+    for line in (patch or "").splitlines():
+        if not line.startswith(("+", "-")) or line.startswith(("+++", "---")):
+            continue
+        match = re.match(r"[+-]\s*(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]*)", line)
+        if match:
+            names.add(match.group(1))
+        match = re.match(r"[+-]\s*class\s+([A-Za-z_][A-Za-z0-9_]*)", line)
+        if match:
+            names.add(match.group(1))
+    return names
 
 
 def _defined_names(source: str) -> set[str]:
@@ -705,6 +964,7 @@ async def _judge(
     shortlisted: list[TaskContext],
     reach: dict[str, Any],
     maps: dict[str, CodeMap],
+    conflicts: dict[str, list[ConflictFact]],
     votes: int,
 ) -> tuple[dict[str, dict[str, Any]], int]:
     payload = {
@@ -733,14 +993,20 @@ async def _judge(
                 "acceptance_criteria": task.acceptance_criteria,
                 "code_map_inferred": maps[task.task_id].inferred,
                 "mapped_files": sorted(maps[task.task_id].files),
+                "conflicts": [
+                    {"kind": fact.kind, "path": fact.path, "detail": fact.detail}
+                    for fact in conflicts.get(task.task_id, [])
+                ],
             }
             for task in shortlisted
         ],
     }
     prompt = (
         "Judge each task. Reply with JSON: "
-        '{"tasks":[{"task_id":"","impact_type":"","affected_criteria":[],'
-        '"evidence_lines":[],"criterion_expects":"","pr_does_differently":"","reason":""}]}\n'
+        '{"tasks":[{"task_id":"","impact_type":"","criteria":[{"criterion":"",'
+        '"evidence_lines":[],"how_affected":"","cases":[{"case":"","covered":true,'
+        '"evidence_line":""}]}],"criterion_expects":"","pr_does_differently":"",'
+        '"reason":""}]}\n'
         + json.dumps(payload, ensure_ascii=True)
     )
     ballots: list[dict[str, dict[str, Any]]] = []
@@ -753,7 +1019,7 @@ async def _judge(
                     LLMMessage(role="user", content=prompt),
                 ),
                 temperature=0,
-                max_tokens=4000,
+                max_tokens=6000,
                 call_kind="cross_task",
             )
         )
@@ -811,10 +1077,27 @@ def _parse_reply(raw: str, tasks: list[TaskContext]) -> dict[str, dict[str, Any]
         impact = str(row.get("impact_type") or "")
         if impact not in _TYPES:
             impact = "possibly_impacted"
+        criteria_rows = []
+        for item in row.get("criteria") or []:
+            if not isinstance(item, dict):
+                continue
+            criteria_rows.append(
+                {
+                    "criterion": str(item.get("criterion") or "").strip(),
+                    "evidence_lines": [
+                        str(line) for line in item.get("evidence_lines") or [] if str(line).strip()
+                    ],
+                    "how_affected": str(item.get("how_affected") or "").strip(),
+                    "cases": item.get("cases") if isinstance(item.get("cases"), list) else [],
+                }
+            )
         parsed[task_id] = {
             "impact_type": impact,
-            "affected_criteria": [str(item) for item in row.get("affected_criteria") or [] if str(item).strip()],
-            "evidence_lines": [str(item) for item in row.get("evidence_lines") or [] if str(item).strip()],
+            "criteria": criteria_rows,
+            "affected_criteria": [item["criterion"] for item in criteria_rows if item["criterion"]],
+            "evidence_lines": [
+                line for item in criteria_rows for line in item["evidence_lines"]
+            ],
             "criterion_expects": str(row.get("criterion_expects") or ""),
             "pr_does_differently": str(row.get("pr_does_differently") or ""),
             "reason": str(row.get("reason") or "").strip() or "No reason supplied.",
@@ -844,19 +1127,32 @@ def _apply_rules(
     reach: dict[str, Any],
     code: CodeMap,
     links: list[dict[str, Any]],
+    conflicts: list[ConflictFact] | None = None,
 ) -> dict[str, Any]:
     allowed = set(reach["changed_lines"])
-    evidence = [line for line in raw.get("evidence_lines") or [] if line in allowed or line.strip() in allowed]
-    criteria = set(task.acceptance_criteria)
-    affected = [item for item in raw.get("affected_criteria") or [] if item in criteria]
+    kept_criteria = [
+        item
+        for item in _criteria_with_own_evidence(task, raw, allowed)
+        if _criterion_supported(item)
+    ]
+    evidence = [line for item in kept_criteria for line in item["evidence_lines"]]
+    if not evidence:
+        evidence = [
+            line
+            for line in raw.get("evidence_lines") or []
+            if line in allowed or line.strip() in allowed
+        ]
+    affected = [item["criterion"] for item in kept_criteria]
     impact = str(raw.get("impact_type") or "no_impact")
     reason = str(raw.get("reason") or "")
     expects = str(raw.get("criterion_expects") or "").strip()
     differently = str(raw.get("pr_does_differently") or "").strip()
 
-    delivered_hit = bool(code.delivered_files & set(reach["files"]))
-    open_hit = bool((code.open_files | code.open_symbols) & (set(reach["files"]) | {item["name"] for item in reach["symbols"]}))
-    other_open = any(link["state"] == "open" for link in links)
+    changed_symbols = {item.get("name", "").split(".")[-1] for item in reach["symbols"]}
+    delivered_hit = bool(code.delivered_symbols & changed_symbols) or (
+        not code.delivered_symbols and bool(code.delivered_files & set(reach["files"]))
+    )
+    conflict_facts = list(conflicts or [])
     rename_pairs = [
         pair
         for pair in reach["renames"]
@@ -875,25 +1171,176 @@ def _apply_rules(
         }
         evidence = [line for line in reach["changed_lines"] if any(name in line for name in names)][:3]
     if not affected and rename_pairs:
+        rename_tokens = {
+            token
+            for pair in rename_pairs
+            for token in _tokens(pair.old_name) | _tokens(pair.new_name)
+        }
+        rename_lines = [
+            line
+            for line in reach["changed_lines"]
+            if any(
+                pair.old_name.split(".")[-1] in line or pair.new_name.split(".")[-1] in line
+                for pair in rename_pairs
+            )
+        ][:3]
         affected = [
             criterion
             for criterion in task.acceptance_criteria
+            if any(token in criterion.casefold() for token in rename_tokens)
+            and any(word in criterion.casefold() for word in ("existing", "reuse", "reuses", "using"))
+        ]
+        if affected and rename_lines:
+            kept_criteria = [
+                {
+                    "criterion": criterion,
+                    "evidence_lines": rename_lines,
+                    "how_affected": "The pull request renames or moves code this criterion requires the task to use.",
+                    "cases": [],
+                }
+                for criterion in affected
+            ]
+            evidence = rename_lines
+
+    if status == "done" and (delivered_hit or impact == "regression_risk"):
+        delivered_lines = [
+            line
+            for line in reach["changed_lines"]
             if any(
-                token in criterion.casefold()
-                for pair in rename_pairs
-                for token in _tokens(pair.old_name) | _tokens(pair.new_name)
+                item.get("path") in code.delivered_files
+                and item.get("name", "").split(".")[-1] in line
+                for item in reach["symbols"]
             )
         ]
-
-    if status == "done" and delivered_hit and evidence:
-        impact = "regression_risk"
-        reason = reason or "The pull request changes code this done task delivered."
-    elif other_open and open_hit and evidence:
+        if not delivered_lines:
+            delivered_lines = [line for line in reach["changed_lines"] if line.strip()][:3]
+        if not evidence and delivered_lines:
+            evidence = delivered_lines[:3]
+        if evidence:
+            impact = "regression_risk"
+            reason = reason or "The pull request changes code this done task delivered."
+            condition_lines = [
+                line
+                for line in reach["changed_lines"]
+                if line.lstrip().startswith(("if ", "elif ", "and ", "or ", "not "))
+                or " and not " in line
+            ]
+            if not affected:
+                affected = [
+                    criterion
+                    for criterion in task.acceptance_criteria
+                    if _tokens(criterion) & _tokens(" ".join(evidence))
+                    or (
+                        condition_lines
+                        and any(word in criterion.casefold() for word in ("only", " not ", "except", "exclude"))
+                    )
+                ]
+                kept_criteria = [
+                    {
+                        "criterion": criterion,
+                        "evidence_lines": (condition_lines or evidence)[:3],
+                        "how_affected": criterion,
+                        "cases": [],
+                    }
+                    for criterion in affected
+                ]
+                if condition_lines:
+                    evidence = condition_lines[:3]
+            if condition_lines:
+                narrowed = [
+                    criterion
+                    for criterion in task.acceptance_criteria
+                    if any(word in criterion.casefold() for word in ("only", " not ", "except", "exclude"))
+                ]
+                if narrowed:
+                    affected = narrowed
+                    evidence = condition_lines[:3]
+                    kept_criteria = [
+                        {
+                            "criterion": criterion,
+                            "evidence_lines": evidence,
+                            "how_affected": criterion,
+                            "cases": [],
+                        }
+                        for criterion in affected
+                    ]
+    elif conflict_facts:
         impact = "conflict_risk"
-        reason = reason or "An open pull request for this task edits the same code."
-    elif rename_pairs and impact in {"no_impact", "possibly_impacted", "behaviour_change"} and evidence:
+        semantic = next((fact for fact in conflict_facts if fact.kind == "semantic"), None)
+        reason = (semantic or conflict_facts[0]).detail
+        conflict_lines = [
+            line
+            for line in reach["changed_lines"]
+            if any(
+                marker and marker in line
+                for fact in conflict_facts
+                for marker in (*fact.evidence, fact.path)
+            )
+        ][:3]
+        if conflict_lines:
+            evidence = conflict_lines
+        if not affected and evidence:
+            names = {fact.evidence[0] for fact in conflict_facts if fact.evidence}
+            affected = [
+                criterion
+                for criterion in task.acceptance_criteria
+                if any(token in criterion.casefold() for token in _tokens(" ".join(names)))
+                or any(word in criterion.casefold() for word in ("existing", "reuse", "reuses"))
+            ]
+            kept_criteria = [
+                {
+                    "criterion": criterion,
+                    "evidence_lines": evidence,
+                    "how_affected": reason,
+                    "cases": [],
+                }
+                for criterion in affected
+            ]
+        if any(fact.kind == "semantic" for fact in conflict_facts):
+            affected = [criterion for criterion in affected if _uses_existing(criterion)]
+            kept_criteria = [item for item in kept_criteria if item["criterion"] in affected]
+            if not affected:
+                affected = [
+                    criterion
+                    for criterion in task.acceptance_criteria
+                    if _uses_existing(criterion)
+                ]
+                if affected and evidence:
+                    kept_criteria = [
+                        {
+                            "criterion": criterion,
+                            "evidence_lines": evidence,
+                            "how_affected": criterion,
+                            "cases": [],
+                        }
+                        for criterion in affected
+                    ]
+    elif (
+        rename_pairs
+        and impact in {"no_impact", "possibly_impacted", "behaviour_change"}
+        and evidence
+        and (
+            any(_uses_existing(criterion) for criterion in task.acceptance_criteria)
+            or any(
+                pair.old_name.casefold() in _task_text(task).casefold()
+                or pair.new_name.casefold() in _task_text(task).casefold()
+                for pair in rename_pairs
+            )
+        )
+    ):
         impact = "possibly_impacted"
         reason = reason or "The pull request renames or moves code this task refers to."
+        affected = [criterion for criterion in task.acceptance_criteria if _uses_existing(criterion)]
+        if affected:
+            kept_criteria = [
+                {
+                    "criterion": criterion,
+                    "evidence_lines": evidence,
+                    "how_affected": criterion,
+                    "cases": [],
+                }
+                for criterion in affected
+            ]
     elif status != "done" and not rename_pairs and impact != "implements_other_task":
         task_text = _task_text(task).casefold()
         hits = []
@@ -950,6 +1397,15 @@ def _apply_rules(
                     "A modified symbol changes behaviour this task's criteria rely on: "
                     + differently
                 )
+                kept_criteria = [
+                    {
+                        "criterion": criterion,
+                        "evidence_lines": lines,
+                        "how_affected": criterion,
+                        "cases": [],
+                    }
+                    for criterion in matched
+                ]
 
     modified = any(item.get("kind") == "modified" for item in reach["symbols"])
     if impact == "behaviour_change" and not modified:
@@ -972,9 +1428,48 @@ def _apply_rules(
         impact = "no_impact"
         reason = "No verbatim changed line from this pull request was cited."
         affected = []
-    elif impact not in {"no_impact", "possibly_impacted"} and not affected:
+    elif impact not in {"no_impact", "possibly_impacted", "conflict_risk"} and not affected:
         impact = "possibly_impacted"
         reason = "A changed line was cited, but no acceptance criterion of this task was named."
+    elif impact == "possibly_impacted" and rename_pairs and not any(
+        _uses_existing(criterion) for criterion in task.acceptance_criteria
+    ) and not any(
+        pair.old_name.casefold() in _task_text(task).casefold()
+        or pair.new_name.casefold() in _task_text(task).casefold()
+        for pair in rename_pairs
+    ):
+        impact = "no_impact"
+        reason = "The renamed code is not part of what this task requires."
+        affected = []
+        evidence = []
+    elif impact == "conflict_risk" and not conflict_facts:
+        impact = "no_impact" if not evidence else "possibly_impacted"
+        reason = "No textual or semantic conflict with this task's open pull request."
+
+    delivery = None
+    criteria_detail = kept_criteria
+    if impact == "implements_other_task":
+        criteria_detail, delivery = _delivery(task, kept_criteria, reach["changed_lines"])
+        affected = [item["criterion"] for item in criteria_detail if item.get("evidence_lines")]
+        uncovered = [
+            case["case"]
+            for item in criteria_detail
+            for case in item.get("cases") or []
+            if isinstance(case, dict) and case.get("covered") is False
+        ]
+        missing = [
+            item["criterion"]
+            for item in criteria_detail
+            if item.get("delivery") != "fully"
+        ]
+        if delivery == "partially":
+            detail = "; ".join(uncovered or missing)
+            prefix = "Largely implemented" if any(
+                item.get("delivery") == "fully" for item in criteria_detail
+            ) else "Partially implemented"
+            reason = f"{prefix}: {detail}. " + reason if detail else prefix + ". " + reason
+        elif delivery == "fully" and "fully" not in reason.casefold():
+            reason = "Fully implemented. " + reason
     elif impact == "behaviour_change" and (not expects or not differently):
         impact = "possibly_impacted"
         reason = (
@@ -985,7 +1480,7 @@ def _apply_rules(
     confidence = "high" if impact in {"no_impact", "regression_risk", "conflict_risk"} else "medium"
     if impact == "possibly_impacted":
         confidence = "medium"
-    return _row(
+    row = _row(
         task,
         repository=repository,
         impact_type=impact,
@@ -994,3 +1489,138 @@ def _apply_rules(
         affected=affected,
         evidence=evidence,
     )
+    row["delivery"] = delivery
+    row["criteria"] = criteria_detail
+    return row
+
+
+def _criteria_with_own_evidence(
+    task: TaskContext,
+    raw: dict[str, Any],
+    allowed: set[str],
+) -> list[dict[str, Any]]:
+    """Keep a criterion only when it has its own verbatim evidence and a reason."""
+    known = set(task.acceptance_criteria)
+    kept: list[dict[str, Any]] = []
+    for item in raw.get("criteria") or []:
+        if not isinstance(item, dict):
+            continue
+        criterion = str(item.get("criterion") or "")
+        how = str(item.get("how_affected") or "").strip()
+        lines = [
+            line
+            for line in item.get("evidence_lines") or []
+            if line in allowed or str(line).strip() in allowed
+        ]
+        if criterion in known and lines and how:
+            kept.append(
+                {
+                    "criterion": criterion,
+                    "evidence_lines": lines,
+                    "how_affected": how,
+                    "cases": item.get("cases") if isinstance(item.get("cases"), list) else [],
+                }
+            )
+    return kept
+
+
+def _criterion_line(criterion: str, lines: list[str]) -> str:
+    words = {
+        word
+        for word in re.findall(r"[a-z0-9]+", criterion.casefold())
+        if len(word) >= 4 and word not in {"that", "this", "with", "from", "each", "have"}
+    }
+    if len(words) < 2:
+        return ""
+    for line in lines:
+        line_words = set(re.findall(r"[a-z0-9]+", line.casefold()))
+        if len(words & line_words) >= 2:
+            return line
+    return ""
+
+
+def _uses_existing(criterion: str) -> bool:
+    text = criterion.casefold()
+    return any(word in text for word in ("existing", "reuse", "reuses", "rather than duplicat"))
+
+
+def _criterion_supported(item: dict[str, Any]) -> bool:
+    """The evidence or the stated effect must use the criterion's own words."""
+    criterion = str(item.get("criterion") or "")
+    blob = str(item.get("how_affected") or "") + " " + " ".join(item.get("evidence_lines") or [])
+    words = {
+        word
+        for word in re.findall(r"[a-z0-9]+", criterion.casefold())
+        if len(word) >= 4 and word not in _STOP
+    }
+    blob_words = set(re.findall(r"[a-z0-9]+", blob.casefold()))
+    return bool(words & blob_words) or _uses_existing(criterion)
+
+
+def _delivery(
+    task: TaskContext,
+    kept: list[dict[str, Any]],
+    changed_lines: list[str],
+) -> tuple[list[dict[str, Any]], str]:
+    """Mark each criterion fully or partially from the cases it names."""
+    by_criterion = {item["criterion"]: item for item in kept}
+    detailed: list[dict[str, Any]] = []
+    partial = False
+    for criterion in task.acceptance_criteria:
+        item = by_criterion.get(criterion) or {
+            "criterion": criterion,
+            "evidence_lines": [],
+            "how_affected": "",
+            "cases": [],
+        }
+        cases = criterion_cases(criterion)
+        judged = {
+            str(case.get("case") or ""): case
+            for case in item.get("cases") or []
+            if isinstance(case, dict)
+        }
+        checked = []
+        criterion_partial = False
+        for case in cases:
+            covered = case_covered(case, changed_lines)
+            judged_case = judged.get(case)
+            if judged_case is not None and judged_case.get("covered") is False:
+                covered = False
+            if not covered:
+                criterion_partial = True
+            checked.append(
+                {
+                    "case": case,
+                    "covered": covered,
+                    "evidence_line": case_line(case, changed_lines),
+                }
+            )
+        extras = extra_listed_values(cases, changed_lines)
+        if extras:
+            criterion_partial = True
+            checked.append(
+                {
+                    "case": "only the listed values",
+                    "covered": False,
+                    "evidence_line": case_line(extras[0], changed_lines) or extras[0],
+                }
+            )
+        if not cases:
+            delivered_line = _criterion_line(criterion, changed_lines)
+            if delivered_line and not item.get("evidence_lines"):
+                item = {**item, "evidence_lines": [delivered_line], "how_affected": criterion}
+            if not delivered_line and not item.get("evidence_lines"):
+                criterion_partial = True
+            checked = []
+        if criterion_partial:
+            partial = True
+        detailed.append(
+            {
+                **item,
+                "cases": checked or item.get("cases") or [],
+                "delivery": "partially" if criterion_partial else "fully",
+            }
+        )
+    if not detailed:
+        return kept, "partially"
+    return detailed, "partially" if partial else "fully"
