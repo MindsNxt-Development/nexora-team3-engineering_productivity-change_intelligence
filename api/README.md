@@ -162,6 +162,14 @@ source .venv/bin/activate
 pytest
 ```
 
+The cached scope replay in `tests/fixtures/scope_replay/` fails when a
+verdict, hunk role, fulfilment label, or cross-task finding changes. After a
+reviewed change, rewrite those expectations with:
+
+```bash
+PYTHONPATH=. .venv/bin/python scripts/update_scope_replay_expectations.py
+```
+
 ## Security notes
 
 - The PAT never appears in API responses.

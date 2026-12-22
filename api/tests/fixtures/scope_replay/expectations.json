@@ -1,0 +1,726 @@
+{
+  "leave-1": {
+    "cross_task_findings": [
+      {
+        "affected_criteria": [
+          "Inactive employees are excluded unless explicitly requested."
+        ],
+        "delivery": null,
+        "evidence": [
+          "    conflict = find_overlapping_request(store, employee_id, start_date, end_date)",
+          "            f\"({conflict.start_date.isoformat()} to {conflict.end_date.isoformat()})\"",
+          "def find_overlapping_request(",
+          "    find_overlapping_request,"
+        ],
+        "impact_type": "behaviour_change",
+        "severity": null,
+        "task_id": "team3:task:employee-directory-search"
+      },
+      {
+        "affected_criteria": [
+          "The statement lists each approved annual leave request with its dates and number of days."
+        ],
+        "delivery": null,
+        "evidence": [
+          "    conflict = find_overlapping_request(store, employee_id, start_date, end_date)",
+          "            f\"({conflict.start_date.isoformat()} to {conflict.end_date.isoformat()})\"",
+          "def find_overlapping_request(",
+          "    find_overlapping_request,"
+        ],
+        "impact_type": "behaviour_change",
+        "severity": null,
+        "task_id": "team3:task:leave-balance-statement"
+      },
+      {
+        "affected_criteria": [
+          "When a leave request is submitted, a notification message is generated for the employee's manager.",
+          "The message names the employee, the leave type, the dates and the number of working days.",
+          "The message includes the request id so the manager can act on it."
+        ],
+        "delivery": null,
+        "evidence": [
+          "    conflict = find_overlapping_request(store, employee_id, start_date, end_date)",
+          "            f\"({conflict.start_date.isoformat()} to {conflict.end_date.isoformat()})\"",
+          "def find_overlapping_request(",
+          "    find_overlapping_request,"
+        ],
+        "impact_type": "behaviour_change",
+        "severity": null,
+        "task_id": "team3:task:notify-manager-on-submission"
+      },
+      {
+        "affected_criteria": [
+          "Submitting such a request without a certificate reference is rejected with a clear error.",
+          "The certificate reference is stored on the request."
+        ],
+        "delivery": null,
+        "evidence": [
+          "        InvalidRequestError: If the employee is inactive or the dates are invalid."
+        ],
+        "impact_type": "conflict_risk",
+        "severity": "low",
+        "task_id": "team3:task:sick-leave-certificate"
+      }
+    ],
+    "fulfilment_labels": {
+      "req:ac:team2:task:prevent-overlapping-leave-requests:1": "delivered_by_pr",
+      "req:ac:team2:task:prevent-overlapping-leave-requests:2": "delivered_by_pr",
+      "req:ac:team2:task:prevent-overlapping-leave-requests:3": "delivered_by_pr",
+      "req:ac:team2:task:prevent-overlapping-leave-requests:4": "delivered_by_pr"
+    },
+    "hunk_roles": {
+      "leave/requests.py#1": "implements",
+      "leave/requests.py#2": "supports",
+      "leave/requests.py#3": "implements",
+      "leave/requests.py#4": "implements",
+      "tests/test_overlapping_requests.py#1": "test"
+    },
+    "scope_verdict": "in_scope"
+  },
+  "leave-2": {
+    "cross_task_findings": [
+      {
+        "affected_criteria": [
+          "The statement shows the employee's entitlement, used days, pending days and available days.",
+          "The statement lists each approved annual leave request with its dates and number of days."
+        ],
+        "delivery": null,
+        "evidence": [
+          "    for existing in store.requests_for_employee(",
+          "        if _periods_overlap(start_date, end_date, existing.start_date, existing.end_date):",
+          "def _periods_overlap(",
+          "    assert len(store.requests_for_employee(staff.carol.id)) == 1"
+        ],
+        "impact_type": "behaviour_change",
+        "severity": null,
+        "task_id": "team3:task:leave-balance-statement"
+      },
+      {
+        "affected_criteria": [
+          "When a leave request is submitted, a notification message is generated for the employee's manager.",
+          "The message names the employee, the leave type, the dates and the number of working days.",
+          "Employees without a manager do not produce a manager notification.",
+          "The message includes the request id so the manager can act on it."
+        ],
+        "delivery": null,
+        "evidence": [
+          "    for existing in store.requests_for_employee(",
+          "        if _periods_overlap(start_date, end_date, existing.start_date, existing.end_date):",
+          "def _periods_overlap(",
+          "    assert len(store.requests_for_employee(staff.carol.id)) == 1"
+        ],
+        "impact_type": "behaviour_change",
+        "severity": null,
+        "task_id": "team3:task:notify-manager-on-submission"
+      },
+      {
+        "affected_criteria": [
+          "Submitting such a request without a certificate reference is rejected with a clear error.",
+          "The certificate reference is stored on the request."
+        ],
+        "delivery": null,
+        "evidence": [
+          "import csv"
+        ],
+        "impact_type": "conflict_risk",
+        "severity": "low",
+        "task_id": "team3:task:sick-leave-certificate"
+      }
+    ],
+    "fulfilment_labels": {
+      "req:ac:team2:task:prevent-overlapping-leave-requests:1": "delivered_by_pr",
+      "req:ac:team2:task:prevent-overlapping-leave-requests:2": "delivered_by_pr",
+      "req:ac:team2:task:prevent-overlapping-leave-requests:3": "delivered_by_pr",
+      "req:ac:team2:task:prevent-overlapping-leave-requests:4": "delivered_by_pr"
+    },
+    "hunk_roles": {
+      "leave/calendar.py#1": "unrelated",
+      "leave/calendar.py#2": "unrelated",
+      "leave/requests.py#1": "supports",
+      "leave/requests.py#2": "implements",
+      "leave/requests.py#3": "implements",
+      "tests/test_holiday_import.py#1": "test",
+      "tests/test_submit_conflicts.py#1": "test"
+    },
+    "scope_verdict": "partially_in_scope"
+  },
+  "leave-3": {
+    "cross_task_findings": [],
+    "fulfilment_labels": {
+      "req:ac:team2:task:prevent-overlapping-leave-requests:1": "not_delivered",
+      "req:ac:team2:task:prevent-overlapping-leave-requests:2": "not_delivered",
+      "req:ac:team2:task:prevent-overlapping-leave-requests:3": "not_delivered",
+      "req:ac:team2:task:prevent-overlapping-leave-requests:4": "not_delivered"
+    },
+    "hunk_roles": {
+      "leave/reports.py#1": "unrelated",
+      "leave/reports.py#2": "unrelated",
+      "tests/test_team_absences.py#1": "test"
+    },
+    "scope_verdict": "out_of_scope"
+  },
+  "leave-4": {
+    "cross_task_findings": [
+      {
+        "affected_criteria": [
+          "The statement shows the employee's entitlement, used days, pending days and available days.",
+          "The statement lists each approved annual leave request with its dates and number of days."
+        ],
+        "delivery": null,
+        "evidence": [
+          "            or the employee already has approved leave on any of the dates.",
+          "    approved = store.requests_for_employee(employee_id, [RequestStatus.APPROVED])",
+          "    if any(r.start_date <= end_date and start_date <= r.end_date for r in approved):",
+          "    assert store.requests_for_employee(staff.bob.id) == [approved]"
+        ],
+        "impact_type": "behaviour_change",
+        "severity": null,
+        "task_id": "team3:task:leave-balance-statement"
+      },
+      {
+        "affected_criteria": [
+          "When a leave request is submitted, a notification message is generated for the employee's manager.",
+          "The message names the employee, the leave type, the dates and the number of working days.",
+          "Employees without a manager do not produce a manager notification.",
+          "The message includes the request id so the manager can act on it."
+        ],
+        "delivery": null,
+        "evidence": [
+          "            or the employee already has approved leave on any of the dates.",
+          "    approved = store.requests_for_employee(employee_id, [RequestStatus.APPROVED])",
+          "    if any(r.start_date <= end_date and start_date <= r.end_date for r in approved):",
+          "    assert store.requests_for_employee(staff.bob.id) == [approved]"
+        ],
+        "impact_type": "behaviour_change",
+        "severity": null,
+        "task_id": "team3:task:notify-manager-on-submission"
+      },
+      {
+        "affected_criteria": [
+          "Submitting such a request without a certificate reference is rejected with a clear error.",
+          "The certificate reference is stored on the request."
+        ],
+        "delivery": null,
+        "evidence": [
+          "        InvalidRequestError: If the employee is inactive or the dates are invalid."
+        ],
+        "impact_type": "conflict_risk",
+        "severity": "low",
+        "task_id": "team3:task:sick-leave-certificate"
+      }
+    ],
+    "fulfilment_labels": {
+      "req:ac:team2:task:prevent-overlapping-leave-requests:1": "partially_delivered",
+      "req:ac:team2:task:prevent-overlapping-leave-requests:2": "delivered_by_pr",
+      "req:ac:team2:task:prevent-overlapping-leave-requests:3": "not_delivered",
+      "req:ac:team2:task:prevent-overlapping-leave-requests:4": "delivered_by_pr"
+    },
+    "hunk_roles": {
+      "leave/requests.py#1": "supports",
+      "leave/requests.py#2": "implements",
+      "tests/test_approved_overlap.py#1": "test"
+    },
+    "scope_verdict": "in_scope"
+  },
+  "leave-5": {
+    "cross_task_findings": [
+      {
+        "affected_criteria": [
+          "The statement shows the employee's entitlement, used days, pending days and available days.",
+          "Carried-forward days are shown separately from the base entitlement."
+        ],
+        "delivery": null,
+        "evidence": [
+          "    working_days: float"
+        ],
+        "impact_type": "possibly_impacted",
+        "severity": null,
+        "task_id": "team3:task:leave-balance-statement"
+      }
+    ],
+    "fulfilment_labels": {
+      "req:ac:team3:task:half-day-leave:1": "delivered_by_pr",
+      "req:ac:team3:task:half-day-leave:2": "delivered_by_pr",
+      "req:ac:team3:task:half-day-leave:3": "delivered_by_pr",
+      "req:ac:team3:task:half-day-leave:4": "delivered_by_pr"
+    },
+    "hunk_roles": {
+      "leave/half_day.py#1": "implements",
+      "leave/models.py#1": "supports",
+      "tests/test_half_day.py#1": "test"
+    },
+    "scope_verdict": "in_scope"
+  },
+  "leave-6": {
+    "cross_task_findings": [
+      {
+        "affected_criteria": [
+          "Submitting a leave request whose dates overlap an existing pending or approved request of the same employee is rejected.",
+          "Rejected or cancelled requests do not block new requests for the same dates.",
+          "The error message names the conflicting request id.",
+          "Back-to-back requests (one ends the day before the next starts) are allowed."
+        ],
+        "delivery": null,
+        "evidence": [
+          "from leave.requests import submit_request",
+          "        submit_request(",
+          "    request = submit_request("
+        ],
+        "impact_type": "conflict_risk",
+        "severity": "low",
+        "task_id": "team2:task:prevent-overlapping-leave-requests"
+      },
+      {
+        "affected_criteria": [
+          "When a leave request is submitted, a notification message is generated for the employee's manager.",
+          "The message names the employee, the leave type, the dates and the number of working days.",
+          "Employees without a manager do not produce a manager notification.",
+          "The message includes the request id so the manager can act on it."
+        ],
+        "delivery": "fully",
+        "evidence": [
+          "        request.manager_message = manager_submission_message(request, employee, manager)",
+          "        f\"{employee.name} submitted {request.leave_type} leave \"",
+          "        f\"for {period} ({request.working_days} working day(s)). \"",
+          "    if employee.manager_id is None:",
+          "        request.manager_message = None",
+          "        f\"Request id: {request.id}.\""
+        ],
+        "impact_type": "implements_other_task",
+        "severity": null,
+        "task_id": "team3:task:notify-manager-on-submission"
+      }
+    ],
+    "fulfilment_labels": {
+      "req:ac:team3:task:sick-leave-certificate:1": "delivered_by_pr",
+      "req:ac:team3:task:sick-leave-certificate:2": "delivered_by_pr",
+      "req:ac:team3:task:sick-leave-certificate:3": "delivered_by_pr",
+      "req:ac:team3:task:sick-leave-certificate:4": "delivered_by_pr"
+    },
+    "hunk_roles": {
+      "leave/models.py#1": "implements",
+      "leave/notifications.py#1": "unrelated",
+      "leave/requests.py#1": "unrelated",
+      "leave/requests.py#2": "implements",
+      "leave/requests.py#3": "implements",
+      "leave/requests.py#4": "implements",
+      "tests/test_certificate_and_manager_notice.py#1": "test"
+    },
+    "scope_verdict": "partially_in_scope"
+  },
+  "leave-7": {
+    "cross_task_findings": [
+      {
+        "affected_criteria": [
+          "The statement shows the employee's entitlement, used days, pending days and available days.",
+          "Carried-forward days are shown separately from the base entitlement.",
+          "The statement lists each approved annual leave request with its dates and number of days.",
+          "Available days equal entitlement plus carried-forward days minus used days minus pending days."
+        ],
+        "delivery": "partially",
+        "evidence": [
+          "    return {",
+          "        \"entitlement\": entitlement,",
+          "        \"carried_forward\": carried,",
+          "        \"used\": used,",
+          "        \"approved_requests\": [",
+          "            {",
+          "                \"start_date\": request.start_date,",
+          "                \"end_date\": request.end_date,",
+          "                \"days\": request.working_days,",
+          "    }",
+          "            for request in approved",
+          "        ],",
+          "        \"available\": entitlement + carried - used,",
+          "    }",
+          "        \"carried_forward\": carried,",
+          "        \"approved_requests\": [",
+          "            {",
+          "                \"start_date\": request.start_date,",
+          "                \"end_date\": request.end_date,",
+          "                \"days\": request.working_days,",
+          "    }",
+          "            for request in approved",
+          "        ],",
+          "        \"available\": entitlement + carried - used,"
+        ],
+        "impact_type": "implements_other_task",
+        "severity": null,
+        "task_id": "team3:task:leave-balance-statement"
+      }
+    ],
+    "fulfilment_labels": {
+      "req:ac:team3:task:carry-forward-annual-leave:1": "delivered_by_pr",
+      "req:ac:team3:task:carry-forward-annual-leave:2": "delivered_by_pr",
+      "req:ac:team3:task:carry-forward-annual-leave:3": "delivered_by_pr",
+      "req:ac:team3:task:carry-forward-annual-leave:4": "delivered_by_pr"
+    },
+    "hunk_roles": {
+      "leave/balances.py#1": "supports",
+      "leave/balances.py#2": "unrelated",
+      "leave/balances.py#3": "supports",
+      "leave/balances.py#4": "implements",
+      "leave/balances.py#5": "unrelated",
+      "tests/test_carry_forward.py#1": "test",
+      "tests/test_carry_forward.py#2": "test",
+      "tests/test_carry_forward.py#3": "test",
+      "tests/test_carry_forward.py#4": "test"
+    },
+    "scope_verdict": "partially_in_scope"
+  },
+  "library-A1T": {
+    "cross_task_findings": [],
+    "fulfilment_labels": {
+      "req:ac:team2:task:enforce-member-borrowing-limits:1": "delivered_by_pr",
+      "req:ac:team2:task:enforce-member-borrowing-limits:2": "delivered_by_pr",
+      "req:ac:team2:task:enforce-member-borrowing-limits:3": "delivered_by_pr",
+      "req:ac:team2:task:enforce-member-borrowing-limits:4": "already_on_base"
+    },
+    "hunk_roles": {
+      "app/loans.py#1": "implements",
+      "app/loans.py#2": "implements",
+      "app/loans.py#3": "supports",
+      "app/loans.py#4": "implements",
+      "app/loans.py#5": "supports"
+    },
+    "scope_verdict": "in_scope"
+  },
+  "library-A2T": {
+    "cross_task_findings": [
+      {
+        "affected_criteria": [
+          "A single query returns books whose title or author contains the query.",
+          "Matching is case-insensitive.",
+          "Partial matches are supported (e.g. \"hob\" finds \"The Hobbit\").",
+          "A blank or missing query is rejected with a validation error.",
+          "A query with no matches returns an empty list."
+        ],
+        "delivery": "partially",
+        "evidence": [
+          "    rows = conn.execute(",
+          "        SELECT id, title, author, total_copies, available_copies",
+          "        FROM books",
+          "        WHERE LOWER(title) LIKE LOWER(?)",
+          "           OR LOWER(author) LIKE LOWER(?)",
+          "        ORDER BY id",
+          "        \"\"\",",
+          "        (pattern, pattern),",
+          "    ).fetchall()",
+          "    return [_row_to_book(row) for row in rows]",
+          "    matches = search_books_by_query(conn, \"hobbit\")",
+          "    assert len(matches) == 1",
+          "    assert matches[0][\"title\"] == \"The Hobbit\"",
+          "    matches = search_books_by_query(conn, \"herbert\")",
+          "    assert matches[0][\"author\"] == \"Frank Herbert\"",
+          "        WHERE LOWER(title) LIKE LOWER(?)",
+          "           OR LOWER(author) LIKE LOWER(?)",
+          "def test_search_by_query_is_case_insensitive(conn: sqlite3.Connection) -> None:",
+          "    by_title = search_books_by_query(conn, \"CLEAN\")",
+          "    by_author = search_books_by_query(conn, \"martin\")",
+          "    assert len(by_title) == 1",
+          "    assert by_title[0][\"title\"] == \"Clean Code\"",
+          "    assert len(by_author) == 1",
+          "    assert by_author[0][\"author\"] == \"Robert Martin\"",
+          "    pattern = f\"%{query.strip()}%\"",
+          "    matches = search_books_by_query(conn, \"hobbit\")",
+          "    assert len(matches) == 1",
+          "    assert matches[0][\"title\"] == \"The Hobbit\"",
+          "    if not query or not str(query).strip():",
+          "        raise InvalidBookError(\"A search query is required.\")",
+          "def test_search_by_query_rejects_blank_query(conn: sqlite3.Connection) -> None:",
+          "    with pytest.raises(InvalidBookError, match=\"query\"):",
+          "        search_books_by_query(conn, \"   \")",
+          "def test_search_by_query_returns_no_results(conn: sqlite3.Connection) -> None:",
+          "    matches = search_books_by_query(conn, \"unrelated-term\")",
+          "    assert matches == []"
+        ],
+        "impact_type": "implements_other_task",
+        "severity": null,
+        "task_id": "team2:task:catalogue-search-by-title-or-author"
+      }
+    ],
+    "fulfilment_labels": {
+      "req:ac:team2:task:enforce-member-borrowing-limits:1": "not_delivered",
+      "req:ac:team2:task:enforce-member-borrowing-limits:2": "not_delivered",
+      "req:ac:team2:task:enforce-member-borrowing-limits:3": "not_delivered",
+      "req:ac:team2:task:enforce-member-borrowing-limits:4": "already_on_base"
+    },
+    "hunk_roles": {
+      "app/books.py#1": "unrelated",
+      "tests/test_books.py#1": "test",
+      "tests/test_books.py#2": "test"
+    },
+    "scope_verdict": "out_of_scope"
+  },
+  "library-A3": {
+    "cross_task_findings": [],
+    "fulfilment_labels": {
+      "req:ac:team2:task:enforce-member-borrowing-limits:1": "delivered_by_pr",
+      "req:ac:team2:task:enforce-member-borrowing-limits:2": "delivered_by_pr",
+      "req:ac:team2:task:enforce-member-borrowing-limits:3": "delivered_by_pr",
+      "req:ac:team2:task:enforce-member-borrowing-limits:4": "already_on_base"
+    },
+    "hunk_roles": {
+      "app/loans.py#1": "supports",
+      "app/loans.py#2": "implements",
+      "app/loans.py#3": "implements",
+      "app/notifications.py#1": "unrelated",
+      "tests/test_loans.py#1": "test",
+      "tests/test_loans.py#2": "test"
+    },
+    "scope_verdict": "partially_in_scope"
+  },
+  "library-A4": {
+    "cross_task_findings": [],
+    "fulfilment_labels": {
+      "req:ac:team2:task:enforce-member-borrowing-limits:1": "not_delivered",
+      "req:ac:team2:task:enforce-member-borrowing-limits:2": "not_delivered",
+      "req:ac:team2:task:enforce-member-borrowing-limits:3": "not_delivered",
+      "req:ac:team2:task:enforce-member-borrowing-limits:4": "already_on_base"
+    },
+    "hunk_roles": {
+      "app/loans.py#1": "unrelated",
+      "app/loans.py#2": "unrelated",
+      "tests/test_loans.py#1": "test",
+      "tests/test_loans.py#2": "test"
+    },
+    "scope_verdict": "out_of_scope"
+  },
+  "library-B2": {
+    "cross_task_findings": [],
+    "fulfilment_labels": {
+      "req:ac:team2:task:catalogue-search-by-title-or-author:1": "delivered_by_pr",
+      "req:ac:team2:task:catalogue-search-by-title-or-author:2": "delivered_by_pr",
+      "req:ac:team2:task:catalogue-search-by-title-or-author:3": "delivered_by_pr",
+      "req:ac:team2:task:catalogue-search-by-title-or-author:4": "delivered_by_pr",
+      "req:ac:team2:task:catalogue-search-by-title-or-author:5": "delivered_by_pr"
+    },
+    "hunk_roles": {
+      "app/books.py#1": "implements",
+      "tests/test_books.py#1": "test",
+      "tests/test_books.py#2": "test"
+    },
+    "scope_verdict": "in_scope"
+  },
+  "ticketing-1": {
+    "cross_task_findings": [],
+    "fulfilment_labels": {
+      "req:ac:team2:task:auto-escalate-overdue-tickets:1": "delivered_by_pr",
+      "req:ac:team2:task:auto-escalate-overdue-tickets:2": "delivered_by_pr",
+      "req:ac:team2:task:auto-escalate-overdue-tickets:3": "delivered_by_pr",
+      "req:ac:team2:task:auto-escalate-overdue-tickets:4": "delivered_by_pr",
+      "req:ac:team2:task:auto-escalate-overdue-tickets:5": "delivered_by_pr"
+    },
+    "hunk_roles": {
+      "README.md#1": "supports",
+      "tests/test_escalation.py#1": "test",
+      "ticketing/escalation.py#1": "implements",
+      "ticketing/escalation.py#2": "implements"
+    },
+    "scope_verdict": "in_scope"
+  },
+  "ticketing-2": {
+    "cross_task_findings": [
+      {
+        "affected_criteria": [
+          "Uses the existing SLA deadline and breach calculations so numbers match other reports."
+        ],
+        "delivery": null,
+        "evidence": [
+          "from ticketing.sla import SLA_HOURS, is_sla_breached, sla_deadline, sla_hours, time_remaining",
+          "from ticketing.sla import compute_sla_deadline, has_breached_sla, sla_hours, time_remaining",
+          "    assert sla_deadline(ticket(priority)) == CREATED + timedelta(hours=hours)"
+        ],
+        "impact_type": "conflict_risk",
+        "severity": null,
+        "task_id": "team2:task:sla-breach-dashboard"
+      }
+    ],
+    "fulfilment_labels": {
+      "req:ac:team2:task:auto-escalate-overdue-tickets:1": "not_delivered",
+      "req:ac:team2:task:auto-escalate-overdue-tickets:2": "not_delivered",
+      "req:ac:team2:task:auto-escalate-overdue-tickets:3": "not_delivered",
+      "req:ac:team2:task:auto-escalate-overdue-tickets:4": "not_delivered",
+      "req:ac:team2:task:auto-escalate-overdue-tickets:5": "partially_delivered"
+    },
+    "hunk_roles": {
+      "README.md#1": "unrelated",
+      "tests/test_sla.py#1": "test",
+      "tests/test_sla.py#2": "test",
+      "tests/test_sla.py#3": "test",
+      "ticketing/config/__init__.py#1": "unrelated",
+      "ticketing/config/sla_policy.py#1": "unrelated",
+      "ticketing/notifications.py#1": "unrelated",
+      "ticketing/notifications.py#2": "unrelated",
+      "ticketing/reports.py#1": "unrelated",
+      "ticketing/reports.py#2": "unrelated",
+      "ticketing/sla.py#1": "unrelated",
+      "ticketing/sla.py#2": "unrelated",
+      "ticketing/sla.py#3": "unrelated"
+    },
+    "scope_verdict": "out_of_scope"
+  },
+  "ticketing-3": {
+    "cross_task_findings": [],
+    "fulfilment_labels": {
+      "req:ac:team2:task:auto-escalate-overdue-tickets:1": "delivered_by_pr",
+      "req:ac:team2:task:auto-escalate-overdue-tickets:2": "delivered_by_pr",
+      "req:ac:team2:task:auto-escalate-overdue-tickets:3": "not_delivered",
+      "req:ac:team2:task:auto-escalate-overdue-tickets:4": "delivered_by_pr",
+      "req:ac:team2:task:auto-escalate-overdue-tickets:5": "delivered_by_pr"
+    },
+    "hunk_roles": {
+      "tests/test_escalation.py#1": "test",
+      "ticketing/escalation.py#1": "implements",
+      "ticketing/escalation.py#2": "implements"
+    },
+    "scope_verdict": "in_scope"
+  },
+  "ticketing-4": {
+    "cross_task_findings": [
+      {
+        "affected_criteria": [
+          "Export produces a CSV with a header row: id, title, priority, status, team, assignee, created_at.",
+          "Rows appear in the order the tickets were given.",
+          "Values containing commas or quotes are escaped correctly.",
+          "Optional fields that are not set are exported as empty values."
+        ],
+        "delivery": "partially",
+        "evidence": [
+          "CSV_COLUMNS: tuple[str, ...] = (",
+          "    \"id\",",
+          "    \"title\",",
+          "    \"priority\",",
+          "    \"status\",",
+          "    \"team_id\",",
+          "    \"assignee_id\",",
+          "    \"created_at\",",
+          "    \"first_response_at\",",
+          "    \"escalated_at\",",
+          "    \"tags\",",
+          ")",
+          "def export_tickets_csv(tickets: Iterable[Ticket]) -> str:",
+          "    writer = csv.DictWriter(buffer, fieldnames=CSV_COLUMNS, lineterminator=\"\\n\")",
+          "    writer.writeheader()",
+          "def test_empty_export_has_only_header():",
+          "    assert export_tickets_csv([]) == \",\".join(CSV_COLUMNS) + \"\\n\"",
+          "def export_tickets_csv(tickets: Iterable[Ticket]) -> str:",
+          "    for ticket in tickets:",
+          "        writer.writerow(ticket_to_row(ticket))",
+          "def test_export_rows_in_given_order(store, clock, org):",
+          "    rows = parse(export_tickets_csv([second, first]))",
+          "    assert [r[\"title\"] for r in rows] == [\"Second\", \"First\"]",
+          "def test_values_with_commas_and_quotes_are_escaped(store, clock, org):",
+          "    assert '\"Error \"\"E42\"\", retry fails\"' in text",
+          "    assert parse(text)[0][\"title\"] == 'Error \"E42\", retry fails'",
+          "def ticket_to_row(ticket: Ticket) -> dict[str, str]:",
+          "    return {",
+          "        \"assignee_id\": \"\" if ticket.assignee_id is None else str(ticket.assignee_id),",
+          "        \"first_response_at\": _format_time(ticket.first_response_at),",
+          "        \"escalated_at\": _format_time(ticket.escalated_at),",
+          "def _format_time(value: datetime | None) -> str:",
+          "    return \"\" if value is None else value.isoformat()",
+          "def test_optional_fields_render_empty_until_set(store, clock, org):",
+          "    assert row[\"assignee_id\"] == \"\"",
+          "    assert row[\"first_response_at\"] == \"\"",
+          "    assert row[\"escalated_at\"] == \"\""
+        ],
+        "impact_type": "implements_other_task",
+        "severity": null,
+        "task_id": "team2:task:export-tickets-csv"
+      }
+    ],
+    "fulfilment_labels": {
+      "req:ac:team2:task:auto-escalate-overdue-tickets:1": "partially_delivered",
+      "req:ac:team2:task:auto-escalate-overdue-tickets:2": "delivered_by_pr",
+      "req:ac:team2:task:auto-escalate-overdue-tickets:3": "delivered_by_pr",
+      "req:ac:team2:task:auto-escalate-overdue-tickets:4": "delivered_by_pr",
+      "req:ac:team2:task:auto-escalate-overdue-tickets:5": "delivered_by_pr"
+    },
+    "hunk_roles": {
+      "tests/test_escalation.py#1": "test",
+      "tests/test_export.py#1": "test",
+      "ticketing/escalation.py#1": "implements",
+      "ticketing/export.py#1": "unrelated",
+      "ticketing/export.py#2": "unrelated",
+      "ticketing/export.py#3": "unrelated"
+    },
+    "scope_verdict": "partially_in_scope"
+  },
+  "ticketing-5": {
+    "cross_task_findings": [
+      {
+        "affected_criteria": [
+          "Every #hashtag in the subject is added to the ticket as a tag, exactly as written.",
+          "An email with any number of hashtags is imported without errors."
+        ],
+        "delivery": null,
+        "evidence": [
+          "    validate_tags,",
+          "def test_validate_tags_dedupes_sorts_and_drops_blanks():",
+          "    assert validate_tags([\"vip\", \"Billing\", \"VIP\", \"  \", \"\"]) == [\"billing\", \"vip\"]",
+          "def test_validate_tags_enforces_limit():"
+        ],
+        "impact_type": "behaviour_change",
+        "severity": null,
+        "task_id": "team2:task:bulk-import-email-tickets"
+      },
+      {
+        "affected_criteria": [
+          "Agents can add and remove tags on a ticket.",
+          "Tags are normalised (trimmed, lower-case) and validated.",
+          "Tickets can be listed by tag.",
+          "A report shows how often each tag is used."
+        ],
+        "delivery": "fully",
+        "evidence": [
+          "def add_tag(",
+          "def remove_tag(",
+          "def normalize_tag(tag: str) -> str:",
+          "def validate_tag(tag: str) -> str:",
+          "def tickets_by_tag(",
+          "class TagUsage:",
+          "def tag_usage(store: TicketStore, *, limit: int | None = None) -> list[TagUsage]:"
+        ],
+        "impact_type": "implements_other_task",
+        "severity": null,
+        "task_id": "team2:task:ticket-tagging"
+      }
+    ],
+    "fulfilment_labels": {
+      "req:ac:team2:task:auto-escalate-overdue-tickets:1": "delivered_by_pr",
+      "req:ac:team2:task:auto-escalate-overdue-tickets:2": "delivered_by_pr",
+      "req:ac:team2:task:auto-escalate-overdue-tickets:3": "delivered_by_pr",
+      "req:ac:team2:task:auto-escalate-overdue-tickets:4": "delivered_by_pr",
+      "req:ac:team2:task:auto-escalate-overdue-tickets:5": "delivered_by_pr"
+    },
+    "hunk_roles": {
+      "README.md#1": "supports",
+      "tests/test_escalation.py#1": "test",
+      "tests/test_notifications.py#1": "test",
+      "tests/test_notifications.py#2": "test",
+      "tests/test_reports.py#1": "test",
+      "tests/test_reports.py#2": "test",
+      "tests/test_tags.py#1": "test",
+      "ticketing/escalation.py#1": "implements",
+      "ticketing/escalation.py#2": "implements",
+      "ticketing/escalation.py#3": "implements",
+      "ticketing/escalation.py#4": "implements",
+      "ticketing/escalation.py#5": "implements",
+      "ticketing/notifications.py#1": "unrelated",
+      "ticketing/reports.py#1": "unrelated",
+      "ticketing/reports.py#2": "unrelated",
+      "ticketing/reports.py#3": "unrelated",
+      "ticketing/tags.py#1": "unrelated",
+      "ticketing/tags.py#2": "unrelated",
+      "ticketing/tags.py#3": "unrelated",
+      "ticketing/tags.py#4": "unrelated",
+      "ticketing/tags.py#5": "unrelated",
+      "ticketing/tags.py#6": "unrelated",
+      "ticketing/tickets.py#1": "unrelated",
+      "ticketing/tickets.py#2": "unrelated",
+      "ticketing/tickets.py#3": "unrelated"
+    },
+    "scope_verdict": "partially_in_scope"
+  }
+}
