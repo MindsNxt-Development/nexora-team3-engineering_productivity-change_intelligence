@@ -9,11 +9,17 @@ import pytest
 from app.change_intelligence.analysis.cross_task_cases import case_covered, criterion_cases
 from app.change_intelligence.analysis.cross_task_cases import extra_listed_values
 from app.change_intelligence.analysis.cross_task_conflict import (
+    ConflictFact,
     PullPatch,
+    conflict_severity,
     merge_file_conflict,
     patch_conflicts,
     ranges_touch,
     semantic_conflicts,
+)
+from app.change_intelligence.analysis.cross_task_impact import (
+    _relabel_hunks_that_implement_another_task,
+    _type_change_impact,
 )
 from app.change_intelligence.analysis.cross_task_facts import (
     behaviour_facts,
@@ -27,6 +33,7 @@ from app.change_intelligence.analysis.cross_task_impact import (
     assess_cross_task_impact,
     clear_cross_task_cache,
 )
+from app.change_intelligence.schemas.semantic_scope import ScopeDecisionRecord
 from app.change_intelligence.analysis.cross_task_status import normalise_status, status_sets
 from app.change_intelligence.providers.task_links import (
     parse_pull_request_refs,
@@ -480,4 +487,256 @@ async def test_duplicate_task_id_and_other_repository_are_reported(monkeypatch: 
     assert "team2:task:dup" not in by_id
     assert by_id["team2:task:elsewhere"]["impact_type"] == "no_impact"
     assert by_id["team2:task:elsewhere"]["reason"] == "different repository"
+    assert any("every loaded board" in note for note in result["cross_task_notes"])
     get_settings.cache_clear()
+
+
+def test_body_edits_in_the_same_function_are_a_same_symbol_conflict() -> None:
+    left = PullPatch(
+        "requests.py",
+        "@@ -10,3 +10,5 @@ def submit_request(store, request):\n"
+        "     store.save(request)\n"
+        "+    if request.flag:\n"
+        "+        return None\n",
+    )
+    right = PullPatch(
+        "requests.py",
+        "@@ -10,3 +10,5 @@ def submit_request(store, request):\n"
+        "     store.save(request)\n"
+        "+    if request.other:\n"
+        "+        return None\n",
+    )
+    facts = patch_conflicts([left], [right])
+    same = [fact for fact in facts if fact.kind == "same_symbol"]
+    assert any("submit_request" in fact.detail for fact in same)
+    assert any("submit_request" in fact.evidence for fact in same)
+    assert conflict_severity(same) == "low"
+
+
+def test_class_field_edits_are_not_the_same_function() -> None:
+    left = PullPatch(
+        "models.py",
+        "@@ -4,3 +4,4 @@ class LeaveRequest:\n"
+        "-    working_days: int\n"
+        "+    working_days: float\n"
+        "+    half_day: str | None = None\n",
+    )
+    right = PullPatch(
+        "models.py",
+        "@@ -6,2 +6,3 @@ class LeaveRequest:\n"
+        "     status: str\n"
+        "+    certificate_ref: str | None = None\n",
+    )
+    facts = [fact for fact in patch_conflicts([left], [right]) if fact.kind == "same_symbol"]
+    assert facts == []
+
+
+def test_inserting_a_new_function_does_not_edit_the_function_above_it() -> None:
+    inserted = PullPatch(
+        "reports.py",
+        "@@ -4,2 +4,5 @@ def first():\n"
+        "     return 1\n"
+        "+\n"
+        "+def second():\n"
+        "+    return 2\n",
+    )
+    other = PullPatch(
+        "reports.py",
+        "@@ -4,2 +4,3 @@ def first():\n"
+        "     return 1\n"
+        "+    return 3\n",
+    )
+    facts = [fact for fact in patch_conflicts([inserted], [other]) if fact.kind == "same_symbol"]
+    assert facts == []
+
+
+def test_conflict_severity_is_high_for_textual_and_semantic_facts() -> None:
+    textual = ConflictFact("textual", "a.py", "merge conflict", ("x",))
+    semantic = ConflictFact("semantic", "a.py", "name still used", ("old",))
+    same = ConflictFact("same_symbol", "a.py", "Both pull requests edit submit_request.", ("submit_request",))
+    assert conflict_severity([textual]) == "high"
+    assert conflict_severity([semantic]) == "high"
+    assert conflict_severity([same]) == "low"
+    assert conflict_severity([same, textual]) == "high"
+
+
+def test_annotation_comma_is_not_a_type_change() -> None:
+    task = _task(
+        task_id="team3:task:statement",
+        acceptance_criteria=["The statement shows used days."],
+        description="Show the balance statement.",
+    )
+    unchanged = _type_change_impact(
+        task,
+        {
+            "changed_lines": ["    store: LeaveStore,", "    store: LeaveStore"],
+            "removed_lines": [],
+            "added_lines_changed": ["    store: LeaveStore,", "    store: LeaveStore"],
+            "files": {"models.py"},
+        },
+        CodeMap(files={"models.py"}),
+    )
+    changed = _type_change_impact(
+        task,
+        {
+            "changed_lines": ["    working_days: int", "    working_days: float"],
+            "removed_lines": ["    working_days: int"],
+            "added_lines_changed": ["    working_days: float"],
+            "files": {"models.py"},
+        },
+        CodeMap(files={"models.py"}),
+    )
+    assert unchanged is None
+    assert changed is not None
+    assert "working_days" in changed["reason"]
+
+
+def test_cited_line_matches_changed_line_despite_indent() -> None:
+    from app.change_intelligence.analysis.cross_task_impact import _canonical_changed_line
+
+    allowed = {'        "available": entitlement + carried - used,'}
+    assert (
+        _canonical_changed_line('"available": entitlement + carried - used,', allowed)
+        == '        "available": entitlement + carried - used,'
+    )
+
+
+def test_missing_behaviour_makes_other_task_delivery_partial() -> None:
+    criteria = [
+        "The statement shows entitlement, used, pending and available.",
+        "Carried-forward days are listed separately.",
+        "Approved annual requests are listed.",
+        "Available equals entitlement plus carried-forward minus used minus pending.",
+    ]
+    task = _task(acceptance_criteria=criteria)
+    lines = [
+        "def balance_statement(store, employee_id):",
+        "    return entitlement, used, available",
+    ]
+    row = _apply_rules(
+        task,
+        {
+            "impact_type": "implements_other_task",
+            "reason": "Fully implemented, but pending days are missing.",
+            "criteria": [
+                {
+                    "criterion": criteria[0],
+                    "evidence_lines": [lines[1]],
+                    "how_affected": "The statement is shown, and pending days are missing.",
+                    "missing_behaviour": ["pending days"],
+                    "cases": [],
+                },
+                {
+                    "criterion": criteria[1],
+                    "evidence_lines": [lines[1]],
+                    "how_affected": "Carried-forward days are listed separately.",
+                    "cases": [],
+                },
+                {
+                    "criterion": criteria[2],
+                    "evidence_lines": [lines[1]],
+                    "how_affected": "Approved annual requests are listed.",
+                    "cases": [],
+                },
+                {
+                    "criterion": criteria[3],
+                    "evidence_lines": [lines[1]],
+                    "how_affected": "Available is computed, and pending days are missing.",
+                    "missing_behaviour": ["pending days"],
+                    "cases": [],
+                },
+            ],
+        },
+        status="to_do",
+        repository="acme/app",
+        reach={
+            "changed_lines": lines,
+            "added_lines": lines,
+            "files": {"balances.py"},
+            "symbols": [{"name": "balance_statement", "kind": "added"}],
+            "renames": [],
+            "callers": [],
+            "side_hunks": [],
+        },
+        code=CodeMap(),
+        links=[],
+    )
+    assert row["impact_type"] == "implements_other_task"
+    assert row["delivery"] == "partially"
+    by_criterion = {item["criterion"]: item for item in row["criteria"]}
+    assert by_criterion[criteria[0]]["delivery"] == "partially"
+    assert "pending days" in by_criterion[criteria[0]]["missing_parts"]
+    assert by_criterion[criteria[1]]["delivery"] == "fully"
+    assert by_criterion[criteria[2]]["delivery"] == "fully"
+    assert by_criterion[criteria[3]]["delivery"] == "partially"
+
+
+def test_supports_hunk_that_implements_another_task_lowers_scope() -> None:
+    decision = ScopeDecisionRecord(
+        scope_verdict="in_scope",
+        hunk_attributions=[
+            {
+                "hunk_id": "balances.py#1",
+                "path": "balances.py",
+                "role": "implements",
+                "serves_criteria": ["Carry unused days forward."],
+                "evidence_lines": ["def carry_forward(store):"],
+                "path_kind": "source",
+                "enclosing_symbol": "carry_forward",
+            },
+            {
+                "hunk_id": "balances.py#2",
+                "path": "balances.py",
+                "role": "supports",
+                "serves_criteria": ["Carry unused days forward."],
+                "evidence_lines": ["def balance_statement(store):"],
+                "path_kind": "source",
+                "enclosing_symbol": "balance_statement",
+            },
+        ],
+        cross_task_impacts=[
+            {
+                "task_id": "team3:task:statement",
+                "impact_type": "implements_other_task",
+                "evidence": ["def balance_statement(store):"],
+                "criteria": [],
+            }
+        ],
+    )
+    updated, lowered = _relabel_hunks_that_implement_another_task(
+        decision, scope=SimpleNamespace(evidence_spine=None), allowed_paths=None
+    )
+    assert lowered
+    assert updated.scope_verdict == "partially_in_scope"
+    roles = {item["hunk_id"]: item["role"] for item in updated.hunk_attributions}
+    assert roles["balances.py#2"] == "unrelated"
+    assert roles["balances.py#1"] == "implements"
+    assert updated.attribution_normalisations[-1]["reason"] == "hunk implements another task"
+
+
+def test_implements_hunk_is_not_relabelled_when_it_also_serves_another_task() -> None:
+    decision = ScopeDecisionRecord(
+        scope_verdict="in_scope",
+        hunk_attributions=[
+            {
+                "hunk_id": "balances.py#1",
+                "path": "balances.py",
+                "role": "implements",
+                "serves_criteria": ["Carry unused days forward."],
+                "evidence_lines": ["def carry_forward(store):"],
+                "path_kind": "source",
+            }
+        ],
+        cross_task_impacts=[
+            {
+                "impact_type": "implements_other_task",
+                "evidence": ["def carry_forward(store):"],
+            }
+        ],
+    )
+    updated, lowered = _relabel_hunks_that_implement_another_task(
+        decision, scope=SimpleNamespace(evidence_spine=None), allowed_paths=None
+    )
+    assert not lowered
+    assert updated.scope_verdict == "in_scope"
+    assert updated.hunk_attributions[0]["role"] == "implements"

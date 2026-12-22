@@ -184,7 +184,93 @@ def parse_file_hunks(
                 head_source=head_source,
             )
         )
-    return hunks
+    return _split_added_definitions(path, hunks, head_source)
+
+
+_ADDED_DEFINITION = re.compile(r"^\+(?:async\s+)?(?:def|class)\s+([A-Za-z_][\w]*)")
+
+
+def _split_added_definitions(
+    path: str,
+    hunks: list[DiffHunk],
+    head_source: str | None,
+) -> list[DiffHunk]:
+    """Give each newly added top-level function or class its own hunk.
+
+    A single git hunk can add several definitions. Scope attribution judges
+    one hunk at a time, so a later definition must not inherit the role of
+    the definition before it.
+    """
+    split: list[DiffHunk] = []
+    for hunk in hunks:
+        if hunk.path_kind == "test":
+            split.append(hunk)
+            continue
+        starts = [
+            index
+            for index, line in enumerate(hunk.body_lines)
+            if _ADDED_DEFINITION.match(line)
+        ]
+        if len(starts) < 2:
+            split.append(hunk)
+            continue
+        bounds = [0, *starts[1:], len(hunk.body_lines)]
+        for start, end in zip(bounds, bounds[1:]):
+            body = hunk.body_lines[start:end]
+            added = tuple(line for line in body if line.startswith("+") and not line.startswith("+++"))
+            removed = tuple(line for line in body if line.startswith("-") and not line.startswith("---"))
+            changed = tuple(
+                line
+                for line in body
+                if (line.startswith("+") and not line.startswith("+++"))
+                or (line.startswith("-") and not line.startswith("---"))
+            )
+            symbol, limitation = enclosing_symbol(
+                path,
+                new_start=hunk.new_start,
+                hunk_trailer="",
+                head_source=head_source,
+                hunk_lines=list(body),
+            )
+            split.append(
+                DiffHunk(
+                    hunk_id=hunk.hunk_id,
+                    path=hunk.path,
+                    header=hunk.header,
+                    old_start=hunk.old_start,
+                    new_start=hunk.new_start,
+                    added_lines=added,
+                    removed_lines=removed,
+                    changed_lines=changed,
+                    enclosing_symbol=symbol,
+                    symbol_limitation=limitation,
+                    path_kind=hunk.path_kind,
+                    surrounding_context=hunk.surrounding_context,
+                    body_lines=body,
+                    head_source=hunk.head_source,
+                )
+            )
+    numbered: list[DiffHunk] = []
+    for index, hunk in enumerate(split, start=1):
+        numbered.append(
+            DiffHunk(
+                hunk_id=f"{normalize_path(path)}#{index}",
+                path=hunk.path,
+                header=hunk.header,
+                old_start=hunk.old_start,
+                new_start=hunk.new_start,
+                added_lines=hunk.added_lines,
+                removed_lines=hunk.removed_lines,
+                changed_lines=hunk.changed_lines,
+                enclosing_symbol=hunk.enclosing_symbol,
+                symbol_limitation=hunk.symbol_limitation,
+                path_kind=hunk.path_kind,
+                surrounding_context=hunk.surrounding_context,
+                body_lines=hunk.body_lines,
+                head_source=hunk.head_source,
+            )
+        )
+    return numbered
 
 
 def inventory_changed_files(

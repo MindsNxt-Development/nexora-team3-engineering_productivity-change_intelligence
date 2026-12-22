@@ -853,7 +853,9 @@ function ScopeSection({ pullRequest }: SectionProps) {
                 {(semantic?.scope_decision?.attribution_normalisations ?? [])
                   .map(
                     (item) =>
-                      `${item.hunk_id} normalised from ${item.from_role} to ${item.to_role}`,
+                      `${item.hunk_id} normalised from ${item.from_role} to ${item.to_role}${
+                        item.reason ? `: ${item.reason}` : ""
+                      }`,
                   )
                   .join("; ")}
               </p>
@@ -1298,7 +1300,8 @@ function CrossTaskSection({ pullRequest, readable }: SectionProps) {
                   {rows.map((item) => (
                     <li key={item.task_id}>
                       <strong>{item.title}</strong> ({item.status})
-                      {item.delivery ? ` — ${item.delivery}` : ""} — {text(readable(item.reason))}
+                      {item.delivery ? ` — ${item.delivery}` : ""}
+                      {item.severity ? ` — severity ${item.severity}` : ""} — {text(readable(item.reason))}
                       {(item.affected_criteria ?? []).length > 0 ? (
                         <ul>
                           {(item.affected_criteria ?? []).map((criterion) => (

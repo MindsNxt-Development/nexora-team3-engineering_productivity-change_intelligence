@@ -68,6 +68,66 @@ def test_python_hunk_uses_ast_enclosing_function() -> None:
     assert hunk.path_kind == "source"
 
 
+def test_read_only_display_does_not_serve_a_criterion_another_hunk_implements() -> None:
+    from app.change_intelligence.analysis.hunk_inventory import parse_file_hunks
+    from app.change_intelligence.analysis.hunk_scope_verdict import (
+        HunkAttribution,
+        veto_read_only_display,
+    )
+
+    patch = (
+        "@@ -1,1 +1,8 @@\n"
+        " VALUE = 1\n"
+        "+def write_total(item):\n"
+        "+    item.total += 1\n"
+        "+    return item.total\n"
+        "+def show_total(item):\n"
+        "+    return item.total\n"
+    )
+    hunks = parse_file_hunks("src/service.py", patch)
+    rows = [
+        HunkAttribution(
+            hunk_id=hunks[0].hunk_id,
+            path=hunks[0].path,
+            role="implements",
+            serves_criteria=("AC1",),
+            what_it_does="updates the total",
+            evidence_lines=hunks[0].added_lines,
+            path_kind="source",
+        ),
+        HunkAttribution(
+            hunk_id=hunks[1].hunk_id,
+            path=hunks[1].path,
+            role="implements",
+            serves_criteria=("AC1",),
+            what_it_does="returns the total",
+            evidence_lines=hunks[1].added_lines,
+            path_kind="source",
+        ),
+    ]
+    updated, notes = veto_read_only_display(rows, hunks)
+    assert updated[0].role == "implements"
+    assert updated[1].role == "unrelated"
+    assert notes[0]["reason"].startswith("hunk only reads")
+
+
+def test_adjacent_added_functions_are_separate_hunks() -> None:
+    patch = (
+        "@@ -1,1 +1,5 @@\n"
+        " VALUE = 1\n"
+        "+def first():\n"
+        "+    return 1\n"
+        "+def second():\n"
+        "+    return 2\n"
+    )
+    hunks = parse_file_hunks("src/service.py", patch)
+    assert [hunk.enclosing_symbol for hunk in hunks] == ["first", "second"]
+    assert hunks[0].hunk_id == "src/service.py#1"
+    assert hunks[1].hunk_id == "src/service.py#2"
+    assert any("def second" in line for line in hunks[1].added_lines)
+    assert not any("def second" in line for line in hunks[0].added_lines)
+
+
 def test_typescript_hunk_uses_nearest_definition() -> None:
     source = """export function formatTitle(value: string): string {
   if (!value) {

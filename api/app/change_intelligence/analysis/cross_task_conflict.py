@@ -79,9 +79,7 @@ def patch_conflicts(current: list[PullPatch], other: list[PullPatch]) -> list[Co
                     kind="same_symbol",
                     path=item.path,
                     detail=f"Both pull requests edit {name}.",
-                    evidence=tuple(
-                        line for line in _changed_lines(item.patch) if name in line
-                    )[:3],
+                    evidence=(name,),
                 )
             )
     return _unique(facts)
@@ -184,16 +182,56 @@ def _changed_lines(patch: str) -> list[str]:
     return lines
 
 
+_DEF = re.compile(r"^\s*(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]*)")
+_CLASS = re.compile(r"^\s*class\s+([A-Za-z_][A-Za-z0-9_]*)")
+
+
 def _edited_symbols(patch: str) -> set[str]:
+    """Functions whose own lines changed, including body edits inside a hunk.
+
+    A hunk header may name the function above an insertion. Lines that belong
+    to a newly defined function are attributed to that function, not the header.
+    """
     names: set[str] = set()
-    for line in _changed_lines(patch):
-        match = re.match(r"\s*(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]*)", line)
-        if match:
-            names.add(match.group(1))
-        match = re.match(r"\s*class\s+([A-Za-z_][A-Za-z0-9_]*)", line)
-        if match:
-            names.add(match.group(1))
+    current_function: str | None = None
+    for line in (patch or "").splitlines():
+        if line.startswith("@@"):
+            tail = line.split("@@")[-1]
+            found = _DEF.search(tail)
+            current_function = found.group(1) if found else None
+            continue
+        if line.startswith(("+++", "---")):
+            continue
+        raw = line[1:] if line[:1] in "+- " else line
+        function = _DEF.match(raw)
+        class_def = _CLASS.match(raw)
+        if function:
+            current_function = function.group(1)
+        elif class_def:
+            current_function = None
+        if not line.startswith(("+", "-")):
+            continue
+        if function:
+            names.add(function.group(1))
+        elif class_def:
+            names.add(class_def.group(1))
+        elif current_function and raw.strip() and raw[:1] in " \t":
+            names.add(current_function)
     return names
+
+
+def conflict_severity(facts: list[ConflictFact]) -> str | None:
+    """Textual merge conflicts and semantic name conflicts are high.
+
+    The same function edited by both pull requests, when the merge is clean,
+    is low.
+    """
+    kinds = {fact.kind for fact in facts}
+    if "textual" in kinds or "semantic" in kinds:
+        return "high"
+    if "same_symbol" in kinds:
+        return "low"
+    return None
 
 
 def _unique(facts: list[ConflictFact]) -> list[ConflictFact]:

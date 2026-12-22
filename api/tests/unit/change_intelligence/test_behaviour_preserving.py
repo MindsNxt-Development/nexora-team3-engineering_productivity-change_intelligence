@@ -78,6 +78,7 @@ def test_moves_and_renames_are_behaviour_preserving() -> None:
     assert behaviour_preserving_hunks(_hunks()) == {
         "pkg/config/limits.py#1",
         "pkg/limits.py#1",
+        "pkg/limits.py#2",
         "pkg/reports.py#1",
     }
 
@@ -110,12 +111,17 @@ def test_veto_makes_a_pure_refactor_out_of_scope_and_records_it() -> None:
     attributions = [
         _row("pkg/config/limits.py#1", "supports", (_AC,)),
         _row("pkg/limits.py#1", "implements", (_AC,)),
+        _row("pkg/limits.py#2", "implements", (_AC,)),
         _row("pkg/reports.py#1", "unrelated", ()),
         _row("tests/test_limits.py#1", "test", (_AC,)),
     ]
     rows, notes = veto_behaviour_preserving(attributions, behaviour_preserving_hunks(hunks))
-    assert [(row.role, row.serves_criteria) for row in rows[:3]] == [("unrelated", ())] * 3
-    assert rows[3].role == "test"
-    assert [note["hunk_id"] for note in notes] == ["pkg/config/limits.py#1", "pkg/limits.py#1"]
+    assert [(row.role, row.serves_criteria) for row in rows[:4]] == [("unrelated", ())] * 4
+    assert rows[4].role == "test"
+    assert [note["hunk_id"] for note in notes] == [
+        "pkg/config/limits.py#1",
+        "pkg/limits.py#1",
+        "pkg/limits.py#2",
+    ]
     assert all("behaviour-preserving" in note["reason"] for note in notes)
     assert scope_verdict_from_hunks(rows).scope_verdict == "out_of_scope"

@@ -38,6 +38,8 @@ _SYSTEM_PROMPT = (
     "Reusing the same technique or formula for a different feature is not "
     "contribution. A hunk serves a criterion only if its changed lines change "
     "the behaviour that criterion describes. "
+    "A hunk that only reads, reports or displays data produced by the task's "
+    "behaviour, without changing that behaviour, does not serve the task's criteria. "
     "A change that only renames, moves, re-imports, reformats or updates call "
     "sites without changing what the code does is not contribution to any "
     "criterion; role = unrelated (or test for test files), even if it touches "
@@ -988,6 +990,10 @@ async def attribute_hunks(
     normalisations.extend(preserving_notes)
     attributions, documentation_notes = inherit_documentation_roles(attributions, hunks)
     normalisations.extend(documentation_notes)
+    from app.change_intelligence.analysis.hunk_scope_verdict import veto_read_only_display
+
+    attributions, display_notes = veto_read_only_display(attributions, hunks)
+    normalisations.extend(display_notes)
     # Votes on a behaviour-preserving hunk cannot change its role.
     variations = [item for item in variations if item["hunk_id"] not in preserving]
     limitations: list[str] = []

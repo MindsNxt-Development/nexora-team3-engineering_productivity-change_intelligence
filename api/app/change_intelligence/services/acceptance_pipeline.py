@@ -277,9 +277,9 @@ class AcceptancePipelineService:
                 )
         if isinstance(impact, UnifiedImpactAnalysisResult) and isinstance(context, AnalysisContext):
             try:
-                tasks = await self._context.providers.project_task.list_tasks(
-                    None if context.task is None else context.task.project_id
-                )
+                # Every loaded board. Other tasks are then kept only when their
+                # repository or linked pull requests match this pull request.
+                tasks = await self._context.providers.project_task.list_tasks()
                 impact = await attach_cross_task_impact(
                     impact,
                     context=context,

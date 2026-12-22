@@ -1,8 +1,10 @@
 """Cross-task impact: which other board tasks a pull request affects.
 
-Runs after scope validation. It does not change the scope verdict, fulfilment,
-or readiness. Text-inferred task-to-code matches may shortlist a task; a
-reported finding still needs a verbatim changed line and a named criterion.
+Runs after scope validation. Fulfilment and readiness stay unchanged. A
+supports-only hunk that implements another task is relabelled unrelated and
+the scope verdict is recomputed, lower only. Text-inferred task-to-code
+matches may shortlist a task; a reported finding still needs a verbatim
+changed line and a named criterion.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ from app.change_intelligence.analysis.cross_task_cases import (
 from app.change_intelligence.analysis.cross_task_conflict import (
     ConflictFact,
     PullPatch,
+    conflict_severity,
     merge_file_conflict,
     patch_conflicts,
     semantic_conflicts,
@@ -85,6 +88,8 @@ _SYSTEM = (
     "For each criterion, list every case it names, whether that case is covered, "
     "and a verbatim evidence line. Any uncovered or mismatched case makes that "
     "criterion partial. "
+    "For each criterion, missing_behaviour lists required behaviour that is "
+    "absent. Any missing behaviour or uncovered case makes delivery partial. "
     "possibly_impacted: weaker overlap, such as renaming or moving code the task "
     "is meant to use, while the calculation or interface itself still behaves the same. "
     "A rename or move is possibly_impacted, not behaviour_change, unless callers now "
@@ -133,8 +138,10 @@ async def attach_cross_task_impact(
 ) -> Any:
     """Attach cross-task results to the published scope decision.
 
-    The scope verdict and fulfilment summary are left unchanged. Failures are
-    recorded as notes and never fail the analysis.
+    Fulfilment stays unchanged. A supports-only hunk cited by
+    implements_other_task is relabelled unrelated and the scope verdict is
+    recomputed, lower only. Failures are recorded as notes and never fail
+    the analysis.
     """
     settings = get_settings()
     if not settings.cross_task_impact_enabled:
@@ -188,7 +195,21 @@ async def attach_cross_task_impact(
             "cross_task_notes": list(cached.get("cross_task_notes") or []),
         }
     )
-    new_semantic = semantic.model_copy(update={"scope_decision": updated})
+    updated, verdict_changed = _relabel_hunks_that_implement_another_task(
+        updated,
+        scope=scope,
+        allowed_paths=(
+            list(context.task.allowed_paths)
+            if getattr(context, "task", None) is not None
+            else None
+        ),
+    )
+    semantic_update: dict[str, Any] = {"scope_decision": updated}
+    if verdict_changed and updated.scope_verdict:
+        from app.change_intelligence.analysis.scope_decision import overall_from_verdict
+
+        semantic_update["overall_classification"] = overall_from_verdict(updated.scope_verdict)
+    new_semantic = semantic.model_copy(update=semantic_update)
     new_scope = scope.model_copy(update={"semantic_scope": new_semantic})
     return impact.model_copy(update={"scope": new_scope})
 
@@ -228,7 +249,7 @@ async def assess_cross_task_impact(
     """Return cross_task_impacts and data-quality notes."""
     settings = get_settings()
     done, in_progress = status_sets(settings.done_statuses, settings.in_progress_statuses)
-    notes: list[str] = []
+    notes: list[str] = [_board_note(), _selection_note()]
     grouped: dict[str, list[TaskContext]] = {}
     for task in tasks:
         grouped.setdefault(task.task_id, []).append(task)
@@ -402,6 +423,7 @@ def _row(
         "reason": reason,
         "confidence": confidence,
         "delivery": None,
+        "severity": None,
         "criteria": [],
     }
 
@@ -552,9 +574,18 @@ def _pr_reach(
         if str(hunk.get("role") or "") in {"unrelated", "supports"}
     ]
     added_lines: list[str] = []
+    removed_lines: list[str] = []
+    added_lines_changed: list[str] = []
     if change_summary is not None:
         for item in change_summary.file_changes:
             kind = str(getattr(item.change_kind, "value", item.change_kind))
+            if kind == "unchanged":
+                continue
+            removed, added_changed = _signed_changed_lines(
+                base_content.get(item.path), head_content.get(item.path)
+            )
+            removed_lines.extend(removed)
+            added_lines_changed.extend(added_changed)
             if kind == "added":
                 added_lines.extend(
                     line for line in (head_content.get(item.path) or "").splitlines() if line.strip()
@@ -567,21 +598,31 @@ def _pr_reach(
         "fact_records": fact_records,
         "callers": callers,
         "changed_lines": list(dict.fromkeys(line for line in changed_lines if line.strip())),
+        "removed_lines": list(dict.fromkeys(line for line in removed_lines if line.strip())),
+        "added_lines_changed": list(dict.fromkeys(line for line in added_lines_changed if line.strip())),
         "added_lines": list(dict.fromkeys(added_lines)),
         "side_hunks": side_hunks,
     }
 
 
 def _changed_lines(base: str | None, head: str | None) -> list[str]:
+    removed, added = _signed_changed_lines(base, head)
+    return [*removed, *added]
+
+
+def _signed_changed_lines(base: str | None, head: str | None) -> tuple[list[str], list[str]]:
     import difflib
 
     left = (base or "").splitlines()
     right = (head or "").splitlines()
-    lines: list[str] = []
+    removed: list[str] = []
+    added: list[str] = []
     for line in difflib.ndiff(left, right):
-        if line.startswith("+ ") or line.startswith("- "):
-            lines.append(line[2:])
-    return lines
+        if line.startswith("+ "):
+            added.append(line[2:])
+        elif line.startswith("- "):
+            removed.append(line[2:])
+    return removed, added
 
 
 def _symbol_body(content: str | None, name: str) -> str | None:
@@ -1004,7 +1045,8 @@ async def _judge(
     prompt = (
         "Judge each task. Reply with JSON: "
         '{"tasks":[{"task_id":"","impact_type":"","criteria":[{"criterion":"",'
-        '"evidence_lines":[],"how_affected":"","cases":[{"case":"","covered":true,'
+        '"evidence_lines":[],"how_affected":"","missing_behaviour":[],'
+        '"cases":[{"case":"","covered":true,'
         '"evidence_line":""}]}],"criterion_expects":"","pr_does_differently":"",'
         '"reason":""}]}\n'
         + json.dumps(payload, ensure_ascii=True)
@@ -1088,6 +1130,11 @@ def _parse_reply(raw: str, tasks: list[TaskContext]) -> dict[str, dict[str, Any]
                         str(line) for line in item.get("evidence_lines") or [] if str(line).strip()
                     ],
                     "how_affected": str(item.get("how_affected") or "").strip(),
+                    "missing_behaviour": [
+                        str(part).strip()
+                        for part in item.get("missing_behaviour") or []
+                        if str(part).strip()
+                    ],
                     "cases": item.get("cases") if isinstance(item.get("cases"), list) else [],
                 }
             )
@@ -1138,9 +1185,9 @@ def _apply_rules(
     evidence = [line for item in kept_criteria for line in item["evidence_lines"]]
     if not evidence:
         evidence = [
-            line
+            matched
             for line in raw.get("evidence_lines") or []
-            if line in allowed or line.strip() in allowed
+            if (matched := _canonical_changed_line(str(line), allowed))
         ]
     affected = [item["criterion"] for item in kept_criteria]
     impact = str(raw.get("impact_type") or "no_impact")
@@ -1277,6 +1324,15 @@ def _apply_rules(
                 for marker in (*fact.evidence, fact.path)
             )
         ][:3]
+        if not conflict_lines:
+            names = {marker for fact in conflict_facts for marker in fact.evidence if marker}
+            conflict_lines = [
+                line
+                for line in reach["changed_lines"]
+                if any(name in line for name in names)
+            ][:3]
+        if not conflict_lines:
+            conflict_lines = [line for line in reach["changed_lines"] if line.strip()][:1]
         if conflict_lines:
             evidence = conflict_lines
         if not affected and evidence:
@@ -1424,7 +1480,14 @@ def _apply_rules(
         affected = []
         evidence = []
 
-    if impact != "no_impact" and not evidence:
+    if impact == "no_impact":
+        upgraded = _type_change_impact(task, reach, code)
+        if upgraded:
+            impact = "possibly_impacted"
+            reason = upgraded["reason"]
+            evidence = upgraded["evidence"]
+            affected = upgraded["affected"]
+    if impact != "no_impact" and not evidence and not (impact == "conflict_risk" and conflict_facts):
         impact = "no_impact"
         reason = "No verbatim changed line from this pull request was cited."
         affected = []
@@ -1449,13 +1512,14 @@ def _apply_rules(
     delivery = None
     criteria_detail = kept_criteria
     if impact == "implements_other_task":
-        criteria_detail, delivery = _delivery(task, kept_criteria, reach["changed_lines"])
+        criteria_detail, delivery = _delivery(
+            task, kept_criteria, reach["changed_lines"], reason=reason
+        )
         affected = [item["criterion"] for item in criteria_detail if item.get("evidence_lines")]
-        uncovered = [
-            case["case"]
+        missing_parts = [
+            f"{item['criterion']}: {', '.join(item.get('missing_parts') or [])}"
             for item in criteria_detail
-            for case in item.get("cases") or []
-            if isinstance(case, dict) and case.get("covered") is False
+            if item.get("delivery") != "fully" and item.get("missing_parts")
         ]
         missing = [
             item["criterion"]
@@ -1463,7 +1527,7 @@ def _apply_rules(
             if item.get("delivery") != "fully"
         ]
         if delivery == "partially":
-            detail = "; ".join(uncovered or missing)
+            detail = "; ".join(missing_parts or missing)
             prefix = "Largely implemented" if any(
                 item.get("delivery") == "fully" for item in criteria_detail
             ) else "Partially implemented"
@@ -1491,6 +1555,8 @@ def _apply_rules(
     )
     row["delivery"] = delivery
     row["criteria"] = criteria_detail
+    if impact == "conflict_risk":
+        row["severity"] = conflict_severity(conflict_facts)
     return row
 
 
@@ -1508,9 +1574,9 @@ def _criteria_with_own_evidence(
         criterion = str(item.get("criterion") or "")
         how = str(item.get("how_affected") or "").strip()
         lines = [
-            line
+            matched
             for line in item.get("evidence_lines") or []
-            if line in allowed or str(line).strip() in allowed
+            if (matched := _canonical_changed_line(str(line), allowed))
         ]
         if criterion in known and lines and how:
             kept.append(
@@ -1518,10 +1584,84 @@ def _criteria_with_own_evidence(
                     "criterion": criterion,
                     "evidence_lines": lines,
                     "how_affected": how,
+                    "missing_behaviour": [
+                        str(part).strip()
+                        for part in item.get("missing_behaviour") or []
+                        if str(part).strip()
+                    ],
                     "cases": item.get("cases") if isinstance(item.get("cases"), list) else [],
                 }
             )
     return kept
+
+
+_ANNOTATION = re.compile(r"^\s*([A-Za-z_]\w*)\s*:\s*([^,=(]+?)\s*(?:=.*)?$")
+
+
+def _field_annotations(lines: list[str]) -> dict[str, tuple[str, str]]:
+    found: dict[str, tuple[str, str]] = {}
+    for line in lines:
+        if "(" in line or "," in line or line.lstrip().startswith("def "):
+            continue
+        match = _ANNOTATION.match(line)
+        if not match:
+            continue
+        found[match.group(1)] = (match.group(2).strip(), line)
+    return found
+
+
+def _type_change_impact(
+    task: TaskContext,
+    reach: dict[str, Any],
+    code: CodeMap,
+) -> dict[str, Any] | None:
+    """A stored value whose type changed can affect a task that reads that value."""
+    removed = _field_annotations(list(reach.get("removed_lines") or []))
+    added = _field_annotations(list(reach.get("added_lines_changed") or []))
+    changed = [
+        name
+        for name, (old_type, _line) in removed.items()
+        if name in added and added[name][0] != old_type
+    ]
+    lines_for = {name: added[name][1] for name in changed}
+    if not changed:
+        return None
+    text = _task_text(task)
+    mapped_files = code.files & set(reach["files"])
+    hit = [name for name in changed if name in text or name in code.symbols]
+    if not hit and not mapped_files:
+        return None
+    text_folded = text.casefold()
+    if not any(word in text_folded for word in ("show", "display", "statement", "report")):
+        return None
+    name = hit[0] if hit else changed[0]
+    affected = [
+        criterion
+        for criterion in task.acceptance_criteria
+        if any(token in criterion.casefold() for token in ("show", "display", "statement", "available", "used"))
+    ][:2]
+    if not affected:
+        return None
+    return {
+        "reason": f"The pull request changes the type of {name}, which this task reads.",
+        "evidence": [lines_for[name]],
+        "affected": affected,
+    }
+
+
+def _canonical_changed_line(line: str, allowed: set[str]) -> str | None:
+    """Accept a cited line when it matches a changed line, ignoring indent or a diff marker."""
+    if line in allowed:
+        return line
+    wanted = line.strip()
+    if wanted[:1] in "+-" and not wanted.startswith(("+++", "---")):
+        wanted = wanted[1:].strip()
+    if not wanted:
+        return None
+    matches = [item for item in allowed if item.strip() == wanted]
+    if not matches:
+        return None
+    return matches[0]
 
 
 def _criterion_line(criterion: str, lines: list[str]) -> str:
@@ -1557,12 +1697,40 @@ def _criterion_supported(item: dict[str, Any]) -> bool:
     return bool(words & blob_words) or _uses_existing(criterion)
 
 
+_MISSING = re.compile(
+    r"\b(missing|uncovered|not covered|not included|omits?|omitted)\b",
+    re.IGNORECASE,
+)
+
+
+def _missing_phrases(*texts: str) -> list[str]:
+    phrases: list[str] = []
+    for text in texts:
+        for sentence in re.split(r"[.;\n]", text or ""):
+            cleaned = sentence.strip()
+            if cleaned and _MISSING.search(cleaned) and cleaned not in phrases:
+                phrases.append(cleaned)
+    return phrases
+
+
+def _phrase_touches(criterion: str, phrase: str) -> bool:
+    words = {
+        word
+        for word in re.findall(r"[a-z0-9]+", criterion.casefold())
+        if len(word) >= 5 and word not in _STOP
+    }
+    phrase_words = set(re.findall(r"[a-z0-9]+", phrase.casefold()))
+    return bool(words & phrase_words)
+
+
 def _delivery(
     task: TaskContext,
     kept: list[dict[str, Any]],
     changed_lines: list[str],
+    *,
+    reason: str = "",
 ) -> tuple[list[dict[str, Any]], str]:
-    """Mark each criterion fully or partially from the cases it names."""
+    """Mark each criterion fully or partially from cases and missing behaviour."""
     by_criterion = {item["criterion"]: item for item in kept}
     detailed: list[dict[str, Any]] = []
     partial = False
@@ -1612,15 +1780,192 @@ def _delivery(
             if not delivered_line and not item.get("evidence_lines"):
                 criterion_partial = True
             checked = []
+        missing_parts = [
+            str(part).strip()
+            for part in item.get("missing_behaviour") or []
+            if str(part).strip()
+        ]
+        for case in item.get("cases") or []:
+            if isinstance(case, dict) and case.get("covered") is False:
+                name = str(case.get("case") or "").strip()
+                if name and name not in missing_parts:
+                    missing_parts.append(name)
+        for case in checked:
+            if case.get("covered") is False and case["case"] not in missing_parts:
+                missing_parts.append(str(case["case"]))
+        for phrase in _missing_phrases(str(item.get("how_affected") or ""), reason):
+            if _phrase_touches(criterion, phrase) and phrase not in missing_parts:
+                missing_parts.append(phrase)
+        if missing_parts:
+            criterion_partial = True
+        if criterion_partial and not missing_parts:
+            missing_parts.append("required behaviour is not fully covered")
         if criterion_partial:
             partial = True
         detailed.append(
             {
                 **item,
                 "cases": checked or item.get("cases") or [],
+                "missing_parts": missing_parts,
                 "delivery": "partially" if criterion_partial else "fully",
             }
         )
     if not detailed:
         return kept, "partially"
     return detailed, "partially" if partial else "fully"
+
+
+def _board_note() -> str:
+    from app.change_intelligence.providers.monday_tasks import parse_board_ids
+
+    settings = get_settings()
+    boards = parse_board_ids(settings.monday_board_ids, settings.monday_board_id)
+    if boards:
+        return "Boards loaded: " + ", ".join(boards)
+    return "Boards loaded: none configured"
+
+
+def _selection_note() -> str:
+    return (
+        "Other tasks were selected from every loaded board when the task "
+        "repository or its linked pull requests match this pull request's repository."
+    )
+
+
+_VERDICT_RANK = {
+    "in_scope": 0,
+    "partially_in_scope": 1,
+    "out_of_scope": 2,
+    "insufficient_evidence": 3,
+}
+
+
+def _line_key(line: str) -> str:
+    text = line.strip()
+    if text[:1] in "+-" and not text.startswith(("+++", "---")):
+        text = text[1:].strip()
+    return text
+
+
+def _hunk_lines(scope: Any) -> dict[str, set[str]]:
+    """Changed lines of each inventoried hunk, keyed by hunk id."""
+    spine = getattr(scope, "evidence_spine", None)
+    if spine is None:
+        return {}
+    from app.change_intelligence.analysis.hunk_inventory import inventory_changed_files
+
+    files = [(item.path, item.diff_excerpt) for item in spine.files]
+    sources = {
+        item.path: item.content
+        for item in getattr(spine, "repository_context", []) or []
+        if getattr(item, "content", None)
+    }
+    found: dict[str, set[str]] = {}
+    for hunk in inventory_changed_files(files, head_sources=sources):
+        found[hunk.hunk_id] = {_line_key(line) for line in hunk.changed_lines if _line_key(line)}
+    return found
+
+
+def _attribution(item: dict[str, object]) -> Any:
+    from app.change_intelligence.analysis.hunk_scope_verdict import HunkAttribution
+
+    serves = item.get("serves_criteria") or ()
+    evidence = item.get("evidence_lines") or ()
+    return HunkAttribution(
+        hunk_id=str(item.get("hunk_id") or ""),
+        path=str(item.get("path") or ""),
+        role=str(item.get("role") or ""),
+        serves_criteria=tuple(str(value) for value in serves),
+        what_it_does=str(item.get("what_it_does") or "changed lines"),
+        evidence_lines=tuple(str(value) for value in evidence),
+        path_kind=str(item.get("path_kind") or "source"),
+        enclosing_symbol=(
+            str(item["enclosing_symbol"]) if item.get("enclosing_symbol") else None
+        ),
+    )
+
+
+def _relabel_hunks_that_implement_another_task(
+    decision: Any,
+    *,
+    scope: Any,
+    allowed_paths: list[str] | None,
+) -> tuple[Any, bool]:
+    """Relabel a supports-only hunk that implements another task, then lower scope."""
+    cited: set[str] = set()
+    for row in decision.cross_task_impacts or []:
+        if str(row.get("impact_type") or "") != "implements_other_task":
+            continue
+        for line in row.get("evidence") or []:
+            if _line_key(str(line)):
+                cited.add(_line_key(str(line)))
+        for item in row.get("criteria") or []:
+            if not isinstance(item, dict):
+                continue
+            for line in item.get("evidence_lines") or []:
+                if _line_key(str(line)):
+                    cited.add(_line_key(str(line)))
+    if not cited:
+        return decision, False
+
+    lines_by_id = _hunk_lines(scope)
+    hunks = [dict(item) for item in decision.hunk_attributions or []]
+    notes = [dict(item) for item in decision.attribution_normalisations or []]
+    changed = False
+    for hunk in hunks:
+        if str(hunk.get("role") or "") != "supports":
+            continue
+        hunk_id = str(hunk.get("hunk_id") or "")
+        own = {_line_key(str(line)) for line in hunk.get("evidence_lines") or [] if _line_key(str(line))}
+        own |= lines_by_id.get(hunk_id, set())
+        if not own:
+            symbol = str(hunk.get("enclosing_symbol") or "")
+            cited_here = bool(symbol) and any(symbol in line for line in cited)
+        else:
+            cited_here = bool(own & cited)
+        if not cited_here:
+            continue
+        notes.append(
+            {
+                "hunk_id": hunk_id,
+                "from_role": "supports",
+                "to_role": "unrelated",
+                "reason": "hunk implements another task",
+            }
+        )
+        hunk["role"] = "unrelated"
+        hunk["serves_criteria"] = []
+        changed = True
+    if not changed:
+        return decision, False
+
+    from app.change_intelligence.analysis.hunk_scope_verdict import scope_verdict_from_hunks
+
+    recomputed = scope_verdict_from_hunks(
+        [_attribution(item) for item in hunks],
+        allowed_paths=allowed_paths or None,
+        disagreement=bool(decision.attribution_variations),
+        variations=list(decision.attribution_variations or []),
+    )
+    current = decision.scope_verdict
+    verdict = current
+    if current in _VERDICT_RANK and recomputed.scope_verdict in _VERDICT_RANK:
+        if _VERDICT_RANK[recomputed.scope_verdict] > _VERDICT_RANK[current]:
+            verdict = recomputed.scope_verdict
+    limitations = list(decision.limitations or [])
+    if "hunk implements another task" not in limitations:
+        limitations.append("hunk implements another task")
+    for note in recomputed.limitations:
+        if note not in limitations:
+            limitations.append(note)
+    updated = decision.model_copy(
+        update={
+            "hunk_attributions": hunks,
+            "attribution_normalisations": notes,
+            "file_labels": recomputed.file_labels,
+            "scope_verdict": verdict,
+            "limitations": limitations,
+            "confidence": recomputed.confidence if verdict != current else decision.confidence,
+        }
+    )
+    return updated, verdict != current

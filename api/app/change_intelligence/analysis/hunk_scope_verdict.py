@@ -8,7 +8,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from itertools import product
 
-from app.change_intelligence.analysis.hunk_inventory import path_kind
+import re
+
+from app.change_intelligence.analysis.hunk_inventory import DiffHunk, path_kind
 
 
 _CONTRIBUTING_ROLES = {"implements", "supports"}
@@ -280,6 +282,61 @@ def normalize_contribution_labels(
             continue
         normalised.append(item)
     return normalised, notes
+
+
+_ADDED_DEF = re.compile(r"^\+\s*(?:async\s+)?def\s+")
+_WRITE = re.compile(
+    r"\.\w+\s*(?:\+|-|\*|/)?=|\[[^\]]+\]\s*=|\.(?:add|append|update|pop|extend|remove|clear|discard)\("
+)
+
+
+def hunk_only_reads(hunk: DiffHunk | None) -> bool:
+    """True when the hunk only adds a function that reads values and returns them."""
+    if hunk is None:
+        return False
+    definitions = [line for line in hunk.added_lines if _ADDED_DEF.match(line)]
+    if len(definitions) != 1:
+        return False
+    return not any(_WRITE.search(line[1:]) for line in hunk.changed_lines if line[:1] in "+-")
+
+
+def veto_read_only_display(
+    attributions: list[HunkAttribution],
+    hunks: list[DiffHunk],
+) -> tuple[list[HunkAttribution], list[dict[str, str]]]:
+    """A read-only display does not serve a criterion another hunk already implements."""
+    by_id = {hunk.hunk_id: hunk for hunk in hunks}
+    writers = {
+        criterion
+        for item in attributions
+        if item.role == "implements" and not hunk_only_reads(by_id.get(item.hunk_id))
+        for criterion in item.serves_criteria
+    }
+    updated: list[HunkAttribution] = []
+    notes: list[dict[str, str]] = []
+    for item in attributions:
+        served = set(item.serves_criteria)
+        if (
+            item.role in _CONTRIBUTING_ROLES
+            and served
+            and served <= writers
+            and hunk_only_reads(by_id.get(item.hunk_id))
+        ):
+            notes.append(
+                {
+                    "hunk_id": item.hunk_id,
+                    "from_role": item.role,
+                    "to_role": "unrelated",
+                    "reason": (
+                        "hunk only reads, reports or displays data produced by "
+                        "the task's behaviour"
+                    ),
+                }
+            )
+            updated.append(replace(item, role="unrelated", serves_criteria=()))
+            continue
+        updated.append(item)
+    return updated, notes
 
 
 def attributed_criteria(attributions: list[HunkAttribution]) -> set[str]:

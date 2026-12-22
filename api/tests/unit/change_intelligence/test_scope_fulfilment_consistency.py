@@ -85,3 +85,7 @@ def test_attribution_prompt_states_behaviour_preserving_changes_are_not_contribu
         "role = unrelated (or test for test files), even if it touches code the task "
         "depends on."
     ) in _SYSTEM_PROMPT
+    assert (
+        "A hunk that only reads, reports or displays data produced by the task's "
+        "behaviour, without changing that behaviour, does not serve the task's criteria."
+    ) in _SYSTEM_PROMPT
