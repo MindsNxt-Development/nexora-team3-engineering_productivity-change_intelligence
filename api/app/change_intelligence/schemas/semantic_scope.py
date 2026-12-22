@@ -188,6 +188,10 @@ class ScopeDecisionRecord(CanonicalContext):
     attribution_calls: list[dict[str, object]] = Field(default_factory=list)
     # Each switch to JUDGE_FALLBACK_MODEL: stage, fallback_from, fallback_to, reason.
     judge_fallbacks: list[dict[str, object]] = Field(default_factory=list)
+    # Other board tasks this pull request affects. Absent on older snapshots.
+    # Does not feed scope_verdict.
+    cross_task_impacts: list[dict[str, object]] = Field(default_factory=list)
+    cross_task_notes: list[str] = Field(default_factory=list)
 
 
 class SemanticScopeAnalysis(CanonicalContext):

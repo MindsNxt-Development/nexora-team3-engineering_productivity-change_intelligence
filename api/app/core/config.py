@@ -228,6 +228,31 @@ class Settings(BaseSettings):
         default="https://api.monday.com/v2",
         description="Monday.com GraphQL endpoint.",
     )
+    cross_task_impact_enabled: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("CROSS_TASK_IMPACT_ENABLED"),
+        description=(
+            "When true, after scope validation, assess which other board tasks "
+            "the pull request affects. Does not change the scope verdict."
+        ),
+    )
+    cross_task_votes: int = Field(
+        default=1,
+        ge=1,
+        le=3,
+        validation_alias=AliasChoices("CROSS_TASK_VOTES"),
+        description="Cross-task judgement runs per pull request. Default 1.",
+    )
+    done_statuses: str = Field(
+        default="Done,Completed,Closed",
+        validation_alias=AliasChoices("DONE_STATUSES"),
+        description="Comma-separated task statuses treated as done.",
+    )
+    in_progress_statuses: str = Field(
+        default="Working on it,In Progress,In Review",
+        validation_alias=AliasChoices("IN_PROGRESS_STATUSES"),
+        description="Comma-separated task statuses treated as in progress.",
+    )
     # Phase 2 — persist live catalogue discoveries into SQLite (write-through).
     catalogue_persist_enabled: bool = Field(
         default=True,

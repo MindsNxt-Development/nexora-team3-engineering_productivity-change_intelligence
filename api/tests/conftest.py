@@ -37,6 +37,9 @@ def isolate_analytics_mode_from_dotenv(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GEMINI_API_KEY", "")
     monkeypatch.setenv("CI_DATA_MODE", "mock")
     monkeypatch.setenv("CI_TASK_PROVIDER", "mock")
+    # Existing suites assert scope behaviour and scripted model call counts.
+    # Cross-task tests enable the stage explicitly.
+    monkeypatch.setenv("CROSS_TASK_IMPACT_ENABLED", "false")
 
 
 @pytest.fixture

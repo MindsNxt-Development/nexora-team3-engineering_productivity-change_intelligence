@@ -17,6 +17,7 @@ from pydantic import Field
 logger = logging.getLogger(__name__)
 
 from app.change_intelligence.analysis.extraction_service import DependencyExtractionService
+from app.change_intelligence.analysis.cross_task_impact import attach_cross_task_impact
 from app.change_intelligence.analysis.impact_service import RepositoryImpactService
 from app.change_intelligence.analysis.risk import (
     ChangeRiskAggregationService,
@@ -167,6 +168,8 @@ class AcceptancePipelineService:
         model_explanations: ModelExplanationService | None = None,
         clock: Callable[[], datetime] | None = None,
         usage_recorder: object | None = None,
+        cross_task_llm: object | None = None,
+        github_client: GitHubClient | None = None,
     ) -> None:
         self._clock = clock or (lambda: datetime.now(UTC))
         self._context = context_service
@@ -179,6 +182,8 @@ class AcceptancePipelineService:
         self._reports = report_service
         self._explanations = model_explanations
         self._usage_recorder = usage_recorder
+        self._cross_task_llm = cross_task_llm
+        self._github_client = github_client
 
     async def run(self, request: AcceptancePipelineRequest) -> AcceptancePipelineResult:
         run_started_at = self._clock()
@@ -270,6 +275,22 @@ class AcceptancePipelineService:
                     pull_request_number=request.pull_request_number,
                     task_id=task_id,
                 )
+        if isinstance(impact, UnifiedImpactAnalysisResult) and isinstance(context, AnalysisContext):
+            try:
+                tasks = await self._context.providers.project_task.list_tasks(
+                    None if context.task is None else context.task.project_id
+                )
+                impact = await attach_cross_task_impact(
+                    impact,
+                    context=context,
+                    tasks=tasks,
+                    snapshot=self._impact._snapshots,
+                    github=self._github_client,
+                    llm=self._cross_task_llm,
+                )
+                shared_impact = impact
+            except Exception:  # noqa: BLE001 — scope result stays authoritative
+                logger.warning("cross-task stage skipped")
         risk_run = await self._stage(
             executions,
             "risk",
@@ -566,6 +587,8 @@ def create_acceptance_pipeline(
         else ModelExplanationService(recorded_llm),  # type: ignore[arg-type]
         clock=clock,
         usage_recorder=recorded_llm,
+        cross_task_llm=recorded_llm,
+        github_client=github_client,
     )
 
 
