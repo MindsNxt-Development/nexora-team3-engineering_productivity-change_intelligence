@@ -224,6 +224,13 @@ class Settings(BaseSettings):
         default="",
         description="Monday.com board id used when CI_TASK_PROVIDER=monday.",
     )
+    monday_board_ids: str = Field(
+        default="",
+        description=(
+            "Comma-separated Monday.com board ids. When set, every listed board "
+            "is loaded. MONDAY_BOARD_ID remains the single-board fallback."
+        ),
+    )
     monday_api_url: str = Field(
         default="https://api.monday.com/v2",
         description="Monday.com GraphQL endpoint.",
