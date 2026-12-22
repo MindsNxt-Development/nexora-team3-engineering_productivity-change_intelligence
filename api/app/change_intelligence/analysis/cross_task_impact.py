@@ -195,15 +195,22 @@ async def attach_cross_task_impact(
             "cross_task_notes": list(cached.get("cross_task_notes") or []),
         }
     )
+    allowed_paths = (
+        list(context.task.allowed_paths)
+        if getattr(context, "task", None) is not None
+        else None
+    )
     updated, verdict_changed = _relabel_hunks_that_implement_another_task(
         updated,
         scope=scope,
-        allowed_paths=(
-            list(context.task.allowed_paths)
-            if getattr(context, "task", None) is not None
-            else None
-        ),
+        allowed_paths=allowed_paths,
     )
+    updated, helpers_changed = _promote_helpers_after_cross_task(
+        updated,
+        scope=scope,
+        allowed_paths=allowed_paths,
+    )
+    verdict_changed = verdict_changed or helpers_changed
     semantic_update: dict[str, Any] = {"scope_decision": updated}
     if verdict_changed and updated.scope_verdict:
         from app.change_intelligence.analysis.scope_decision import overall_from_verdict
@@ -1886,11 +1893,37 @@ def _hunk_lines(scope: Any) -> dict[str, set[str]]:
     return found
 
 
+def _inventoried_hunks(scope: Any) -> list[Any]:
+    spine = getattr(scope, "evidence_spine", None)
+    if spine is None:
+        return []
+    from app.change_intelligence.analysis.hunk_inventory import inventory_changed_files
+
+    files = [(item.path, item.diff_excerpt) for item in spine.files]
+    sources = dict(getattr(spine, "head_sources", None) or {})
+    for item in getattr(spine, "repository_context", []) or []:
+        if getattr(item, "content", None):
+            sources.setdefault(item.path, item.content)
+    return inventory_changed_files(files, head_sources=sources)
+
+
 def _attribution(item: dict[str, object]) -> Any:
     from app.change_intelligence.analysis.hunk_scope_verdict import HunkAttribution
 
     serves = item.get("serves_criteria") or ()
     evidence = item.get("evidence_lines") or ()
+    raw_by_criterion = item.get("evidence_by_criterion") or {}
+    if isinstance(raw_by_criterion, dict):
+        by_criterion = tuple(
+            (str(criterion), tuple(str(line) for line in lines or ()))
+            for criterion, lines in raw_by_criterion.items()
+        )
+    else:
+        by_criterion = tuple(
+            (str(pair[0]), tuple(str(line) for line in pair[1]))
+            for pair in raw_by_criterion
+            if isinstance(pair, (list, tuple)) and len(pair) == 2
+        )
     return HunkAttribution(
         hunk_id=str(item.get("hunk_id") or ""),
         path=str(item.get("path") or ""),
@@ -1902,7 +1935,68 @@ def _attribution(item: dict[str, object]) -> Any:
         enclosing_symbol=(
             str(item["enclosing_symbol"]) if item.get("enclosing_symbol") else None
         ),
+        evidence_by_criterion=by_criterion,
     )
+
+
+def _promote_helpers_after_cross_task(
+    decision: Any,
+    *,
+    scope: Any,
+    allowed_paths: list[str] | None,
+) -> tuple[Any, bool]:
+    """After cross-task ownership is known, raise unrelated helpers to supports."""
+    from app.change_intelligence.analysis.hunk_scope_verdict import (
+        promote_used_helpers,
+        scope_verdict_from_hunks,
+    )
+
+    hunks = _inventoried_hunks(scope)
+    if not hunks:
+        return decision, False
+    rows = [_attribution(dict(item)) for item in decision.hunk_attributions or []]
+    updated_rows, notes = promote_used_helpers(
+        rows,
+        hunks,
+        cross_task_impacts=list(decision.cross_task_impacts or []),
+    )
+    if not notes:
+        return decision, False
+    by_id = {item.hunk_id: item for item in updated_rows}
+    hunk_rows = []
+    for item in decision.hunk_attributions or []:
+        row = dict(item)
+        promoted = by_id.get(str(row.get("hunk_id") or ""))
+        if promoted is not None and promoted.role != row.get("role"):
+            row["role"] = promoted.role
+            row["serves_criteria"] = list(promoted.serves_criteria)
+        hunk_rows.append(row)
+    recomputed = scope_verdict_from_hunks(
+        updated_rows,
+        allowed_paths=allowed_paths or None,
+        disagreement=bool(decision.attribution_variations),
+        variations=list(decision.attribution_variations or []),
+    )
+    limitations = list(decision.limitations or [])
+    normalisations = [dict(item) for item in decision.attribution_normalisations or []]
+    normalisations.extend(notes)
+    for note in notes:
+        limitations.append(
+            "Normalised hunk "
+            f"{note['hunk_id']} from {note['from_role']} to {note['to_role']}: "
+            f"{note['reason']}."
+        )
+    updated = decision.model_copy(
+        update={
+            "hunk_attributions": hunk_rows,
+            "attribution_normalisations": normalisations,
+            "file_labels": recomputed.file_labels,
+            "scope_verdict": recomputed.scope_verdict,
+            "limitations": limitations,
+            "confidence": recomputed.confidence,
+        }
+    )
+    return updated, recomputed.scope_verdict != decision.scope_verdict
 
 
 def _relabel_hunks_that_implement_another_task(

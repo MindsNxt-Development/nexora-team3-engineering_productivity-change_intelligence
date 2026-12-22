@@ -164,6 +164,237 @@ def test_feature_function_with_private_helpers_is_in_scope() -> None:
     assert scope_verdict_from_hunks(rows).scope_verdict == "in_scope"
 
 
+def _helper_row(
+    hunk,
+    role: str,
+    *,
+    criteria: tuple[str, ...] = (),
+    evidence_by_criterion: tuple[tuple[str, tuple[str, ...]], ...] = (),
+) -> HunkAttribution:
+    return HunkAttribution(
+        hunk_id=hunk.hunk_id,
+        path=hunk.path,
+        role=role,
+        serves_criteria=criteria,
+        what_it_does="changed lines",
+        evidence_lines=hunk.added_lines,
+        path_kind=hunk.path_kind,
+        enclosing_symbol=hunk.enclosing_symbol,
+        evidence_by_criterion=evidence_by_criterion,
+    )
+
+
+def test_used_by_rule_never_changes_implements() -> None:
+    from app.change_intelligence.analysis.hunk_scope_verdict import promote_used_helpers
+
+    source = (
+        "def _count(items):\n"
+        "    return len(items)\n"
+        "def borrow(items):\n"
+        "    return _count(items)\n"
+    )
+    patch = (
+        "@@ -0,0 +1,4 @@\n"
+        "+def _count(items):\n"
+        "+    return len(items)\n"
+        "+def borrow(items):\n"
+        "+    return _count(items)\n"
+    )
+    hunks = parse_file_hunks("src/loans.py", patch, head_source=source)
+    rows = [
+        _helper_row(hunks[0], "implements", criteria=("AC1",)),
+        _helper_row(hunks[1], "implements", criteria=("AC1",)),
+    ]
+    updated, notes = promote_used_helpers(rows, hunks)
+    assert [item.role for item in updated] == ["implements", "implements"]
+    assert notes == []
+
+
+def test_leave_pr6_notification_and_import_stay_unrelated() -> None:
+    from app.change_intelligence.analysis.hunk_inventory import inventory_changed_files
+    from app.change_intelligence.analysis.hunk_scope_verdict import promote_used_helpers
+
+    notifications = (
+        "def manager_submission_message(request):\n"
+        "    return request.id\n"
+    )
+    requests = (
+        "from leave.notifications import manager_submission_message\n"
+        "\n"
+        "def submit_request(request, certificate_ref):\n"
+        "    certificate = (certificate_ref or '').strip() or None\n"
+        "    if not certificate:\n"
+        "        raise ValueError('certificate')\n"
+        "    request.certificate_ref = certificate\n"
+        "    request.manager_message = manager_submission_message(request)\n"
+        "    return request\n"
+    )
+    hunks = inventory_changed_files(
+        [
+            (
+                "leave/notifications.py",
+                "@@ -0,0 +1,2 @@\n"
+                "+def manager_submission_message(request):\n"
+                "+    return request.id\n",
+            ),
+            (
+                "leave/requests.py",
+                "@@ -1,2 +1,3 @@\n"
+                "+from leave.notifications import manager_submission_message\n"
+                " \n"
+                " def submit_request(request, certificate_ref):\n"
+                "@@ -3,4 +4,6 @@ def submit_request(request, certificate_ref):\n"
+                "     certificate = (certificate_ref or '').strip() or None\n"
+                "+    if not certificate:\n"
+                "+        raise ValueError('certificate')\n"
+                "     request.certificate_ref = certificate\n"
+                "     request.manager_message = manager_submission_message(request)\n",
+            ),
+        ],
+        head_sources={
+            "leave/notifications.py": notifications,
+            "leave/requests.py": requests,
+        },
+    )
+    by_path = {}
+    for hunk in hunks:
+        by_path.setdefault(hunk.path, []).append(hunk)
+    notice = by_path["leave/notifications.py"][0]
+    imported = next(hunk for hunk in by_path["leave/requests.py"] if any("import manager_submission_message" in line for line in hunk.added_lines))
+    submit = next(hunk for hunk in by_path["leave/requests.py"] if any("raise ValueError" in line for line in hunk.added_lines))
+    rows = [
+        _helper_row(notice, "unrelated"),
+        _helper_row(imported, "unrelated"),
+        _helper_row(
+            submit,
+            "implements",
+            criteria=("AC1",),
+            evidence_by_criterion=(
+                ("AC1", ("+    if not certificate:", "+        raise ValueError('certificate')")),
+            ),
+        ),
+    ]
+    impacts = [
+        {
+            "impact_type": "implements_other_task",
+            "evidence": ["    request.manager_message = manager_submission_message(request)"],
+            "criteria": [
+                {
+                    "evidence_lines": [
+                        "    request.manager_message = manager_submission_message(request)"
+                    ]
+                }
+            ],
+        }
+    ]
+    updated, notes = promote_used_helpers(rows, hunks, cross_task_impacts=impacts)
+    roles = {item.hunk_id: item.role for item in updated}
+    assert roles[notice.hunk_id] == "unrelated"
+    assert roles[imported.hunk_id] == "unrelated"
+    assert roles[submit.hunk_id] == "implements"
+    assert notes == []
+    assert scope_verdict_from_hunks(updated).scope_verdict == "partially_in_scope"
+
+
+def test_ticketing_pr4_import_does_not_make_export_a_helper() -> None:
+    from app.change_intelligence.analysis.hunk_inventory import inventory_changed_files
+    from app.change_intelligence.analysis.hunk_scope_verdict import (
+        defined_symbols,
+        promote_used_helpers,
+    )
+
+    escalation = (
+        "from ticketing.models import Ticket\n"
+        "\n"
+        "def escalate_overdue_tickets(store):\n"
+        "    ticket = store.get()\n"
+        "    ticket.escalated_at = 1\n"
+        "    return ticket\n"
+    )
+    export = (
+        "from ticketing.models import Ticket\n"
+        "\n"
+        "def _format_time(ticket: Ticket) -> str:\n"
+        "    return str(ticket.escalated_at)\n"
+    )
+    hunks = inventory_changed_files(
+        [
+            (
+                "ticketing/escalation.py",
+                "@@ -0,0 +1,6 @@\n"
+                "+from ticketing.models import Ticket\n"
+                "+\n"
+                "+def escalate_overdue_tickets(store):\n"
+                "+    ticket = store.get()\n"
+                "+    ticket.escalated_at = 1\n"
+                "+    return ticket\n",
+            ),
+            (
+                "ticketing/export.py",
+                "@@ -0,0 +1,4 @@\n"
+                "+from ticketing.models import Ticket\n"
+                "+\n"
+                "+def _format_time(ticket: Ticket) -> str:\n"
+                "+    return str(ticket.escalated_at)\n",
+            ),
+        ],
+        head_sources={
+            "ticketing/escalation.py": escalation,
+            "ticketing/export.py": export,
+        },
+    )
+    export_hunk = next(hunk for hunk in hunks if hunk.path == "ticketing/export.py")
+    escalate = next(hunk for hunk in hunks if hunk.path == "ticketing/escalation.py")
+    assert "Ticket" not in defined_symbols(export_hunk)
+    rows = [
+        _helper_row(escalate, "implements", criteria=("AC1",)),
+        _helper_row(export_hunk, "unrelated"),
+    ]
+    updated, notes = promote_used_helpers(rows, hunks)
+    assert updated[1].role == "unrelated"
+    assert notes == []
+
+
+def test_leave_pr1_constant_hunk_does_not_overlap_the_next_function() -> None:
+    from app.change_intelligence.analysis.hunk_scope_verdict import defined_symbols, helper_users
+
+    source = (
+        "BLOCKING_STATUSES = ('pending', 'approved')\n"
+        "\n"
+        "def submit_request(store):\n"
+        "    return find_overlapping_request(store)\n"
+        "\n"
+        "def find_overlapping_request(store):\n"
+        "    return BLOCKING_STATUSES\n"
+        "\n"
+        "def approve(store):\n"
+        "    return submit_request(store)\n"
+    )
+    patch = (
+        "@@ -1,8 +1,11 @@\n"
+        "+BLOCKING_STATUSES = ('pending', 'approved')\n"
+        "+\n"
+        " def submit_request(store):\n"
+        "     return find_overlapping_request(store)\n"
+        "@@ -7,3 +10,4 @@ def find_overlapping_request(store):\n"
+        "     return BLOCKING_STATUSES\n"
+        " \n"
+        " def approve(store):\n"
+        "+    return submit_request(store)\n"
+    )
+    hunks = parse_file_hunks("leave/requests.py", patch, head_source=source)
+    constant = hunks[0]
+    caller = hunks[1]
+    assert "submit_request" in "\n".join(constant.body_lines)
+    assert defined_symbols(constant) == {"BLOCKING_STATUSES"}
+    rows = [
+        _helper_row(constant, "unrelated"),
+        _helper_row(caller, "implements", criteria=("AC1",)),
+    ]
+    users = helper_users(rows, hunks)
+    assert constant.hunk_id not in users
+
+
 def test_adjacent_added_functions_are_separate_hunks() -> None:
     patch = (
         "@@ -1,1 +1,5 @@\n"
