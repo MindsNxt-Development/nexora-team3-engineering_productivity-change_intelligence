@@ -221,7 +221,36 @@ const pr88 = pullRequest({
     semantic: {
       available: true,
       overall: "fully_addressed",
-      scope_decision: { scope_verdict: "in_scope", confidence: "high", fulfilment_summary: {}, limitations: [] },
+      scope_decision: {
+        scope_verdict: "in_scope",
+        confidence: "high",
+        fulfilment_summary: {},
+        limitations: [],
+        cross_task_impacts: [
+          {
+            task_id: "team2:task:export-orders",
+            title: "Export orders",
+            status: "To Do",
+            repository: "example/shop",
+            impact_type: "implements_other_task",
+            affected_criteria: ["Export writes a header row."],
+            evidence: ["def export_orders():"],
+            reason: "The pull request adds the export this task asks for.",
+            confidence: "medium",
+          },
+          {
+            task_id: "team2:task:other-repo",
+            title: "Other repository task",
+            status: "To Do",
+            repository: "example/other",
+            impact_type: "no_impact",
+            affected_criteria: [],
+            evidence: [],
+            reason: "different repository",
+            confidence: "high",
+          },
+        ],
+      },
       summary:
         "Evaluated 5 functional requirement(s). Overall semantic scope: fully_addressed. Counts of matched requirements are not treated as implementation completeness.",
       in_scope_files: ["shopcore/checkout.py", "shopcore/inventory.py"],

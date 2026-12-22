@@ -67,6 +67,7 @@ const SECTIONS = [
   { id: "task", label: "Task" },
   { id: "code", label: "Code" },
   { id: "scope", label: "Scope" },
+  { id: "cross-task", label: "Other tasks" },
   { id: "impact", label: "Impact" },
   { id: "risk", label: "Risk" },
   { id: "tests", label: "Tests" },
@@ -369,6 +370,7 @@ function Report({
       <TaskSection {...props} />
       <CodeSection {...props} />
       <ScopeSection {...props} />
+      <CrossTaskSection {...props} />
       <ImpactSection {...props} />
       <RiskSection {...props} />
       <TestsSection {...props} />
@@ -1246,6 +1248,93 @@ function DirectEvidenceItem({ item }: { item: PocSemanticEvidenceItemView }) {
         </div>
       </details>
     </li>
+  );
+}
+
+const CROSS_TASK_LABELS: Record<string, string> = {
+  behaviour_change: "Behaviour change",
+  conflict_risk: "Conflict risk",
+  regression_risk: "Regression risk",
+  implements_other_task: "Implements another task",
+  possibly_impacted: "Possibly impacted",
+  no_impact: "No impact",
+};
+
+const CROSS_TASK_ORDER = [
+  "behaviour_change",
+  "conflict_risk",
+  "regression_risk",
+  "implements_other_task",
+  "possibly_impacted",
+  "no_impact",
+];
+
+function CrossTaskSection({ pullRequest, readable }: SectionProps) {
+  const decision = pullRequest.scope.semantic?.scope_decision;
+  const impacts = decision?.cross_task_impacts ?? [];
+  const notes = decision?.cross_task_notes ?? [];
+  const affected = impacts.filter((item) => item.impact_type !== "no_impact");
+  const quiet = impacts.filter((item) => item.impact_type === "no_impact");
+  return (
+    <ReportSection id="cross-task" title="Other tasks affected">
+      {notes.length > 0 ? (
+        <ul data-testid="cross-task-notes">
+          {notes.map((note) => (
+            <li key={note}>{text(readable(note))}</li>
+          ))}
+        </ul>
+      ) : null}
+      {impacts.length === 0 ? (
+        <p className="cid-note">No other-task assessment was published for this pull request.</p>
+      ) : (
+        <>
+          {CROSS_TASK_ORDER.filter((kind) => kind !== "no_impact").map((kind) => {
+            const rows = affected.filter((item) => item.impact_type === kind);
+            if (rows.length === 0) return null;
+            return (
+              <div key={kind} data-testid={`cross-task-${kind}`}>
+                <h3>{CROSS_TASK_LABELS[kind]}</h3>
+                <ul>
+                  {rows.map((item) => (
+                    <li key={item.task_id}>
+                      <strong>{item.title}</strong> ({item.status}) — {text(readable(item.reason))}
+                      {(item.affected_criteria ?? []).length > 0 ? (
+                        <ul>
+                          {(item.affected_criteria ?? []).map((criterion) => (
+                            <li key={criterion}>{criterion}</li>
+                          ))}
+                        </ul>
+                      ) : null}
+                      {(item.evidence ?? []).length > 0 ? (
+                        <ul>
+                          {(item.evidence ?? []).map((line) => (
+                            <li key={line}>
+                              <code>{line}</code>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            );
+          })}
+          {quiet.length > 0 ? (
+            <details className="cid-cross-task-quiet" data-testid="cross-task-no-impact">
+              <summary>No impact ({quiet.length})</summary>
+              <ul>
+                {quiet.map((item) => (
+                  <li key={item.task_id}>
+                    {item.title}: {text(readable(item.reason))}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          ) : null}
+        </>
+      )}
+    </ReportSection>
   );
 }
 

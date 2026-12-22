@@ -348,6 +348,18 @@ export interface PocSemanticScopeView {
       reason: string;
     }>;
     judge_model?: string | null;
+    cross_task_impacts?: Array<{
+      task_id: string;
+      title: string;
+      status: string;
+      repository: string;
+      impact_type: string;
+      affected_criteria?: string[];
+      evidence?: string[];
+      reason: string;
+      confidence?: string;
+    }>;
+    cross_task_notes?: string[];
   } | null;
 }
 

@@ -16,6 +16,7 @@ const SECTION_IDS = [
   "task",
   "code",
   "scope",
+  "cross-task",
   "impact",
   "risk",
   "tests",
@@ -64,6 +65,15 @@ describe("PullRequestReportPage", () => {
   it.each([88, 89, 90, 91])("never shows internal identifiers for pull request #%i", async (number) => {
     await openReport(number);
     expect(screen.getByTestId("pr-report-page").textContent).not.toMatch(INTERNAL_ID);
+  });
+
+  it("groups other affected tasks and collapses tasks with no impact", async () => {
+    await openReport(88);
+    const section = screen.getByTestId("report-section-cross-task");
+    expect(section).toHaveTextContent("Other tasks affected");
+    expect(section).toHaveTextContent("Export orders");
+    expect(section).toHaveTextContent("Export writes a header row.");
+    expect(within(section).getByTestId("cross-task-no-impact")).toHaveTextContent("Other repository task");
   });
 
   it("shows only the task name and description", async () => {
@@ -468,7 +478,7 @@ describe("PullRequestReportPage", () => {
     expect(screen.queryByTestId("full-report")).not.toBeInTheDocument();
     const visible = (report.textContent ?? "").replace("Report snapshot generated", "");
     expect(visible).not.toMatch(/Stored analysis record|Module 12|content hash|snapshot|Evidence accepted/i);
-    expect(report.querySelector("details:not(.cid-scope-evidence-viewer)")).toBeNull();
+    expect(report.querySelector("details:not(.cid-scope-evidence-viewer):not(.cid-cross-task-quiet)")).toBeNull();
   });
 
   it("separates the last analysis run from the report snapshot time", async () => {
