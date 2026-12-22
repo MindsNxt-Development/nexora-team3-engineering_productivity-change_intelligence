@@ -990,10 +990,15 @@ async def attribute_hunks(
     normalisations.extend(preserving_notes)
     attributions, documentation_notes = inherit_documentation_roles(attributions, hunks)
     normalisations.extend(documentation_notes)
-    from app.change_intelligence.analysis.hunk_scope_verdict import veto_read_only_display
+    from app.change_intelligence.analysis.hunk_scope_verdict import (
+        promote_used_helpers,
+        veto_read_only_display,
+    )
 
     attributions, display_notes = veto_read_only_display(attributions, hunks)
     normalisations.extend(display_notes)
+    attributions, helper_notes = promote_used_helpers(attributions, hunks)
+    normalisations.extend(helper_notes)
     # Votes on a behaviour-preserving hunk cannot change its role.
     variations = [item for item in variations if item["hunk_id"] not in preserving]
     limitations: list[str] = []

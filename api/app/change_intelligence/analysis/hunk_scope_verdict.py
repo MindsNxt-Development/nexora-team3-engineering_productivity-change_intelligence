@@ -5,6 +5,7 @@ Fulfilment labels never enter this roll-up.
 
 from __future__ import annotations
 
+import ast
 from dataclasses import dataclass, field, replace
 from itertools import product
 
@@ -300,12 +301,208 @@ def hunk_only_reads(hunk: DiffHunk | None) -> bool:
     return not any(_WRITE.search(line[1:]) for line in hunk.changed_lines if line[:1] in "+-")
 
 
+_DEF_NAME = re.compile(
+    r"^\s*(?:async\s+)?(?:def|class|function)\s+([A-Za-z_][\w]*)"
+)
+_ASSIGN_NAME = re.compile(r"^\s*([A-Za-z_][\w]*)\s*(?::[^=]+)?=")
+_FROM_IMPORT = re.compile(r"^\s*from\s+\S+\s+import\s+(.+)$")
+_IMPORT = re.compile(r"^\s*import\s+(.+)$")
+_IDENT = re.compile(r"\b([A-Za-z_][\w]*)\b")
+
+
+def _bare(line: str) -> str:
+    return line[1:] if line[:1] in {"+", "-", " "} else line
+
+
+def _added_source(hunk: DiffHunk) -> str:
+    return "\n".join(_bare(line) for line in hunk.added_lines)
+
+
+def _regex_defined(source: str) -> set[str]:
+    names: set[str] = set()
+    for line in source.splitlines():
+        match = _DEF_NAME.match(line)
+        if match:
+            names.add(match.group(1))
+            continue
+        match = _ASSIGN_NAME.match(line)
+        if match and not line[:1].isspace() and match.group(1) not in {"if", "for", "while", "return"}:
+            names.add(match.group(1))
+            continue
+        imported = _FROM_IMPORT.match(line) or _IMPORT.match(line)
+        if not imported:
+            continue
+        for part in imported.group(1).split(","):
+            token = part.strip().strip("()")
+            if not token or token == "*":
+                continue
+            pieces = token.split()
+            names.add(pieces[-1] if pieces[0] != "as" else pieces[-1])
+            if " as " in token:
+                names.add(pieces[-1])
+            else:
+                names.add(pieces[0].split(".")[0])
+    return names
+
+
+def defined_symbols(hunk: DiffHunk) -> set[str]:
+    """Symbols a hunk defines: functions, constants, module variables, and imports."""
+    source = _added_source(hunk)
+    names: set[str] = set()
+    if hunk.enclosing_symbol:
+        names.add(hunk.enclosing_symbol.split(".")[-1])
+    if hunk.path.endswith(".py"):
+        try:
+            tree = ast.parse(source or "\n")
+        except SyntaxError:
+            tree = None
+        if tree is not None:
+            for node in tree.body:
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    names.add(node.name)
+                elif isinstance(node, ast.Assign):
+                    for target in node.targets:
+                        if isinstance(target, ast.Name):
+                            names.add(target.id)
+                elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                    names.add(node.target.id)
+                elif isinstance(node, ast.Import):
+                    for alias in node.names:
+                        names.add(alias.asname or alias.name.split(".")[0])
+                elif isinstance(node, ast.ImportFrom):
+                    for alias in node.names:
+                        if alias.name != "*":
+                            names.add(alias.asname or alias.name)
+            return names
+    names.update(_regex_defined(source))
+    return names
+
+
+def _function_source(hunk: DiffHunk) -> str:
+    source = hunk.head_source or ""
+    symbol = (hunk.enclosing_symbol or "").split(".")[-1]
+    if source and symbol and hunk.path.endswith(".py"):
+        try:
+            tree = ast.parse(source)
+        except SyntaxError:
+            tree = None
+        if tree is not None:
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == symbol:
+                    lines = source.splitlines()
+                    end = node.end_lineno or node.lineno
+                    return "\n".join(lines[node.lineno - 1 : end])
+    body = "\n".join(_bare(line) for line in hunk.body_lines) if hunk.body_lines else ""
+    return body or _added_source(hunk)
+
+
+def used_symbols(hunk: DiffHunk) -> set[str]:
+    """Names the hunk calls or reads."""
+    source = _function_source(hunk)
+    if hunk.path.endswith(".py"):
+        try:
+            tree = ast.parse(source or "\n")
+        except SyntaxError:
+            tree = None
+        if tree is not None:
+            names: set[str] = set()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+                    names.add(node.id)
+                elif isinstance(node, ast.Attribute):
+                    names.add(node.attr)
+            return names
+    return set(_IDENT.findall(source))
+
+
+def helper_users(
+    attributions: list[HunkAttribution],
+    hunks: list[DiffHunk],
+) -> dict[str, tuple[str, ...]]:
+    """Map a helper hunk to the implements symbols that call or read it."""
+    by_id = {hunk.hunk_id: hunk for hunk in hunks}
+    implementers = [
+        item
+        for item in attributions
+        if item.role == "implements" and not is_test_hunk(item)
+    ]
+    users: dict[str, list[str]] = {}
+    for helper in attributions:
+        if is_test_hunk(helper):
+            continue
+        helper_hunk = by_id.get(helper.hunk_id)
+        if helper_hunk is None:
+            continue
+        defined = defined_symbols(helper_hunk)
+        if not defined:
+            continue
+        for item in implementers:
+            if item.hunk_id == helper.hunk_id:
+                continue
+            user_hunk = by_id.get(item.hunk_id)
+            if user_hunk is None:
+                continue
+            if not (defined & used_symbols(user_hunk)):
+                continue
+            symbol = (item.enclosing_symbol or user_hunk.enclosing_symbol or item.hunk_id)
+            users.setdefault(helper.hunk_id, [])
+            if symbol not in users[helper.hunk_id]:
+                users[helper.hunk_id].append(str(symbol).split(".")[-1])
+    return {hunk_id: tuple(symbols) for hunk_id, symbols in users.items()}
+
+
+def promote_used_helpers(
+    attributions: list[HunkAttribution],
+    hunks: list[DiffHunk],
+) -> tuple[list[HunkAttribution], list[dict[str, str]]]:
+    """Keep a helper of an implementing hunk in scope as supports."""
+    users = helper_users(attributions, hunks)
+    criteria_by_user: dict[str, set[str]] = {}
+    for item in attributions:
+        if item.role != "implements" or is_test_hunk(item):
+            continue
+        symbol = (item.enclosing_symbol or item.hunk_id).split(".")[-1]
+        criteria_by_user.setdefault(symbol, set()).update(item.serves_criteria)
+    updated: list[HunkAttribution] = []
+    notes: list[dict[str, str]] = []
+    for item in attributions:
+        symbols = users.get(item.hunk_id)
+        if not symbols or is_test_hunk(item):
+            updated.append(item)
+            continue
+        criteria = tuple(
+            sorted(
+                {
+                    criterion
+                    for symbol in symbols
+                    for criterion in criteria_by_user.get(symbol, ())
+                }
+                | set(item.serves_criteria)
+            )
+        )
+        if item.role == "supports" and item.serves_criteria:
+            updated.append(item)
+            continue
+        reason = "used by " + ", ".join(symbols)
+        notes.append(
+            {
+                "hunk_id": item.hunk_id,
+                "from_role": item.role,
+                "to_role": "supports",
+                "reason": reason,
+            }
+        )
+        updated.append(replace(item, role="supports", serves_criteria=criteria))
+    return updated, notes
+
+
 def veto_read_only_display(
     attributions: list[HunkAttribution],
     hunks: list[DiffHunk],
 ) -> tuple[list[HunkAttribution], list[dict[str, str]]]:
     """A read-only display does not serve a criterion another hunk already implements."""
     by_id = {hunk.hunk_id: hunk for hunk in hunks}
+    helpers = helper_users(attributions, hunks)
     writers = {
         criterion
         for item in attributions
@@ -316,6 +513,9 @@ def veto_read_only_display(
     notes: list[dict[str, str]] = []
     for item in attributions:
         served = set(item.serves_criteria)
+        if item.hunk_id in helpers:
+            updated.append(item)
+            continue
         if (
             item.role in _CONTRIBUTING_ROLES
             and served

@@ -111,6 +111,59 @@ def test_read_only_display_does_not_serve_a_criterion_another_hunk_implements() 
     assert notes[0]["reason"].startswith("hunk only reads")
 
 
+def test_feature_function_with_private_helpers_is_in_scope() -> None:
+    from app.change_intelligence.analysis.hunk_scope_verdict import (
+        promote_used_helpers,
+        veto_read_only_display,
+    )
+
+    source = (
+        "LIMIT = 3\n"
+        "def _cap(value):\n"
+        "    return min(value, LIMIT)\n"
+        "def apply_limit(value):\n"
+        "    return _cap(value)\n"
+    )
+    patch = (
+        "@@ -0,0 +1,5 @@\n"
+        "+LIMIT = 3\n"
+        "+def _cap(value):\n"
+        "+    return min(value, LIMIT)\n"
+        "+def apply_limit(value):\n"
+        "+    return _cap(value)\n"
+    )
+    hunks = parse_file_hunks("src/limits.py", patch, head_source=source)
+    rows = [
+        HunkAttribution(
+            hunk_id=hunks[0].hunk_id,
+            path=hunks[0].path,
+            role="unrelated",
+            serves_criteria=(),
+            what_it_does="defines the private cap helper",
+            evidence_lines=hunks[0].added_lines,
+            path_kind="source",
+            enclosing_symbol=hunks[0].enclosing_symbol,
+        ),
+        HunkAttribution(
+            hunk_id=hunks[1].hunk_id,
+            path=hunks[1].path,
+            role="implements",
+            serves_criteria=("AC1",),
+            what_it_does="applies the limit",
+            evidence_lines=hunks[1].added_lines,
+            path_kind="source",
+            enclosing_symbol=hunks[1].enclosing_symbol,
+        ),
+    ]
+    rows, _ = veto_read_only_display(rows, hunks)
+    rows, notes = promote_used_helpers(rows, hunks)
+    assert rows[0].role == "supports"
+    assert rows[0].serves_criteria == ("AC1",)
+    assert notes[0]["reason"] == "used by apply_limit"
+    assert rows[1].role == "implements"
+    assert scope_verdict_from_hunks(rows).scope_verdict == "in_scope"
+
+
 def test_adjacent_added_functions_are_separate_hunks() -> None:
     patch = (
         "@@ -1,1 +1,5 @@\n"
