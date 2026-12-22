@@ -145,6 +145,9 @@ class TaskContext(CanonicalContext):
     acceptance_criteria: list[str] = Field(default_factory=list)
     allowed_paths: list[str] = Field(default_factory=list)
     dependency_task_ids: list[str] = Field(default_factory=list)
+    # Pull requests named on the task record (link column or updates), as
+    # ``owner/repo#number``. Empty when the source does not supply them.
+    linked_pull_requests: list[str] = Field(default_factory=list)
     status: str = Field(min_length=1)
     assignee_employee_id: str | None = None
     created_by_employee_id: str | None = None

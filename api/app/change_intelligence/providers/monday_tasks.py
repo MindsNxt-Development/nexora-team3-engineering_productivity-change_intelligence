@@ -12,6 +12,10 @@ from typing import Any
 import httpx
 
 from app.change_intelligence.providers.contracts import ReferenceResolution
+from app.change_intelligence.providers.task_links import (
+    parse_pull_request_refs,
+    repository_id_from_text,
+)
 from app.change_intelligence.providers.errors import ProviderError
 from app.change_intelligence.schemas.context import (
     ProjectContext,
@@ -34,7 +38,11 @@ query ($ids: [ID!], $cursor: String) {
         name
         column_values {
           text
+          value
           column { title }
+        }
+        updates(limit: 20) {
+          text_body
         }
       }
     }
@@ -88,6 +96,7 @@ class MondayProjectTaskProvider:
         ).strip()
         self._transport = transport
         self._cache: list[TaskContext] | None = None
+        self._duplicate_task_ids: frozenset[str] = frozenset()
         self._board_name = "Monday board"
 
     def _unavailable(self) -> ProviderError:
@@ -119,22 +128,41 @@ class MondayProjectTaskProvider:
 
     def _task_from_item(self, item: dict[str, Any], project_id: str) -> TaskContext | None:
         columns = {
-            str((value.get("column") or {}).get("title") or ""): str(value.get("text") or "")
+            str((value.get("column") or {}).get("title") or ""): value
             for value in item.get("column_values") or []
         }
-        task_id = (columns.get("Task ID") or "").strip()
+
+        def _text(title: str) -> str:
+            cell = columns.get(title) or {}
+            return str(cell.get("text") or "")
+
+        task_id = _text("Task ID").strip()
         title = str(item.get("name") or "").strip()
         if not task_id or not title:
             return None
-        status = (columns.get("Status") or "unknown").strip() or "unknown"
-        assignee = (columns.get("Assignee") or "").strip() or None
+        status = _text("Status").strip() or "unknown"
+        assignee = _text("Assignee").strip() or None
+        repository = repository_id_from_text(_text("Repository"))
+        link_cell = columns.get("PR Link") or {}
+        link_blob = " ".join(
+            part
+            for part in (str(link_cell.get("text") or ""), str(link_cell.get("value") or ""))
+            if part
+        )
+        update_blob = "\n".join(
+            str(update.get("text_body") or "")
+            for update in item.get("updates") or []
+        )
+        linked = parse_pull_request_refs(f"{link_blob}\n{update_blob}")
         return TaskContext(
             task_id=task_id,
             project_id=project_id,
             title=title,
-            description=(columns.get("Description") or "").strip() or None,
-            acceptance_criteria=_split_lines(columns.get("Acceptance Criteria") or ""),
-            allowed_paths=_split_paths(columns.get("Allowed Paths") or ""),
+            description=_text("Description").strip() or None,
+            acceptance_criteria=_split_lines(_text("Acceptance Criteria")),
+            allowed_paths=_split_paths(_text("Allowed Paths")),
+            repository_ids=[repository] if repository else [],
+            linked_pull_requests=linked,
             status=status,
             assignee_employee_id=assignee,
         )
@@ -160,8 +188,18 @@ class MondayProjectTaskProvider:
             cursor = page.get("cursor")
             if not cursor:
                 break
+        counts: dict[str, int] = {}
+        for task in tasks:
+            counts[task.task_id] = counts.get(task.task_id, 0) + 1
+        self._duplicate_task_ids = frozenset(
+            task_id for task_id, count in counts.items() if count > 1
+        )
         self._cache = tasks
         return tasks
+
+    async def duplicate_task_ids(self) -> frozenset[str]:
+        await self._load_tasks()
+        return self._duplicate_task_ids
 
     async def list_projects(
         self, organization_id: str | None = None
@@ -190,10 +228,11 @@ class MondayProjectTaskProvider:
 
     async def get_task(self, task_id: str) -> TaskContext | None:
         wanted = (task_id or "").strip()
-        for item in await self._load_tasks():
-            if item.task_id == wanted:
-                return item
-        return None
+        matches = [item for item in await self._load_tasks() if item.task_id == wanted]
+        if len(matches) != 1:
+            # A repeated Task ID is a conflict. Do not silently keep the first item.
+            return None
+        return matches[0]
 
     async def list_task_activity(self, task_id: str) -> list[TaskActivityContext]:
         if not self._configured():
