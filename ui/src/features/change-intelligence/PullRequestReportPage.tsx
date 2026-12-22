@@ -1297,7 +1297,8 @@ function CrossTaskSection({ pullRequest, readable }: SectionProps) {
                 <ul>
                   {rows.map((item) => (
                     <li key={item.task_id}>
-                      <strong>{item.title}</strong> ({item.status}) — {text(readable(item.reason))}
+                      <strong>{item.title}</strong> ({item.status})
+                      {item.delivery ? ` — ${item.delivery}` : ""} — {text(readable(item.reason))}
                       {(item.affected_criteria ?? []).length > 0 ? (
                         <ul>
                           {(item.affected_criteria ?? []).map((criterion) => (

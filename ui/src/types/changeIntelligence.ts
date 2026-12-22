@@ -358,6 +358,7 @@ export interface PocSemanticScopeView {
       evidence?: string[];
       reason: string;
       confidence?: string;
+      delivery?: string | null;
     }>;
     cross_task_notes?: string[];
   } | null;
