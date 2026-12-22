@@ -1793,7 +1793,7 @@ def _delivery(
         for case in checked:
             if case.get("covered") is False and case["case"] not in missing_parts:
                 missing_parts.append(str(case["case"]))
-        for phrase in _missing_phrases(str(item.get("how_affected") or ""), reason):
+        for phrase in _missing_phrases(str(item.get("how_affected") or "")):
             if _phrase_touches(criterion, phrase) and phrase not in missing_parts:
                 missing_parts.append(phrase)
         if missing_parts:
@@ -1810,6 +1810,26 @@ def _delivery(
                 "delivery": "partially" if criterion_partial else "fully",
             }
         )
+    # A summary sentence can share ordinary words with a criterion the judge
+    # already covered. Apply the overall reason only when that criterion is
+    # not already fully covered, or when no criterion recorded the gap itself.
+    reason_phrases = _missing_phrases(reason)
+    if reason_phrases and not partial:
+        for item in detailed:
+            touched = [
+                phrase
+                for phrase in reason_phrases
+                if _phrase_touches(item["criterion"], phrase)
+            ]
+            if not touched:
+                continue
+            item["missing_parts"] = list(item.get("missing_parts") or []) + [
+                phrase for phrase in touched if phrase not in (item.get("missing_parts") or [])
+            ]
+            item["delivery"] = "partially"
+            partial = True
+    elif reason_phrases:
+        partial = True
     if not detailed:
         return kept, "partially"
     return detailed, "partially" if partial else "fully"

@@ -671,6 +671,85 @@ def test_missing_behaviour_makes_other_task_delivery_partial() -> None:
     assert by_criterion[criteria[3]]["delivery"] == "partially"
 
 
+def test_summary_missing_phrase_does_not_uncover_a_covered_criterion() -> None:
+    criteria = [
+        "The statement shows the employee's entitlement, used days, pending days and available days.",
+        "Carried-forward days are shown separately from the base entitlement.",
+        "The statement lists each approved annual leave request with its dates and number of days.",
+        "Available days equal entitlement plus carried-forward days minus used days minus pending days.",
+    ]
+    task = _task(acceptance_criteria=criteria)
+    lines = [
+        '        "entitlement": entitlement,',
+        '        "carried_forward": carried,',
+        '        "used": used,',
+        '        "approved_requests": [',
+        '        "available": entitlement + carried - used,',
+    ]
+    row = _apply_rules(
+        task,
+        {
+            "impact_type": "implements_other_task",
+            "reason": (
+                "The PR delivers most of the leave balance statement functionality, "
+                "but omits pending days from the statement and available days calculation, "
+                "making the implementation partial for two criteria."
+            ),
+            "criteria": [
+                {
+                    "criterion": criteria[0],
+                    "evidence_lines": [lines[0], lines[2], lines[4]],
+                    "how_affected": "Pending days are not shown in the statement.",
+                    "missing_behaviour": ["pending days"],
+                    "cases": [
+                        {"case": "Shows pending days", "covered": False, "evidence_line": ""},
+                    ],
+                },
+                {
+                    "criterion": criteria[1],
+                    "evidence_lines": [lines[1]],
+                    "how_affected": "Carried-forward days are shown separately.",
+                    "missing_behaviour": [],
+                    "cases": [],
+                },
+                {
+                    "criterion": criteria[2],
+                    "evidence_lines": [lines[3]],
+                    "how_affected": "Approved annual leave requests are listed with dates and days.",
+                    "missing_behaviour": [],
+                    "cases": [],
+                },
+                {
+                    "criterion": criteria[3],
+                    "evidence_lines": [lines[4]],
+                    "how_affected": "Pending days are not subtracted from available days.",
+                    "missing_behaviour": ["pending days"],
+                    "cases": [],
+                },
+            ],
+        },
+        status="to_do",
+        repository="acme/app",
+        reach={
+            "changed_lines": lines,
+            "added_lines": lines,
+            "files": {"balances.py"},
+            "symbols": [{"name": "balance_statement", "kind": "added"}],
+            "renames": [],
+            "callers": [],
+            "side_hunks": [],
+        },
+        code=CodeMap(),
+        links=[],
+    )
+    by_criterion = {item["criterion"]: item for item in row["criteria"]}
+    assert row["delivery"] == "partially"
+    assert by_criterion[criteria[0]]["delivery"] == "partially"
+    assert by_criterion[criteria[1]]["delivery"] == "fully"
+    assert by_criterion[criteria[2]]["delivery"] == "fully"
+    assert by_criterion[criteria[3]]["delivery"] == "partially"
+
+
 def test_supports_hunk_that_implements_another_task_lowers_scope() -> None:
     decision = ScopeDecisionRecord(
         scope_verdict="in_scope",
