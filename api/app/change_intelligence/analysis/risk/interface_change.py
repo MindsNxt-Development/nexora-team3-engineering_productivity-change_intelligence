@@ -16,6 +16,7 @@ from app.change_intelligence.analysis.risk.facts import (
     collect_callers,
     collect_facts,
     is_product_path,
+    member_changes,
     mentions,
     other_open_pr_references,
 )
@@ -61,11 +62,48 @@ class InterfaceChangeEvaluator:
             )
 
         total = 0.0
+        member_items: list[tuple] = []
         evidence: list[RiskEvidence] = []
         factors: list[RiskFactor] = []
         for symbol in facts.symbols:
             if not is_product_path(symbol.path):
                 continue
+            if symbol.change == "modified":
+                members = member_changes(
+                    facts.base_sources.get(symbol.path) or "",
+                    facts.head_sources.get(symbol.path) or "",
+                    symbol.name,
+                    facts.head_sources,
+                )
+                if members is not None:
+                    base_members = member_changes(
+                        facts.base_sources.get(symbol.path) or "",
+                        facts.head_sources.get(symbol.path) or "",
+                        symbol.name,
+                        facts.base_sources,
+                    ) or []
+                    base_readers = {item.name: item.readers for item in base_members}
+                    for member in members:
+                        readers = max(member.readers, base_readers.get(member.name, 0))
+                        if member.kind == "optional_added":
+                            member_points = thresholds.interface_optional_member_points
+                            label = f"optional member {symbol.name}.{member.name} added"
+                        elif member.kind == "breaking":
+                            member_points = thresholds.interface_breaking_member_points
+                            label = f"member {symbol.name}.{member.name} removed, renamed, or required"
+                        else:
+                            scale = thresholds.interface_member_type_unread_factor + (
+                                (1.0 - thresholds.interface_member_type_unread_factor)
+                                * min(readers, thresholds.interface_member_reader_saturation)
+                                / thresholds.interface_member_reader_saturation
+                            )
+                            member_points = thresholds.interface_member_type_points * scale
+                            label = (
+                                f"type of {symbol.name}.{member.name} changed; "
+                                f"{readers} product symbol(s) read that member"
+                            )
+                        member_items.append((symbol, member.name, member_points, label))
+                    continue
             if symbol.change == "deleted":
                 kind = "renamed" if symbol.renamed_to else "removed"
                 base = thresholds.interface_removed_points
@@ -161,10 +199,40 @@ class InterfaceChangeEvaluator:
                     explanation=f"+{points:.1f} points",
                 )
             )
-        score = 100.0 * (1.0 - math.exp(-total / 30.0))
+        symbol_score = 100.0 * (1.0 - math.exp(-total / 30.0))
+        survival = 1.0 - symbol_score / 100.0
+        for symbol, member_name, member_points, label in member_items:
+            survival *= 1.0 - member_points / 100.0
+            ev = evidence_id("interface-member", symbol.path, symbol.name, member_name)
+            evidence.append(
+                RiskEvidence(
+                    evidence_id=ev,
+                    dimension=self.dimension,
+                    source_kind=RiskEvidenceSourceKind.CHANGE_SUMMARY,
+                    reference=f"{symbol.path}::{symbol.name}.{member_name}",
+                    summary=label,
+                    confidence=RiskConfidence.HIGH,
+                    file_path=symbol.path,
+                    explanation=f"+{member_points:.1f} member-level points",
+                )
+            )
+            factors.append(
+                RiskFactor(
+                    factor_id=factor_id("interface-member", symbol.path, symbol.name, member_name),
+                    dimension=self.dimension,
+                    code="member_change",
+                    summary=label,
+                    direction="increases_risk",
+                    evidence_ids=[ev],
+                    confidence=RiskConfidence.HIGH,
+                    explanation=f"+{member_points:.1f} points",
+                )
+            )
+        score = 100.0 * (1.0 - survival)
         explanation = (
-            f"Interface Change score {score:.0f}/100 = 100 × (1 − exp(−{total:.1f}/30)) "
-            "from renamed, removed, and signature-changed product symbols."
+            f"Interface Change score {score:.0f}/100 from renamed, removed, and "
+            "signature-changed product symbols and member-level class changes. "
+            "Member changes are combined with diminishing returns."
         )
         return scored(
             dimension=self.dimension,

@@ -123,7 +123,8 @@
       "leave/requests.py#4": "implements",
       "tests/test_overlapping_requests.py#1": "test"
     },
-    "scope_verdict": "in_scope"
+    "scope_verdict": "in_scope",
+    "risk_tier": 2
   },
   "leave-2": {
     "cross_task_findings": [
@@ -239,7 +240,8 @@
       "leave/reports.py#2": "unrelated",
       "tests/test_team_absences.py#1": "test"
     },
-    "scope_verdict": "out_of_scope"
+    "scope_verdict": "out_of_scope",
+    "risk_tier": 4
   },
   "leave-4": {
     "cross_task_findings": [
@@ -355,7 +357,8 @@
       "leave/models.py#1": "supports",
       "tests/test_half_day.py#1": "test"
     },
-    "scope_verdict": "in_scope"
+    "scope_verdict": "in_scope",
+    "risk_tier": 2
   },
   "leave-6": {
     "cross_task_findings": [
@@ -430,7 +433,8 @@
       "leave/requests.py#4": "implements",
       "tests/test_certificate_and_manager_notice.py#1": "test"
     },
-    "scope_verdict": "partially_in_scope"
+    "scope_verdict": "partially_in_scope",
+    "risk_tier": 1
   },
   "leave-7": {
     "cross_task_findings": [
@@ -480,7 +484,8 @@
       "tests/test_carry_forward.py#3": "test",
       "tests/test_carry_forward.py#4": "test"
     },
-    "scope_verdict": "partially_in_scope"
+    "scope_verdict": "partially_in_scope",
+    "risk_tier": 3
   },
   "library-A1T": {
     "cross_task_findings": [],
@@ -497,7 +502,8 @@
       "app/loans.py#4": "implements",
       "app/loans.py#5": "supports"
     },
-    "scope_verdict": "in_scope"
+    "scope_verdict": "in_scope",
+    "risk_tier": 2
   },
   "library-A2T": {
     "cross_task_findings": [
@@ -541,7 +547,8 @@
       "tests/test_books.py#1": "test",
       "tests/test_books.py#2": "test"
     },
-    "scope_verdict": "out_of_scope"
+    "scope_verdict": "out_of_scope",
+    "risk_tier": 4
   },
   "library-A3": {
     "cross_task_findings": [],
@@ -608,7 +615,8 @@
       "ticketing/escalation.py#1": "implements",
       "ticketing/escalation.py#2": "implements"
     },
-    "scope_verdict": "in_scope"
+    "scope_verdict": "in_scope",
+    "risk_tier": 3
   },
   "ticketing-2": {
     "cross_task_findings": [
@@ -662,7 +670,8 @@
       "ticketing/sla.py#2": "unrelated",
       "ticketing/sla.py#3": "unrelated"
     },
-    "scope_verdict": "out_of_scope"
+    "scope_verdict": "out_of_scope",
+    "risk_tier": 1
   },
   "ticketing-3": {
     "cross_task_findings": [],
@@ -678,7 +687,8 @@
       "ticketing/escalation.py#1": "implements",
       "ticketing/escalation.py#2": "implements"
     },
-    "scope_verdict": "in_scope"
+    "scope_verdict": "in_scope",
+    "risk_tier": 3
   },
   "ticketing-4": {
     "cross_task_findings": [
@@ -726,7 +736,8 @@
       "ticketing/export.py#2": "unrelated",
       "ticketing/export.py#3": "unrelated"
     },
-    "scope_verdict": "partially_in_scope"
+    "scope_verdict": "partially_in_scope",
+    "risk_tier": 3
   },
   "ticketing-5": {
     "cross_task_findings": [
@@ -820,6 +831,7 @@
       "ticketing/tickets.py#2": "unrelated",
       "ticketing/tickets.py#3": "unrelated"
     },
-    "scope_verdict": "partially_in_scope"
+    "scope_verdict": "partially_in_scope",
+    "risk_tier": 1
   }
 }

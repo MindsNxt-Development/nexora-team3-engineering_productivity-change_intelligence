@@ -1333,12 +1333,14 @@ function RiskSection({ pullRequest, readable }: SectionProps) {
             {risk.score === null
               ? `Risk is ${sentence(risk.level).toLowerCase()}, but no overall score was produced.`
               : `Risk is ${sentence(risk.level).toLowerCase()} with an overall score of ${formatScore(risk.score)}.`}
-            {factors.length > 0
-              ? ` Highest factors: ${factors
-                  .slice(0, 3)
-                  .map((factor) => `${factor.name} (${factor.score})`)
-                  .join(", ")}.`
-              : ""}
+            {(risk.top_reasons?.length ?? 0) > 0
+              ? ` Top reasons: ${(risk.top_reasons ?? []).slice(0, 3).join("; ")}.`
+              : factors.length > 0
+                ? ` Highest factors: ${factors
+                    .slice(0, 3)
+                    .map((factor) => `${factor.name} (${factor.score})`)
+                    .join(", ")}.`
+                : ""}
           </p>
           <div className="cid-stats">
             <Stat label="Risk score" value={risk.score === null ? "Not scored" : formatScore(risk.score)} />

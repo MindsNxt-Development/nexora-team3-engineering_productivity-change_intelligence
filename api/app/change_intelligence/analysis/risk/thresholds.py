@@ -226,6 +226,16 @@ class RepositoryRiskEvaluatorThresholds(CanonicalContext):
     interface_all_callers_updated_factor: float = 0.6
     # When no in-repo caller exists, the interface change is still not zero.
     interface_no_caller_factor: float = 0.5
+    # Adding an optional member with a default leaves existing constructions valid.
+    interface_optional_member_points: float = 10.0
+    # Removing or renaming a member, or adding a required member, breaks existing users.
+    interface_breaking_member_points: float = 70.0
+    # Changing a member's type is a moderate interface change before reader scaling.
+    interface_member_type_points: float = 40.0
+    # A type change with no product readers still carries half of its moderate points.
+    interface_member_type_unread_factor: float = 0.5
+    # Four product readers of the changed member saturate the type-change scale.
+    interface_member_reader_saturation: float = 4.0
 
     # --- Cross-task ---
     # Regression on a Done task, a textual or semantic conflict, and behaviour change
@@ -237,6 +247,12 @@ class RepositoryRiskEvaluatorThresholds(CanonicalContext):
     cross_task_possibly_points: float = 8.0
     # Implementing another task is a small process signal.
     cross_task_implements_points: float = 5.0
+    # A Done task's behaviour is already relied on, so its findings keep full weight.
+    cross_task_done_weight: float = 1.0
+    # Work in progress is partly relied on.
+    cross_task_in_progress_weight: float = 0.8
+    # Unstarted work is less exposed to a regression.
+    cross_task_todo_weight: float = 0.6
 
     # --- Blast radius ---
     blast_direct_bands: list[CountScoreBand] = Field(

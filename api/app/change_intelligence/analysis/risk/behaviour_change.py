@@ -35,6 +35,8 @@ from app.change_intelligence.schemas.risk import (
 def behaviour_symbol_facts(facts: ChangeFacts, context: RiskEvaluationInput) -> list[dict]:
     thresholds = context.resolved_thresholds()
     rows: list[dict] = []
+    # Scope attribution is intentionally ignored here: every modified product
+    # symbol is scored, whichever task its hunk was attributed to.
     for symbol in facts.symbols:
         if symbol.change != "modified" or not is_product_path(symbol.path):
             continue

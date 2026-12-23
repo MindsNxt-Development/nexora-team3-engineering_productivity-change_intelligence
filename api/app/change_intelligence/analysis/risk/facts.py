@@ -177,6 +177,97 @@ def _signature(source: str, qualname: str) -> str | None:
     return None
 
 
+@dataclass
+class MemberChange:
+    name: str
+    kind: str  # optional_added, breaking, type_changed
+    readers: int = 0
+
+
+def _class_members(source: str, qualname: str) -> dict[str, tuple[str, bool, str]] | None:
+    """Member name -> (annotation, has_default, kind)."""
+    node = _symbol_node(source, qualname)
+    if not isinstance(node, ast.ClassDef):
+        return None
+    members: dict[str, tuple[str, bool, str]] = {}
+    for stmt in node.body:
+        if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+            members[stmt.target.id] = (ast.dump(stmt.annotation), stmt.value is not None, "field")
+        elif isinstance(stmt, ast.Assign):
+            for target in stmt.targets:
+                if isinstance(target, ast.Name):
+                    members[target.id] = (ast.dump(stmt.value), True, "attribute")
+        elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            members[stmt.name] = (_signature(_segment(source, stmt), stmt.name) or "", True, "method")
+            if stmt.name == "__init__":
+                for inner in ast.walk(stmt):
+                    if isinstance(inner, ast.Assign):
+                        for target in inner.targets:
+                            if (
+                                isinstance(target, ast.Attribute)
+                                and isinstance(target.value, ast.Name)
+                                and target.value.id == "self"
+                                and target.attr not in members
+                            ):
+                                members[target.attr] = (ast.dump(inner.value), True, "attribute")
+    return members
+
+
+def _member_readers(sources: dict[str, str], member: str) -> int:
+    readers: set[str] = set()
+    for path, body in sources.items():
+        if not body or not path.endswith(".py") or not is_product_path(path):
+            continue
+        try:
+            tree = ast.parse(body)
+        except SyntaxError:
+            continue
+        for node in tree.body:
+            owners = [node]
+            if isinstance(node, ast.ClassDef):
+                owners = [member_node for member_node in node.body if isinstance(member_node, (ast.FunctionDef, ast.AsyncFunctionDef))] or [node]
+            for owner in owners:
+                for inner in ast.walk(owner):
+                    if isinstance(inner, ast.Attribute) and inner.attr == member and isinstance(inner.ctx, ast.Load):
+                        name = getattr(owner, "name", "<module>")
+                        if isinstance(node, ast.ClassDef) and owner is not node:
+                            name = f"{node.name}.{name}"
+                        readers.add(f"{path}::{name}")
+                        break
+                    if (
+                        isinstance(inner, ast.Call)
+                        and any(keyword.arg == member for keyword in inner.keywords)
+                    ):
+                        name = getattr(owner, "name", "<module>")
+                        if isinstance(node, ast.ClassDef) and owner is not node:
+                            name = f"{node.name}.{name}"
+                        readers.add(f"{path}::{name}")
+                        break
+    return len(readers)
+
+
+def member_changes(base: str, head: str, qualname: str, sources: dict[str, str]) -> list[MemberChange] | None:
+    before = _class_members(base, qualname)
+    after = _class_members(head, qualname)
+    if before is None or after is None:
+        return None
+    changes: list[MemberChange] = []
+    for name, (annotation, has_default, _kind) in before.items():
+        if name not in after:
+            changes.append(MemberChange(name, "breaking", _member_readers(sources, name)))
+            continue
+        new_annotation, _new_default, _ = after[name]
+        if annotation != new_annotation:
+            kind = "type_changed" if before[name][2] != "method" else "breaking"
+            changes.append(MemberChange(name, kind, _member_readers(sources, name)))
+    for name, (_annotation, has_default, _kind) in after.items():
+        if name in before:
+            continue
+        kind = "optional_added" if has_default else "breaking"
+        changes.append(MemberChange(name, kind, _member_readers(sources, name)))
+    return changes
+
+
 def _module_level_assignment(source: str, name: str) -> str | None:
     try:
         tree = ast.parse(source)

@@ -21,10 +21,58 @@ from app.change_intelligence.schemas.risk import (
 )
 
 _DONE = {"done", "closed", "completed", "complete"}
+_IN_PROGRESS = {"in progress", "in_progress", "working on it", "working_on_it", "in-progress"}
+_TODO = {"to do", "todo", "to_do", "open", "backlog"}
 
 
 def _is_done(status: object) -> bool:
     return str(status or "").strip().casefold() in _DONE
+
+
+def _status_weight(status: object, thresholds) -> float:
+    value = str(status or "").strip().casefold()
+    if value in _DONE:
+        return thresholds.cross_task_done_weight
+    if value in _IN_PROGRESS:
+        return thresholds.cross_task_in_progress_weight
+    if value in _TODO:
+        return thresholds.cross_task_todo_weight
+    return thresholds.cross_task_todo_weight
+
+
+def _causing_symbol(row: dict, symbols: list[str]) -> str:
+    """The pull-request symbol that causes this finding."""
+    import re
+
+    reason = str(row.get("reason") or "")
+    text = " ".join(
+        [reason, " ".join(str(item) for item in (row.get("evidence") or []))]
+    )
+    # The subject of the finding is the pull-request symbol that causes it.
+    subject = re.search(
+        r"(?:rely on:\s*|edit\s+|behavior of\s+|behaviour of\s+|removes or renames\s+)([A-Za-z_][\w.]*)",
+        reason,
+    )
+    if subject:
+        leaf = subject.group(1).rstrip(".").split(".")[-1]
+        for symbol in symbols:
+            if symbol.split(".")[-1] == leaf:
+                return symbol
+        return leaf
+    named = []
+    for symbol in symbols:
+        leaf = symbol.split(".")[-1]
+        if re.search(rf"\b{re.escape(leaf)}\b", reason):
+            named.append(symbol)
+    if named:
+        return named[0]
+    for symbol in symbols:
+        leaf = symbol.split(".")[-1]
+        if re.search(rf"\b{re.escape(leaf)}\b", text):
+            named.append(symbol)
+    if named:
+        return named[0]
+    return str(row.get("task_id") or "unknown")
 
 
 def conflict_kind(row: dict) -> str:
@@ -93,7 +141,16 @@ class CrossTaskRiskEvaluator:
                 unscored_reason="Cross-task findings unavailable",
             )
 
-        survival = 1.0
+        changed_symbols: list[str] = []
+        summary = impact.change_summary
+        for item in summary.symbol_changes:
+            change = str(getattr(item.change_kind, "value", item.change_kind))
+            if change == "unchanged":
+                continue
+            name = item.qualname or item.name
+            if name not in changed_symbols:
+                changed_symbols.append(name)
+        groups: dict[str, tuple[float, dict, str]] = {}
         evidence: list[RiskEvidence] = []
         factors: list[RiskFactor] = []
         for row in impacts:
@@ -128,15 +185,24 @@ class CrossTaskRiskEvaluator:
                 label = "implements_other_task"
             if points <= 0:
                 continue
+            points *= _status_weight(row.get("status"), thresholds)
+            group = _causing_symbol(row, changed_symbols)
+            previous = groups.get(group)
+            if previous is None or points > previous[0]:
+                groups[group] = (points, row, label)
+        survival = 1.0
+        for group, (points, row, label) in groups.items():
+            task = str(row.get("task_id") or "other task")
+            kind = str(row.get("impact_type") or "no_impact")
             survival *= 1.0 - points / 100.0
-            ev = evidence_id("cross-task", task, kind)
+            ev = evidence_id("cross-task", group, task, kind)
             evidence.append(
                 RiskEvidence(
                     evidence_id=ev,
                     dimension=self.dimension,
                     source_kind=RiskEvidenceSourceKind.SCOPE_COMPARISON,
                     reference=task,
-                    summary=f"{task}: {label}",
+                    summary=f"{group}: {task}: {label}",
                     confidence=RiskConfidence.MEDIUM,
                     explanation=str(row.get("reason") or label),
                 )
@@ -155,8 +221,9 @@ class CrossTaskRiskEvaluator:
             )
         score = 100.0 * (1.0 - survival)
         explanation = (
-            f"Cross-Task Risk score {score:.0f}/100 from {len(factors)} affected task(s). "
-            "Each task contributes its own points, combined as 100 × (1 − Π(1 − p))."
+            f"Cross-Task Risk score {score:.0f}/100 from {len(factors)} causing symbol group(s). "
+            "Each group keeps its strongest status-weighted finding, and groups are combined "
+            "with diminishing returns as 100 × (1 − Π(1 − p))."
         )
         return scored(
             dimension=self.dimension,

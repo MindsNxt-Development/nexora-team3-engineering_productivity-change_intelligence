@@ -1,0 +1,25 @@
+{
+  "tiers": [
+    [
+      "ticketing-5",
+      "ticketing-2",
+      "ticketing-7",
+      "leave-6"
+    ],
+    [
+      "leave-5",
+      "leave-1",
+      "library-A1T"
+    ],
+    [
+      "ticketing-4",
+      "leave-7",
+      "ticketing-1",
+      "ticketing-3"
+    ],
+    [
+      "leave-3",
+      "library-A2T"
+    ]
+  ]
+}

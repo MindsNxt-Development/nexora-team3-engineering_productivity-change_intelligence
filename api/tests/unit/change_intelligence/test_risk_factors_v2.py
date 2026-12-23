@@ -60,6 +60,26 @@ def test_default_weights_are_the_seven_factors() -> None:
     assert RiskDimension.HISTORICAL_RELIABILITY not in DEFAULT_RISK_DIMENSION_WEIGHTS
 
 
+def test_overall_keeps_the_worst_factor() -> None:
+    context = _captured("leave-3")
+    dims = list(_dims(context).values())
+    scored = [item for item in dims if item.scored and item.score is not None]
+    worst = max(item.score for item in scored)
+    covered = sum(item.weight for item in scored)
+    average = sum(item.weight * item.score for item in scored) / covered
+    score, _level, _coverage = aggregate_overall_risk_score(dims)
+    if score is not None:
+        assert score == pytest.approx(0.6 * worst + 0.4 * average)
+
+
+def test_optional_dataclass_field_is_low_interface_risk() -> None:
+    dims = _dims(_captured("leave-6"))
+    interface = dims[RiskDimension.INTERFACE_CHANGE]
+    optional = [factor for factor in interface.factors if "optional member" in factor.summary]
+    assert optional
+    assert "+10.0" in (optional[0].explanation or "")
+
+
 def test_added_only_change_has_no_behaviour_or_blast_risk() -> None:
     dims = _dims(_captured("ticketing-1"))
     assert dims[RiskDimension.BEHAVIOUR_CHANGE].score == 0.0

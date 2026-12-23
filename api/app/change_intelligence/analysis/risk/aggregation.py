@@ -94,13 +94,67 @@ def build_aggregation_explanation(
         for weighted, name, score in contributions[:3]
     )
     missing = ", ".join(d.value for d in coverage.unscored_dimensions) or "none"
+    policy = ""
+    if RiskDimension.BEHAVIOUR_CHANGE in weight_config.weights:
+        policy = (
+            "Overall = 0.6 × the highest scored factor + 0.4 × the weighted average "
+            "of scored factors, with weights renormalised over scored factors. "
+        )
     return (
         f"Overall risk score {overall_score:.0f}/100 → {overall_level.value} "
         f"(coverage {coverage.coverage_ratio:.0%}). "
+        f"{policy}"
         f"Top contributors: {top or 'none'}. "
         f"Unscored dimensions limiting coverage: {missing}. "
         "Not a production failure probability."
     )
+
+
+_PLAIN_FACTOR = {
+    RiskDimension.BEHAVIOUR_CHANGE: "Existing behaviour of modified code changed",
+    RiskDimension.INTERFACE_CHANGE: "A public interface was renamed, removed, or changed",
+    RiskDimension.CROSS_TASK_RISK: "The change affects other tasks",
+    RiskDimension.BLAST_RADIUS: "Many product-code dependents rely on the changed symbols",
+    RiskDimension.SCOPE_DEVIATION: "Part of the change is outside the linked task",
+    RiskDimension.VALIDATION: "The change is weakly validated by CI or tests",
+    RiskDimension.CHANGE_SIZE: "The production change is large",
+    RiskDimension.HISTORICAL_RELIABILITY: "This code has a history of failures",
+}
+
+
+def top_risk_reasons(
+    dimensions: list[DimensionRiskAssessment],
+    coverage: RiskEvidenceCoverage,
+    weight_config: RiskWeightConfig,
+) -> list[str]:
+    """Plain-language reasons from the three highest weighted contributions."""
+    by_dim = {item.dimension: item for item in dimensions}
+    ranked: list[tuple[float, RiskDimension]] = []
+    for dimension in coverage.scored_dimensions:
+        item = by_dim[dimension]
+        if item.score is None or item.score <= 0:
+            continue
+        ranked.append((weight_config.weights[dimension] * item.score, dimension))
+    ranked.sort(key=lambda row: (-row[0], row[1].value))
+    reasons: list[str] = []
+    for _weighted, dimension in ranked[:3]:
+        item = by_dim[dimension]
+        label = _PLAIN_FACTOR.get(dimension, dimension.value.replace("_", " "))
+        detail = ""
+        scored_factors = [factor for factor in item.factors if factor.direction == "increases_risk"]
+        if scored_factors:
+            detail = ": " + _plain_detail(scored_factors[0].summary)
+        reasons.append(f"{label}{detail} ({item.score:.0f}/100)")
+    return reasons
+
+
+def _plain_detail(summary: str) -> str:
+    import re
+
+    text = summary.split(";")[0]
+    text = re.sub(r"\s*\+\d+(?:\.\d+)?(?:\s*points)?", "", text)
+    text = re.sub(r"\s*×.*$", "", text)
+    return text.strip()
 
 
 def assessment_id_for(context: RiskEvaluationInput) -> str:
@@ -225,6 +279,7 @@ class ChangeRiskAggregationService:
             explanation=explanation,
             limitations=list(dict.fromkeys(limitations)),
             unscored_factors=unscored_factors,
+            top_reasons=top_risk_reasons(dimensions, coverage, weight_config),
             claims_production_failure_probability=False,
         )
 

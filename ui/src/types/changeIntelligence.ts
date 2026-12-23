@@ -473,6 +473,7 @@ export interface PocRiskView {
   coverage_explanation: string | null;
   meets_minimum_coverage: boolean | null;
   unscored_dimensions: string[];
+  top_reasons?: string[];
   dimensions: PocRiskDimension[];
   limitations: string[];
 }

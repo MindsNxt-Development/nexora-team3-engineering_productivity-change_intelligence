@@ -176,6 +176,10 @@ LEGACY_RISK_DIMENSION_WEIGHTS: dict[RiskDimension, float] = {
     RiskDimension.CHANGE_SIZE: 0.10,
 }
 
+# Overall policy for the redesigned factors:
+# overall = 0.6 × max(scored factor scores) + 0.4 × weighted average of scored factors.
+# The max term keeps the worst factor from being averaged away. The average uses
+# weights renormalised over the scored factors.
 # Coverage is reported, but the overall score is withheld only when Scope Validation
 # or Impact Analysis failed. Zero means coverage alone never withholds the score.
 DEFAULT_MINIMUM_WEIGHTED_EVIDENCE_COVERAGE: float = 0.0
@@ -386,6 +390,8 @@ class ChangeRiskAssessment(CanonicalContext):
     limitations: list[str] = Field(default_factory=list)
     # Unscored factors and why each was not scored.
     unscored_factors: dict[str, str] = Field(default_factory=dict)
+    # Highest weighted contributions, in plain language.
+    top_reasons: list[str] = Field(default_factory=list)
     # Explicit non-claims for consumers.
     claims_production_failure_probability: Literal[False] = False
 
@@ -547,11 +553,21 @@ def aggregate_overall_risk_score(
 
     by_dim = {item.dimension: item for item in dimensions}
     weighted_sum = 0.0
+    worst = 0.0
     for dimension in coverage.scored_dimensions:
         item = by_dim[dimension]
         assert item.score is not None
         weighted_sum += config.weights[dimension] * item.score
-    overall = weighted_sum / coverage.covered_weight
+        worst = max(worst, item.score)
+    average = weighted_sum / coverage.covered_weight
+    if RiskDimension.BEHAVIOUR_CHANGE in config.weights:
+        # The worst scored factor is not averaged away. Sixty percent of the
+        # overall score is that worst factor; the remaining forty percent is the
+        # weighted average of the scored factors, with weights renormalised over
+        # those scored factors.
+        overall = 0.6 * worst + 0.4 * average
+    else:
+        overall = average
     level = _level_for_score(overall, config.overall_score_bands)
     return round(overall, 6), level, coverage
 

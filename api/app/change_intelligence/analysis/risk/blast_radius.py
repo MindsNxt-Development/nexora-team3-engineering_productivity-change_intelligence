@@ -60,6 +60,8 @@ class BlastRadiusEvaluator:
         tests: set[str] = set()
         unresolved: set[str] = set()
         origins: list[str] = []
+        # Scope attribution is intentionally ignored here: every modified or
+        # renamed product symbol contributes its dependents.
         for symbol in facts.symbols:
             if not is_product_path(symbol.path):
                 continue

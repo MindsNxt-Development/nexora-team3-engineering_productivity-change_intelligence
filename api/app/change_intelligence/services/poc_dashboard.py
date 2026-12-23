@@ -1782,6 +1782,7 @@ def _risk(result: AcceptancePipelineResult) -> PocRiskView:
         coverage_explanation=risk.coverage.explanation,
         meets_minimum_coverage=risk.coverage.meets_minimum,
         unscored_dimensions=[item.value for item in risk.coverage.unscored_dimensions],
+        top_reasons=list(risk.top_reasons),
         dimensions=[
             PocRiskDimension(
                 dimension=item.dimension.value,

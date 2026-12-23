@@ -230,6 +230,7 @@ class PocRiskView(BaseModel):
     coverage_explanation: str | None = None
     meets_minimum_coverage: bool | None = None
     unscored_dimensions: list[str] = Field(default_factory=list)
+    top_reasons: list[str] = Field(default_factory=list)
     dimensions: list[PocRiskDimension] = Field(default_factory=list)
     limitations: list[str] = Field(default_factory=list)
 
