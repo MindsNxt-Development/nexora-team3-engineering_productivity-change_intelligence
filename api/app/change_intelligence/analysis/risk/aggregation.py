@@ -97,8 +97,11 @@ def build_aggregation_explanation(
     policy = ""
     if RiskDimension.BEHAVIOUR_CHANGE in weight_config.weights:
         policy = (
-            "Overall = 0.6 × the highest scored factor + 0.4 × the weighted average "
-            "of scored factors, with weights renormalised over scored factors. "
+            "Overall = 0.6 × the highest scored break-risk factor (behaviour change, "
+            "interface change, cross-task risk, blast radius, validation) + 0.4 × the "
+            "weighted average of all scored factors, with weights renormalised over "
+            "scored factors. Scope deviation and change size are process/review signals "
+            "and contribute only through the weighted average. "
         )
     return (
         f"Overall risk score {overall_score:.0f}/100 → {overall_level.value} "
@@ -110,16 +113,99 @@ def build_aggregation_explanation(
     )
 
 
-_PLAIN_FACTOR = {
-    RiskDimension.BEHAVIOUR_CHANGE: "Existing behaviour of modified code changed",
-    RiskDimension.INTERFACE_CHANGE: "A public interface was renamed, removed, or changed",
-    RiskDimension.CROSS_TASK_RISK: "The change affects other tasks",
-    RiskDimension.BLAST_RADIUS: "Many product-code dependents rely on the changed symbols",
-    RiskDimension.SCOPE_DEVIATION: "Part of the change is outside the linked task",
-    RiskDimension.VALIDATION: "The change is weakly validated by CI or tests",
-    RiskDimension.CHANGE_SIZE: "The production change is large",
-    RiskDimension.HISTORICAL_RELIABILITY: "This code has a history of failures",
-}
+# A factor is a meaningful reason only when its own score is at least 30.
+MEANINGFUL_REASON_SCORE = 30.0
+
+
+def _magnitude(score: float) -> str:
+    if score >= 75:
+        return "large"
+    if score >= 50:
+        return "moderate"
+    return "small"
+
+
+def _dependent_count_word(count: int) -> str:
+    if count >= 6:
+        return "many"
+    if count >= 3:
+        return "several"
+    return "few"
+
+
+def _concrete_symbol(item: DimensionRiskAssessment) -> str:
+    """The concrete symbol behind the strongest evidence of one factor."""
+    import re
+
+    best_symbol = ""
+    best_points = -1.0
+    for evidence in item.evidence:
+        reference = evidence.reference or ""
+        if "::" not in reference:
+            continue
+        symbol = reference.split("::", 1)[1].strip()
+        if not symbol:
+            continue
+        points = 0.0
+        match = re.search(r"=\s*(\d+(?:\.\d+)?)\s*$|\+(\d+(?:\.\d+)?)", evidence.explanation or "")
+        if match:
+            points = float(match.group(1) or match.group(2))
+        if points >= best_points:
+            best_points = points
+            best_symbol = symbol
+    if best_symbol:
+        return best_symbol
+    for factor in item.factors:
+        if factor.direction != "increases_risk":
+            continue
+        match = re.search(r"\b([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\b", factor.summary or "")
+        if match and match.group(1) not in {"product", "direct", "transitive"}:
+            # Prefer an explicit path::symbol in the summary.
+            located = re.search(r"::([A-Za-z_][\w.]*)", factor.summary or "")
+            if located:
+                return located.group(1)
+    return ""
+
+
+def _blast_dependents(item: DimensionRiskAssessment) -> int:
+    import re
+
+    direct = 0
+    transitive = 0
+    for evidence in item.evidence:
+        match = re.search(r"direct=(\d+)\s+transitive=(\d+)", evidence.summary or "")
+        if match:
+            direct = int(match.group(1))
+            transitive = int(match.group(2))
+            break
+    return direct + transitive
+
+
+def _reason_text(dimension: RiskDimension, item: DimensionRiskAssessment) -> str:
+    score = float(item.score or 0.0)
+    size = _magnitude(score)
+    symbol = _concrete_symbol(item)
+    named = f" of {symbol}" if symbol else ""
+    if dimension == RiskDimension.BEHAVIOUR_CHANGE:
+        return f"A {size} behaviour change{named}"
+    if dimension == RiskDimension.INTERFACE_CHANGE:
+        return f"A {size} interface change{named}"
+    if dimension == RiskDimension.CROSS_TASK_RISK:
+        return f"A {size} effect on other tasks{(' caused by ' + symbol) if symbol else ''}"
+    if dimension == RiskDimension.BLAST_RADIUS:
+        count = _blast_dependents(item)
+        word = _dependent_count_word(count)
+        target = symbol or "the changed symbols"
+        return f"{word.capitalize()} product-code dependents rely on {target}"
+    if dimension == RiskDimension.SCOPE_DEVIATION:
+        return f"A {size} share of the change is outside the linked task"
+    if dimension == RiskDimension.VALIDATION:
+        return f"A {size} validation gap{(' for ' + symbol) if symbol else ''}"
+    if dimension == RiskDimension.CHANGE_SIZE:
+        return f"A {size} production change"
+    if dimension == RiskDimension.HISTORICAL_RELIABILITY:
+        return f"A {size} history of failures{named}"
+    return f"A {size} {dimension.value.replace('_', ' ')}{named}"
 
 
 def top_risk_reasons(
@@ -127,34 +213,23 @@ def top_risk_reasons(
     coverage: RiskEvidenceCoverage,
     weight_config: RiskWeightConfig,
 ) -> list[str]:
-    """Plain-language reasons from the three highest weighted contributions."""
+    """Plain-language reasons from the highest weighted contributions.
+
+    A factor is included only when its score is meaningful (score ≥ 30).
+    """
     by_dim = {item.dimension: item for item in dimensions}
     ranked: list[tuple[float, RiskDimension]] = []
     for dimension in coverage.scored_dimensions:
         item = by_dim[dimension]
-        if item.score is None or item.score <= 0:
+        if item.score is None or item.score < MEANINGFUL_REASON_SCORE:
             continue
         ranked.append((weight_config.weights[dimension] * item.score, dimension))
     ranked.sort(key=lambda row: (-row[0], row[1].value))
     reasons: list[str] = []
     for _weighted, dimension in ranked[:3]:
         item = by_dim[dimension]
-        label = _PLAIN_FACTOR.get(dimension, dimension.value.replace("_", " "))
-        detail = ""
-        scored_factors = [factor for factor in item.factors if factor.direction == "increases_risk"]
-        if scored_factors:
-            detail = ": " + _plain_detail(scored_factors[0].summary)
-        reasons.append(f"{label}{detail} ({item.score:.0f}/100)")
+        reasons.append(f"{_reason_text(dimension, item)} ({item.score:.0f}/100)")
     return reasons
-
-
-def _plain_detail(summary: str) -> str:
-    import re
-
-    text = summary.split(";")[0]
-    text = re.sub(r"\s*\+\d+(?:\.\d+)?(?:\s*points)?", "", text)
-    text = re.sub(r"\s*×.*$", "", text)
-    return text.strip()
 
 
 def assessment_id_for(context: RiskEvaluationInput) -> str:

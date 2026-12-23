@@ -201,10 +201,10 @@ class CrossTaskRiskEvaluator:
                     evidence_id=ev,
                     dimension=self.dimension,
                     source_kind=RiskEvidenceSourceKind.SCOPE_COMPARISON,
-                    reference=task,
+                    reference=f"{task}::{group}",
                     summary=f"{group}: {task}: {label}",
                     confidence=RiskConfidence.MEDIUM,
-                    explanation=str(row.get("reason") or label),
+                    explanation=f"{row.get('reason') or label} +{points:.0f} points",
                 )
             )
             factors.append(

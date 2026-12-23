@@ -13,6 +13,7 @@ from app.change_intelligence.analysis.risk.facts import collect_callers
 from app.change_intelligence.analysis.risk.registry import RepositoryRiskEvaluatorRegistry
 from app.change_intelligence.schemas.repository_impact import UnifiedImpactAnalysisResult
 from app.change_intelligence.schemas.risk import (
+    BREAK_RISK_DIMENSIONS,
     DEFAULT_RISK_DIMENSION_WEIGHTS,
     RiskAssessmentRequest,
     RiskDimension,
@@ -60,11 +61,11 @@ def test_default_weights_are_the_seven_factors() -> None:
     assert RiskDimension.HISTORICAL_RELIABILITY not in DEFAULT_RISK_DIMENSION_WEIGHTS
 
 
-def test_overall_keeps_the_worst_factor() -> None:
+def test_overall_keeps_the_worst_break_risk_factor() -> None:
     context = _captured("leave-3")
     dims = list(_dims(context).values())
     scored = [item for item in dims if item.scored and item.score is not None]
-    worst = max(item.score for item in scored)
+    worst = max(item.score for item in scored if item.dimension in BREAK_RISK_DIMENSIONS)
     covered = sum(item.weight for item in scored)
     average = sum(item.weight * item.score for item in scored) / covered
     score, _level, _coverage = aggregate_overall_risk_score(dims)
@@ -134,3 +135,53 @@ def test_missing_impact_is_unscored_not_zero() -> None:
     assert score is None
     assert level == RiskLevel.INSUFFICIENT_EVIDENCE
     assert _impact() is not None
+
+
+def test_behaviour_preserving_rename_adds_no_behaviour_or_blast() -> None:
+    dims = _dims(_captured("ticketing-2"))
+    assert dims[RiskDimension.BEHAVIOUR_CHANGE].score == 0.0
+    assert dims[RiskDimension.BLAST_RADIUS].score == 0.0
+    assert dims[RiskDimension.INTERFACE_CHANGE].score > 0
+
+
+def test_optional_parameter_is_compatible_interface_change() -> None:
+    dims = _dims(_captured("leave-6"))
+    interface = dims[RiskDimension.INTERFACE_CHANGE]
+    compatible = [factor for factor in interface.factors if "compatible signature change of submit_request" in factor.summary]
+    assert compatible
+    assert "+10.0" in (compatible[0].explanation or "")
+    assert interface.score < 30
+
+
+def test_member_level_blast_counts_only_member_readers() -> None:
+    from app.change_intelligence.analysis.risk.facts import collect_facts
+
+    facts = collect_facts(_captured("leave-5"))
+    callers = facts.product_callers[("leave/models.py", "LeaveRequest")]
+    assert len(callers.direct_product) < 17
+
+
+def test_replay_ranking_expectations_cover_every_tier_case() -> None:
+    import json
+
+    root = Path(__file__).resolve().parents[2] / "fixtures" / "scope_replay"
+    ranking = json.loads((root / "risk_ranking.json").read_text())
+    expectations = json.loads((root / "expectations.json").read_text())
+    cases = [cid for tier in ranking["tiers"] for cid in tier]
+    assert set(cases) == set(ranking["observed"])
+    for index, tier in enumerate(ranking["tiers"], start=1):
+        for cid in tier:
+            if cid in expectations:
+                assert expectations[cid]["risk_tier"] == index
+            observed = ranking["observed"][cid]
+            assert observed["level"] in {"low", "medium", "high", "critical"}
+            assert set(observed["factors"]) >= {
+                "behaviour_change",
+                "interface_change",
+                "cross_task_risk",
+                "blast_radius",
+                "scope_deviation",
+                "validation",
+                "change_size",
+            }
+    assert ranking["spearman_with_tied_ranks"] >= 0.8

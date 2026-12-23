@@ -40,6 +40,8 @@ def behaviour_symbol_facts(facts: ChangeFacts, context: RiskEvaluationInput) -> 
     for symbol in facts.symbols:
         if symbol.change != "modified" or not is_product_path(symbol.path):
             continue
+        if symbol.behaviour_preserving:
+            continue
         behaviour = symbol.facts
         if behaviour is None:
             continue
@@ -159,6 +161,29 @@ class BehaviourChangeEvaluator:
                     evidence_ids=[ev],
                     confidence=RiskConfidence.HIGH,
                     explanation=evidence[-1].explanation,
+                )
+            )
+        preserved = [
+            symbol
+            for symbol in facts.symbols
+            if symbol.behaviour_preserving and is_product_path(symbol.path)
+        ]
+        if preserved:
+            factors.append(
+                RiskFactor(
+                    factor_id=factor_id("behaviour", "preserving", str(len(preserved))),
+                    dimension=self.dimension,
+                    code="behaviour_preserving",
+                    summary=(
+                        f"{len(preserved)} behaviour-preserving product symbol(s) contribute 0: "
+                        + ", ".join(symbol.name for symbol in preserved)
+                    ),
+                    direction="neutral",
+                    confidence=RiskConfidence.HIGH,
+                    explanation=(
+                        "Renames, moves, call-site updates, and import changes detected by "
+                        "the behaviour-preserving detector add 0."
+                    ),
                 )
             )
         added = [

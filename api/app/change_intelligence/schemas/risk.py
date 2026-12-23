@@ -177,9 +177,12 @@ LEGACY_RISK_DIMENSION_WEIGHTS: dict[RiskDimension, float] = {
 }
 
 # Overall policy for the redesigned factors:
-# overall = 0.6 × max(scored factor scores) + 0.4 × weighted average of scored factors.
-# The max term keeps the worst factor from being averaged away. The average uses
-# weights renormalised over the scored factors.
+# overall = 0.6 × max(scored break-risk factors) + 0.4 × weighted average of all
+# scored factors. Break-risk factors are behaviour change, interface change,
+# cross-task risk, blast radius, and validation. Scope deviation and change size
+# are process/review signals and contribute only through the weighted average.
+# The average uses weights renormalised over the scored factors. If no break-risk
+# factor is scored, the overall score is the weighted average.
 # Coverage is reported, but the overall score is withheld only when Scope Validation
 # or Impact Analysis failed. Zero means coverage alone never withholds the score.
 DEFAULT_MINIMUM_WEIGHTED_EVIDENCE_COVERAGE: float = 0.0
@@ -529,6 +532,18 @@ def _impact_available(dimensions: list[DimensionRiskAssessment]) -> bool:
     return bool(present) and any(d.scored for d in present)
 
 
+# Break-risk factors: the only factors that can set the worst-issue term.
+BREAK_RISK_DIMENSIONS: frozenset[RiskDimension] = frozenset(
+    {
+        RiskDimension.BEHAVIOUR_CHANGE,
+        RiskDimension.INTERFACE_CHANGE,
+        RiskDimension.CROSS_TASK_RISK,
+        RiskDimension.BLAST_RADIUS,
+        RiskDimension.VALIDATION,
+    }
+)
+
+
 def aggregate_overall_risk_score(
     dimensions: list[DimensionRiskAssessment],
     *,
@@ -553,18 +568,23 @@ def aggregate_overall_risk_score(
 
     by_dim = {item.dimension: item for item in dimensions}
     weighted_sum = 0.0
-    worst = 0.0
+    break_scores: list[float] = []
     for dimension in coverage.scored_dimensions:
         item = by_dim[dimension]
         assert item.score is not None
         weighted_sum += config.weights[dimension] * item.score
-        worst = max(worst, item.score)
+        if dimension in BREAK_RISK_DIMENSIONS:
+            break_scores.append(item.score)
     average = weighted_sum / coverage.covered_weight
-    if RiskDimension.BEHAVIOUR_CHANGE in config.weights:
-        # The worst scored factor is not averaged away. Sixty percent of the
-        # overall score is that worst factor; the remaining forty percent is the
-        # weighted average of the scored factors, with weights renormalised over
-        # those scored factors.
+    if RiskDimension.BEHAVIOUR_CHANGE in config.weights and break_scores:
+        # The worst break-risk factor is not averaged away. Sixty percent of the
+        # overall score is the highest scored break-risk factor (behaviour change,
+        # interface change, cross-task risk, blast radius, validation). The
+        # remaining forty percent is the weighted average of all scored factors,
+        # with weights renormalised over those scored factors. Scope deviation
+        # and change size are process/review signals and enter only through that
+        # average.
+        worst = max(break_scores)
         overall = 0.6 * worst + 0.4 * average
     else:
         overall = average

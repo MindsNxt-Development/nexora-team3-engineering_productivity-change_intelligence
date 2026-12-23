@@ -60,16 +60,24 @@ class BlastRadiusEvaluator:
         tests: set[str] = set()
         unresolved: set[str] = set()
         origins: list[str] = []
+        dominant = ""
+        dominant_reach = -1
         # Scope attribution is intentionally ignored here: every modified or
         # renamed product symbol contributes its dependents.
         for symbol in facts.symbols:
             if not is_product_path(symbol.path):
+                continue
+            if symbol.behaviour_preserving:
                 continue
             if symbol.change == "modified" or symbol.renamed_to or symbol.rename_of:
                 callers = facts.product_callers[(symbol.path, symbol.name)]
             else:
                 continue
             origins.append(f"{symbol.path}::{symbol.name}")
+            reach = len(callers.direct_product) + len(callers.transitive_product)
+            if reach >= dominant_reach:
+                dominant_reach = reach
+                dominant = f"{symbol.path}::{symbol.name}"
             direct |= callers.direct_product
             transitive |= callers.transitive_product
             tests |= callers.direct_test | callers.transitive_test
@@ -85,9 +93,9 @@ class BlastRadiusEvaluator:
                 evidence_id=ev,
                 dimension=self.dimension,
                 source_kind=RiskEvidenceSourceKind.DEPENDENCY_GRAPH,
-                reference=impact.analysis_id,
-                summary=(
-                    f"product dependents direct={len(direct)} transitive={len(transitive)}; "
+                    reference=dominant or impact.analysis_id,
+                    summary=(
+                        f"product dependents direct={len(direct)} transitive={len(transitive)}; "
                     f"unresolved internal={len(unresolved)}; test dependents={len(tests)}"
                 ),
                 confidence=RiskConfidence.HIGH,

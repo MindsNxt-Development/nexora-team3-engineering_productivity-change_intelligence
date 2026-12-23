@@ -236,6 +236,11 @@ class RepositoryRiskEvaluatorThresholds(CanonicalContext):
     interface_member_type_unread_factor: float = 0.5
     # Four product readers of the changed member saturate the type-change scale.
     interface_member_reader_saturation: float = 4.0
+    # A breaking signature change that still has an unresolved caller is more exposed.
+    interface_breaking_exposure_points: float = 15.0
+    # When every in-repo caller was updated, a breaking signature change keeps most
+    # of its high risk for callers outside this repository.
+    interface_breaking_updated_factor: float = 0.8
 
     # --- Cross-task ---
     # Regression on a Done task, a textual or semantic conflict, and behaviour change

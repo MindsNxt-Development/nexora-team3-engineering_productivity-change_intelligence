@@ -125,3 +125,27 @@ def test_veto_makes_a_pure_refactor_out_of_scope_and_records_it() -> None:
     ]
     assert all("behaviour-preserving" in note["reason"] for note in notes)
     assert scope_verdict_from_hunks(rows).scope_verdict == "out_of_scope"
+
+
+def test_import_only_hunk_is_behaviour_preserving() -> None:
+    hunks = inventory_changed_files(
+        [
+            (
+                "pkg/use.py",
+                "@@ -1,2 +1,2 @@\n-from pkg.old import value\n+from pkg.new import value\n x = 1\n",
+            )
+        ]
+    )
+    assert behaviour_preserving_hunks(hunks) == {"pkg/use.py#1"}
+
+
+def test_call_site_update_is_behaviour_preserving() -> None:
+    hunks = inventory_changed_files(
+        [
+            (
+                "pkg/use.py",
+                "@@ -1,3 +1,3 @@\n def run(a, b):\n-    return call(a, b)\n+    return call(a=a, b=b)\n",
+            )
+        ]
+    )
+    assert "pkg/use.py#1" in behaviour_preserving_hunks(hunks)

@@ -153,7 +153,9 @@ class ValidationEvaluator:
                 evidence_id=ev,
                 dimension=self.dimension,
                 source_kind=RiskEvidenceSourceKind.OTHER,
-                reference=impact.analysis_id,
+                reference=(
+                    f"{uncovered[0].path}::{uncovered[0].name}" if uncovered else impact.analysis_id
+                ),
                 summary=summary,
                 confidence=RiskConfidence.MEDIUM,
                 explanation=(

@@ -21,5 +21,191 @@
       "leave-3",
       "library-A2T"
     ]
-  ]
+  ],
+  "engine": "risk engine v3",
+  "observed": {
+    "ticketing-1": {
+      "overall": 0.5,
+      "level": "low",
+      "factors": {
+        "behaviour_change": 0.0,
+        "blast_radius": 0.0,
+        "change_size": 25.0,
+        "cross_task_risk": 0.0,
+        "historical_reliability": null,
+        "interface_change": 0.0,
+        "scope_deviation": 0.0,
+        "validation": 0.0
+      }
+    },
+    "ticketing-2": {
+      "overall": 70.82,
+      "level": "high",
+      "factors": {
+        "behaviour_change": 0.0,
+        "blast_radius": 0.0,
+        "change_size": 40.0,
+        "cross_task_risk": 48.0,
+        "historical_reliability": null,
+        "interface_change": 96.43,
+        "scope_deviation": 63.24,
+        "validation": 0.0
+      }
+    },
+    "ticketing-3": {
+      "overall": 0.5,
+      "level": "low",
+      "factors": {
+        "behaviour_change": 0.0,
+        "blast_radius": 0.0,
+        "change_size": 25.0,
+        "cross_task_risk": 0.0,
+        "historical_reliability": null,
+        "interface_change": 0.0,
+        "scope_deviation": 0.0,
+        "validation": 0.0
+      }
+    },
+    "ticketing-4": {
+      "overall": 4.58,
+      "level": "low",
+      "factors": {
+        "behaviour_change": 0.0,
+        "blast_radius": 0.0,
+        "change_size": 45.0,
+        "cross_task_risk": 3.0,
+        "historical_reliability": null,
+        "interface_change": 0.0,
+        "scope_deviation": 40.92,
+        "validation": 0.0
+      }
+    },
+    "ticketing-5": {
+      "overall": 33.89,
+      "level": "medium",
+      "factors": {
+        "behaviour_change": 32.29,
+        "blast_radius": 30.0,
+        "change_size": 70.0,
+        "cross_task_risk": 37.92,
+        "historical_reliability": null,
+        "interface_change": 0.0,
+        "scope_deviation": 41.93,
+        "validation": 0.0
+      }
+    },
+    "ticketing-7": {
+      "overall": 53.18,
+      "level": "high",
+      "factors": {
+        "behaviour_change": 17.72,
+        "blast_radius": 0.0,
+        "change_size": 25.0,
+        "cross_task_risk": 74.4,
+        "historical_reliability": null,
+        "interface_change": 0.0,
+        "scope_deviation": 8.0,
+        "validation": 0.0
+      }
+    },
+    "leave-1": {
+      "overall": 32.19,
+      "level": "medium",
+      "factors": {
+        "behaviour_change": 38.58,
+        "blast_radius": 30.0,
+        "change_size": 25.0,
+        "cross_task_risk": 36.0,
+        "historical_reliability": null,
+        "interface_change": 0.0,
+        "scope_deviation": 0.0,
+        "validation": 0.0
+      }
+    },
+    "leave-3": {
+      "overall": 3.3,
+      "level": "low",
+      "factors": {
+        "behaviour_change": 0.0,
+        "blast_radius": 0.0,
+        "change_size": 25.0,
+        "cross_task_risk": 0.0,
+        "historical_reliability": null,
+        "interface_change": 0.0,
+        "scope_deviation": 70.0,
+        "validation": 0.0
+      }
+    },
+    "leave-5": {
+      "overall": 60.73,
+      "level": "high",
+      "factors": {
+        "behaviour_change": 26.29,
+        "blast_radius": 45.0,
+        "change_size": 45.0,
+        "cross_task_risk": 4.8,
+        "historical_reliability": null,
+        "interface_change": 82.0,
+        "scope_deviation": 0.0,
+        "validation": 0.0
+      }
+    },
+    "leave-6": {
+      "overall": 55.52,
+      "level": "high",
+      "factors": {
+        "behaviour_change": 70.92,
+        "blast_radius": 30.0,
+        "change_size": 30.0,
+        "cross_task_risk": 11.73,
+        "historical_reliability": null,
+        "interface_change": 19.0,
+        "scope_deviation": 35.0,
+        "validation": 0.0
+      }
+    },
+    "leave-7": {
+      "overall": 4.08,
+      "level": "low",
+      "factors": {
+        "behaviour_change": 0.0,
+        "blast_radius": 0.0,
+        "change_size": 40.0,
+        "cross_task_risk": 3.0,
+        "historical_reliability": null,
+        "interface_change": 0.0,
+        "scope_deviation": 31.09,
+        "validation": 0.0
+      }
+    },
+    "library-A1T": {
+      "overall": 31.76,
+      "level": "medium",
+      "factors": {
+        "behaviour_change": 38.58,
+        "blast_radius": 30.0,
+        "change_size": 25.0,
+        "cross_task_risk": 0.0,
+        "historical_reliability": null,
+        "interface_change": 0.0,
+        "scope_deviation": 0.0,
+        "validation": 40.0
+      }
+    },
+    "library-A2T": {
+      "overall": 5.34,
+      "level": "low",
+      "factors": {
+        "behaviour_change": 0.0,
+        "blast_radius": 0.0,
+        "change_size": 25.0,
+        "cross_task_risk": 3.0,
+        "historical_reliability": null,
+        "interface_change": 0.0,
+        "scope_deviation": 70.0,
+        "validation": 0.0
+      }
+    }
+  },
+  "spearman_with_tied_ranks": 0.8
 }

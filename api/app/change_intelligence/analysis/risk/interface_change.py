@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import math
 
 from app.change_intelligence.analysis.risk._common import (
@@ -15,10 +16,12 @@ from app.change_intelligence.analysis.risk.context import RiskEvaluationInput
 from app.change_intelligence.analysis.risk.facts import (
     collect_callers,
     collect_facts,
+    function_signature_issues,
     is_product_path,
     member_changes,
     mentions,
     other_open_pr_references,
+    _symbol_node,
 )
 from app.change_intelligence.schemas.risk import (
     DimensionEvidenceStatus,
@@ -90,7 +93,10 @@ class InterfaceChangeEvaluator:
                             label = f"optional member {symbol.name}.{member.name} added"
                         elif member.kind == "breaking":
                             member_points = thresholds.interface_breaking_member_points
-                            label = f"member {symbol.name}.{member.name} removed, renamed, or required"
+                            label = (
+                                f"breaking member change of {symbol.name}.{member.name}: "
+                                "removed, renamed, required, or inserted before existing positional fields"
+                            )
                         else:
                             scale = thresholds.interface_member_type_unread_factor + (
                                 (1.0 - thresholds.interface_member_type_unread_factor)
@@ -108,7 +114,100 @@ class InterfaceChangeEvaluator:
                 kind = "renamed" if symbol.renamed_to else "removed"
                 base = thresholds.interface_removed_points
                 old_name = symbol.name
-            elif symbol.change == "modified" and symbol.signature_changed:
+                if symbol.renamed_to:
+                    old_fn = _symbol_node(facts.base_sources.get(symbol.path) or "", symbol.name)
+                    partner = next(
+                        (
+                            item
+                            for item in facts.symbols
+                            if item.change == "added" and item.name == symbol.renamed_to
+                        ),
+                        None,
+                    )
+                    new_fn = (
+                        _symbol_node(facts.head_sources.get(partner.path) or "", partner.name)
+                        if partner is not None
+                        else None
+                    )
+                    if isinstance(old_fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and isinstance(
+                        new_fn, (ast.FunctionDef, ast.AsyncFunctionDef)
+                    ):
+                        for issue in function_signature_issues(old_fn, new_fn):
+                            if issue.kind == "compatible":
+                                points = thresholds.interface_optional_member_points
+                            elif issue.kind == "moderate":
+                                points = thresholds.interface_member_type_points
+                            else:
+                                points = thresholds.interface_breaking_member_points
+                            member_items.append(
+                                (
+                                    symbol,
+                                    issue.name,
+                                    points,
+                                    f"{issue.kind} signature change of renamed {symbol.name}: {issue.detail}",
+                                )
+                            )
+            elif symbol.change == "modified":
+                old_fn = _symbol_node(facts.base_sources.get(symbol.path) or "", symbol.name)
+                new_fn = _symbol_node(facts.head_sources.get(symbol.path) or "", symbol.name)
+                if isinstance(old_fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and isinstance(
+                    new_fn, (ast.FunctionDef, ast.AsyncFunctionDef)
+                ):
+                    issues = function_signature_issues(old_fn, new_fn)
+                    if not issues:
+                        continue
+                    base_graph = getattr(impact, "base_dependency_graph", None) or impact.head_dependency_graph
+                    base_callers = collect_callers(
+                        base_graph,
+                        symbol.path,
+                        symbol.name,
+                        internal_names={symbol.name.split(".")[-1]},
+                        sources=facts.base_sources,
+                    )
+                    head_callers = collect_callers(
+                        impact.head_dependency_graph,
+                        symbol.path,
+                        symbol.name,
+                        internal_names={symbol.name.split(".")[-1]},
+                        sources=facts.head_sources,
+                    )
+                    unresolved = set(head_callers.unresolved_internal)
+                    for caller in base_callers.direct_product | base_callers.direct_test:
+                        caller_path, _, _caller = caller.partition("::")
+                        head_body = facts.head_sources.get(caller_path)
+                        base_body = facts.base_sources.get(caller_path)
+                        if head_body is None or not mentions(head_body, symbol.name):
+                            continue
+                        if head_body == base_body:
+                            unresolved.add(caller)
+                    other = other_open_pr_references(facts, symbol.name)
+                    in_repo = base_callers.direct_product | base_callers.direct_test
+                    product_callers = len(base_callers.direct_product)
+                    for issue in issues:
+                        if issue.kind == "compatible":
+                            points = thresholds.interface_optional_member_points
+                            label = f"compatible signature change of {symbol.name}: {issue.detail}"
+                        elif issue.kind == "moderate":
+                            scale = thresholds.interface_member_type_unread_factor + (
+                                (1.0 - thresholds.interface_member_type_unread_factor)
+                                * min(product_callers, thresholds.interface_member_reader_saturation)
+                                / thresholds.interface_member_reader_saturation
+                            )
+                            points = thresholds.interface_member_type_points * scale
+                            label = f"moderate signature change of {symbol.name}: {issue.detail}"
+                        else:
+                            points = thresholds.interface_breaking_member_points
+                            if unresolved or other:
+                                points = min(100.0, points + thresholds.interface_breaking_exposure_points)
+                            elif in_repo:
+                                points *= thresholds.interface_breaking_updated_factor
+                            else:
+                                points *= thresholds.interface_breaking_updated_factor
+                            label = f"breaking signature change of {symbol.name}: {issue.detail}"
+                        member_items.append((symbol, issue.name, points, label))
+                    continue
+                if not symbol.signature_changed:
+                    continue
                 kind = "signature-changed"
                 base = thresholds.interface_signature_points
                 old_name = symbol.name

@@ -59,6 +59,7 @@ class SymbolChange:
     rename_of: str | None = None
     renamed_to: str | None = None
     signature_changed: bool = False
+    behaviour_preserving: bool = False
 
 
 @dataclass
@@ -256,16 +257,340 @@ def member_changes(base: str, head: str, qualname: str, sources: dict[str, str])
         if name not in after:
             changes.append(MemberChange(name, "breaking", _member_readers(sources, name)))
             continue
-        new_annotation, _new_default, _ = after[name]
+        new_annotation, new_default, new_kind = after[name]
+        if _kind == "method" and new_kind == "method":
+            old_method = _symbol_node(base, f"{qualname}.{name}")
+            new_method = _symbol_node(head, f"{qualname}.{name}")
+            if isinstance(old_method, (ast.FunctionDef, ast.AsyncFunctionDef)) and isinstance(
+                new_method, (ast.FunctionDef, ast.AsyncFunctionDef)
+            ):
+                issues = function_signature_issues(old_method, new_method)
+                if issues:
+                    if any(issue.kind == "breaking" for issue in issues):
+                        kind = "breaking"
+                    elif any(issue.kind == "moderate" for issue in issues):
+                        kind = "type_changed"
+                    else:
+                        kind = "optional_added"
+                    changes.append(MemberChange(name, kind, _member_readers(sources, name)))
+                continue
         if annotation != new_annotation:
-            kind = "type_changed" if before[name][2] != "method" else "breaking"
+            kind = "type_changed" if _kind != "method" else "breaking"
             changes.append(MemberChange(name, kind, _member_readers(sources, name)))
+        elif has_default and not new_default and _kind != "method":
+            changes.append(MemberChange(name, "breaking", _member_readers(sources, name)))
+    before_node = _symbol_node(base, qualname)
+    after_node = _symbol_node(head, qualname)
+    positional_fields = (
+        isinstance(before_node, ast.ClassDef)
+        and isinstance(after_node, ast.ClassDef)
+        and _is_dataclass(before_node)
+        and _is_dataclass(after_node)
+    )
+    before_order = _field_order(before_node) if positional_fields else []
+    after_order = _field_order(after_node) if positional_fields else []
+    common_before = [name for name in before_order if name in after_order]
+    common_after = [name for name in after_order if name in before_order]
+    reordered = positional_fields and common_before != common_after
     for name, (_annotation, has_default, _kind) in after.items():
         if name in before:
             continue
         kind = "optional_added" if has_default else "breaking"
+        if kind == "optional_added" and positional_fields and name in after_order:
+            later = after_order[after_order.index(name) + 1 :]
+            if any(item in before for item in later):
+                kind = "breaking"
         changes.append(MemberChange(name, kind, _member_readers(sources, name)))
+    if reordered:
+        changes.append(MemberChange("order", "breaking", 0))
+    if isinstance(before_node, ast.ClassDef) and isinstance(after_node, ast.ClassDef):
+        old_bases = [ast.dump(base_item) for base_item in before_node.bases]
+        new_bases = [ast.dump(base_item) for base_item in after_node.bases]
+        if old_bases != new_bases:
+            changes.append(MemberChange("bases", "breaking", 0))
     return changes
+
+
+def class_member_scope(base: str, head: str, qualname: str) -> list[str] | None:
+    """Members that changed when a class change is limited to specific members.
+
+    None means the class itself changed as a whole, or the symbol is not a class.
+    """
+    before = _symbol_node(base, qualname)
+    after = _symbol_node(head, qualname)
+    if not isinstance(before, ast.ClassDef) or not isinstance(after, ast.ClassDef):
+        return None
+    if [ast.dump(item) for item in before.bases] != [ast.dump(item) for item in after.bases]:
+        return None
+    if [ast.dump(item) for item in before.decorator_list] != [ast.dump(item) for item in after.decorator_list]:
+        return None
+
+    def members_of(node: ast.ClassDef) -> tuple[dict[str, str], str]:
+        members: dict[str, str] = {}
+        other: list[str] = []
+        body = list(node.body)
+        if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) and isinstance(body[0].value.value, str):
+            body = body[1:]
+        for stmt in body:
+            if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+                members[stmt.target.id] = ast.dump(stmt)
+            elif isinstance(stmt, ast.Assign) and all(isinstance(target, ast.Name) for target in stmt.targets):
+                for target in stmt.targets:
+                    members[target.id] = ast.dump(stmt)
+            elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                members[stmt.name] = ast.dump(stmt)
+            elif isinstance(stmt, (ast.Import, ast.ImportFrom)):
+                continue
+            else:
+                other.append(ast.dump(stmt))
+        return members, "\n".join(other)
+
+    old_members, old_other = members_of(before)
+    new_members, new_other = members_of(after)
+    if old_other != new_other:
+        return None
+    changed = [
+        name
+        for name in dict.fromkeys([*old_members, *new_members])
+        if old_members.get(name) != new_members.get(name)
+    ]
+    # Instance attributes assigned in __init__ are members too.
+    old_self = _class_members(base, qualname) or {}
+    new_self = _class_members(head, qualname) or {}
+    for name in dict.fromkeys([*old_self, *new_self]):
+        if old_self.get(name) != new_self.get(name) and name not in changed:
+            changed.append(name)
+    if not changed:
+        return None
+    return changed
+
+
+def member_dependents(
+    sources: dict[str, str],
+    class_path: str,
+    class_name: str,
+    members: list[str],
+) -> CallerSet:
+    """Product and test symbols that reference the named members of one class."""
+    callers = CallerSet()
+    wanted = set(members)
+    leaf = class_name.split(".")[-1]
+    for path, body in sources.items():
+        if not body or not path.endswith(".py"):
+            continue
+        if not mentions(body, leaf) and path != class_path:
+            continue
+        try:
+            tree = ast.parse(body)
+        except SyntaxError:
+            continue
+        for node in tree.body:
+            owners: list[tuple[str, ast.AST]] = []
+            if isinstance(node, ast.ClassDef):
+                for member_node in node.body:
+                    if isinstance(member_node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        owners.append((f"{node.name}.{member_node.name}", member_node))
+                    else:
+                        owners.append((node.name, member_node))
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                owners.append((node.name, node))
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                continue
+            else:
+                owners.append(("<module>", node))
+            for owner_name, owner in owners:
+                if path == class_path and owner_name.split(".")[0] == leaf:
+                    own = owner_name.split(".")[-1]
+                    if owner_name == leaf or own in wanted:
+                        continue
+                if _references_member(owner, wanted):
+                    key = f"{path}::{owner_name}"
+                    if is_test_path(path):
+                        callers.direct_test.add(key)
+                    elif is_product_path(path):
+                        callers.direct_product.add(key)
+    direct_pairs = [tuple(item.split("::", 1)) for item in callers.direct_product]
+    for caller_path, caller_name in direct_pairs:
+        if caller_name == "<module>":
+            continue
+        for up_path, up_name in _source_callers(sources, caller_path, caller_name):
+            key = f"{up_path}::{up_name}"
+            if key in callers.direct_product or key in callers.direct_test:
+                continue
+            if is_test_path(up_path):
+                callers.transitive_test.add(key)
+            elif is_product_path(up_path):
+                callers.transitive_product.add(key)
+    callers.transitive_product -= callers.direct_product
+    callers.transitive_test -= callers.direct_test
+    return callers
+
+
+def _references_member(owner: ast.AST, members: set[str]) -> bool:
+    for inner in ast.walk(owner):
+        if isinstance(inner, ast.Attribute) and inner.attr in members:
+            return True
+        if isinstance(inner, ast.Call):
+            if any(keyword.arg in members for keyword in inner.keywords):
+                return True
+            callee = inner.func
+            callee_name = callee.id if isinstance(callee, ast.Name) else getattr(callee, "attr", "")
+            if callee_name in {"getattr", "hasattr", "setattr"} and len(inner.args) >= 2:
+                attr = inner.args[1]
+                if isinstance(attr, ast.Constant) and attr.value in members:
+                    return True
+    return False
+
+
+def _is_dataclass(node: ast.ClassDef) -> bool:
+    for decorator in node.decorator_list:
+        target = decorator.func if isinstance(decorator, ast.Call) else decorator
+        name = target.id if isinstance(target, ast.Name) else getattr(target, "attr", "")
+        if name in {"dataclass", "dataclasses.dataclass"} or name.endswith("dataclass"):
+            return True
+    for base in node.bases:
+        name = base.id if isinstance(base, ast.Name) else getattr(base, "attr", "")
+        if name in {"NamedTuple", "TypedDict"}:
+            return True
+    return False
+
+
+def _field_order(node: ast.ClassDef) -> list[str]:
+    order: list[str] = []
+    for stmt in node.body:
+        if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+            order.append(stmt.target.id)
+    return order
+
+
+@dataclass
+class SignatureIssue:
+    name: str
+    kind: str  # compatible, breaking, moderate
+    detail: str
+
+
+def _function_params(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[tuple[str, str, bool, str]]:
+    """(name, position kind, has default, annotation)."""
+    args = fn.args
+    positional = [*args.posonlyargs, *args.args]
+    defaults_start = len(positional) - len(args.defaults)
+    rows: list[tuple[str, str, bool, str]] = []
+    for index, arg in enumerate(positional):
+        kind = "posonly" if index < len(args.posonlyargs) else "positional"
+        has_default = index >= defaults_start
+        annotation = ast.dump(arg.annotation) if arg.annotation is not None else ""
+        rows.append((arg.arg, kind, has_default, annotation))
+    if args.vararg is not None:
+        annotation = ast.dump(args.vararg.annotation) if args.vararg.annotation is not None else ""
+        rows.append((args.vararg.arg, "vararg", True, annotation))
+    for arg, default in zip(args.kwonlyargs, args.kw_defaults):
+        annotation = ast.dump(arg.annotation) if arg.annotation is not None else ""
+        rows.append((arg.arg, "kwonly", default is not None, annotation))
+    if args.kwarg is not None:
+        annotation = ast.dump(args.kwarg.annotation) if args.kwarg.annotation is not None else ""
+        rows.append((args.kwarg.arg, "kwarg", True, annotation))
+    return rows
+
+
+def _default_of(fn: ast.FunctionDef | ast.AsyncFunctionDef, name: str) -> str | None:
+    args = fn.args
+    positional = [*args.posonlyargs, *args.args]
+    defaults_start = len(positional) - len(args.defaults)
+    for index, arg in enumerate(positional):
+        if arg.arg == name and index >= defaults_start:
+            return ast.dump(args.defaults[index - defaults_start])
+    for arg, default in zip(args.kwonlyargs, args.kw_defaults):
+        if arg.arg == name and default is not None:
+            return ast.dump(default)
+    return None
+
+
+def function_signature_issues(
+    base: ast.FunctionDef | ast.AsyncFunctionDef,
+    head: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> list[SignatureIssue]:
+    """Classify how one function or method signature changed."""
+    issues: list[SignatureIssue] = []
+    before = _function_params(base)
+    after = _function_params(head)
+    before_by = {name: (kind, has_default, annotation) for name, kind, has_default, annotation in before}
+    after_by = {name: (kind, has_default, annotation) for name, kind, has_default, annotation in after}
+    before_pos = [name for name, kind, _d, _a in before if kind in {"posonly", "positional"}]
+    after_pos = [name for name, kind, _d, _a in after if kind in {"posonly", "positional"}]
+
+    removed = [name for name in before_by if name not in after_by]
+    added = [name for name in after_by if name not in before_by]
+    # A removed parameter replaced in the same slot is a renamed parameter.
+    renamed_old: set[str] = set()
+    renamed_new: set[str] = set()
+    if len(removed) == len(added):
+        for old in removed:
+            old_kind = before_by[old][0]
+            old_index = [name for name, *_ in before].index(old)
+            candidates = [
+                name
+                for name in added
+                if name not in renamed_new and after_by[name][0] == old_kind
+                and [item for item, *_ in after].index(name) == old_index
+            ]
+            if candidates:
+                new = candidates[0]
+                renamed_old.add(old)
+                renamed_new.add(new)
+                issues.append(SignatureIssue(old, "breaking", f"parameter {old} renamed to {new}"))
+    for old in removed:
+        if old not in renamed_old:
+            issues.append(SignatureIssue(old, "breaking", f"parameter {old} removed"))
+    for new in added:
+        if new in renamed_new:
+            continue
+        kind, has_default, _annotation = after_by[new]
+        if kind in {"vararg", "kwarg"}:
+            issues.append(SignatureIssue(new, "compatible", f"optional parameter {new} added"))
+            continue
+        if not has_default:
+            issues.append(SignatureIssue(new, "breaking", f"required parameter {new} added"))
+            continue
+        if kind in {"posonly", "positional"}:
+            later = after_pos[after_pos.index(new) + 1 :]
+            if any(item in before_by for item in later):
+                issues.append(
+                    SignatureIssue(new, "breaking", f"optional parameter {new} inserted before existing positional parameters")
+                )
+                continue
+        issues.append(SignatureIssue(new, "compatible", f"optional parameter {new} added with a default"))
+
+    common_before = [name for name in before_pos if name in after_by]
+    common_after = [name for name in after_pos if name in before_by]
+    if common_before != common_after:
+        issues.append(SignatureIssue("order", "breaking", "positional parameters reordered"))
+
+    for name, (old_kind, old_default, old_annotation) in before_by.items():
+        if name not in after_by:
+            continue
+        new_kind, new_default, new_annotation = after_by[name]
+        if old_kind != new_kind and name not in {"self", "cls"}:
+            if old_kind in {"posonly", "positional"} and new_kind == "kwonly":
+                issues.append(SignatureIssue(name, "breaking", f"parameter {name} is no longer positional"))
+            elif old_kind == "kwonly" and new_kind in {"posonly", "positional"}:
+                issues.append(SignatureIssue(name, "compatible", f"parameter {name} became positional"))
+            else:
+                issues.append(SignatureIssue(name, "breaking", f"parameter {name} changed kind"))
+        if old_default and not new_default:
+            issues.append(SignatureIssue(name, "breaking", f"parameter {name} is now required"))
+        elif not old_default and new_default:
+            issues.append(SignatureIssue(name, "compatible", f"parameter {name} became optional"))
+        elif old_default and new_default and _default_of(base, name) != _default_of(head, name):
+            issues.append(SignatureIssue(name, "moderate", f"default of parameter {name} changed"))
+        if old_annotation != new_annotation:
+            issues.append(SignatureIssue(name, "moderate", f"type of parameter {name} changed"))
+
+    old_return = ast.dump(base.returns) if base.returns is not None else ""
+    new_return = ast.dump(head.returns) if head.returns is not None else ""
+    if old_return != new_return:
+        issues.append(SignatureIssue("return", "breaking", "return type changed"))
+    return issues
 
 
 def _module_level_assignment(source: str, name: str) -> str | None:
@@ -600,6 +925,30 @@ def collect_facts(context: RiskEvaluationInput) -> ChangeFacts | None:
                 current.unresolved_internal |= base_callers.unresolved_internal
 
     hunks = _hunks(context, base_sources, head_sources)
+    _mark_behaviour_preserving(symbols, base_sources, head_sources)
+    for symbol in symbols:
+        if symbol.change != "modified" or not is_product_path(symbol.path):
+            continue
+        members = class_member_scope(
+            base_sources.get(symbol.path) or "",
+            head_sources.get(symbol.path) or "",
+            symbol.name,
+        )
+        if not members:
+            continue
+        # Only specific members changed: dependents are the product symbols that
+        # reference those members, not every user of the class.
+        head_members = member_dependents(head_sources, symbol.path, symbol.name, members)
+        base_members = member_dependents(base_sources, symbol.path, symbol.name, members)
+        callers[(symbol.path, symbol.name)] = CallerSet(
+            direct_product=head_members.direct_product | base_members.direct_product,
+            transitive_product=(head_members.transitive_product | base_members.transitive_product)
+            - (head_members.direct_product | base_members.direct_product),
+            direct_test=head_members.direct_test | base_members.direct_test,
+            transitive_test=(head_members.transitive_test | base_members.transitive_test)
+            - (head_members.direct_test | base_members.direct_test),
+            unresolved_internal=set(),
+        )
     other = dict(context.other_open_pr_sources or getattr(impact, "other_open_pr_sources", None) or {})
     return ChangeFacts(
         symbols=symbols,
@@ -611,6 +960,125 @@ def collect_facts(context: RiskEvaluationInput) -> ChangeFacts | None:
         other_open_pr_sources=other,
         impact=impact,
     )
+
+
+def _mark_behaviour_preserving(
+    symbols: list[SymbolChange],
+    base_sources: dict[str, str],
+    head_sources: dict[str, str],
+) -> None:
+    """Mark symbols whose change only renames, moves, updates call sites, or updates imports.
+
+    Reuses the scope-validation behaviour-preserving detector. A modified symbol
+    is preserving when every hunk that touches it is preserving, or when the
+    symbol itself is unchanged after the detector's renames and call-site updates.
+    """
+    from app.change_intelligence.analysis.behaviour_preserving import (
+        behaviour_preserving_hunks,
+        declared_renames,
+        moved_definition,
+        symbol_behaviour_preserving,
+    )
+    from app.change_intelligence.analysis.hunk_inventory import parse_file_hunks
+
+    hunks = []
+    for path in sorted(set(base_sources) | set(head_sources)):
+        if (base_sources.get(path) or "") == (head_sources.get(path) or ""):
+            continue
+        patch = _unified_patch(path, base_sources.get(path), head_sources.get(path))
+        hunks.extend(parse_file_hunks(path, patch, head_source=head_sources.get(path)))
+    if not hunks:
+        return
+    preserving = behaviour_preserving_hunks(hunks)
+    renames = declared_renames(hunks)
+    for symbol in symbols:
+        if symbol.rename_of:
+            renames.setdefault(symbol.rename_of.split(".")[-1], symbol.name.split(".")[-1])
+        if symbol.renamed_to:
+            renames.setdefault(symbol.name.split(".")[-1], symbol.renamed_to.split(".")[-1])
+
+    by_old = {}
+    by_new = {}
+    for symbol in symbols:
+        if symbol.change == "deleted" and symbol.renamed_to:
+            by_old[(symbol.path, symbol.name)] = symbol
+        if symbol.change == "added" and symbol.rename_of:
+            by_new[(symbol.path, symbol.rename_of)] = symbol
+
+    for symbol in symbols:
+        if symbol.change == "modified" and symbol.base_source and symbol.head_source:
+            if symbol_behaviour_preserving(symbol.base_source, symbol.head_source, renames):
+                symbol.behaviour_preserving = True
+                continue
+            touching = _touching_hunks(symbol, hunks, base_sources.get(symbol.path), head_sources.get(symbol.path))
+            if touching and all(hunk.hunk_id in preserving for hunk in touching):
+                symbol.behaviour_preserving = True
+            continue
+        if symbol.change == "deleted" and symbol.base_source:
+            partner = by_new.get((symbol.path, symbol.name))
+            if partner is not None and symbol_behaviour_preserving(symbol.base_source, partner.head_source, renames):
+                symbol.behaviour_preserving = True
+                partner.behaviour_preserving = True
+                continue
+            others = [
+                body
+                for path, body in head_sources.items()
+                if body and path != symbol.path
+            ]
+            if moved_definition(symbol.base_source, others, renames):
+                symbol.behaviour_preserving = True
+        if symbol.change == "added" and symbol.head_source and symbol.rename_of:
+            partner = next(
+                (
+                    item
+                    for item in symbols
+                    if item.change == "deleted" and item.name == symbol.rename_of
+                ),
+                None,
+            )
+            if partner is not None and partner.behaviour_preserving:
+                symbol.behaviour_preserving = True
+
+
+def _symbol_span(source: str | None, qualname: str) -> tuple[int, int] | None:
+    if not source:
+        return None
+    node = _symbol_node(source, qualname)
+    if node is None:
+        return None
+    start = getattr(node, "lineno", 1)
+    decorators = getattr(node, "decorator_list", []) or []
+    if decorators:
+        start = min(start, *(item.lineno for item in decorators))
+    end = getattr(node, "end_lineno", start) or start
+    return start, end
+
+
+def _touching_hunks(symbol: SymbolChange, hunks, base: str | None, head: str | None) -> list:
+    base_span = _symbol_span(base, symbol.name)
+    head_span = _symbol_span(head, symbol.name)
+    touching = []
+    for hunk in hunks:
+        if hunk.path != symbol.path:
+            continue
+        old_line = hunk.old_start
+        new_line = hunk.new_start
+        hit = False
+        for line in hunk.body_lines:
+            if line.startswith("-"):
+                if base_span and base_span[0] <= old_line <= base_span[1]:
+                    hit = True
+                old_line += 1
+            elif line.startswith("+"):
+                if head_span and head_span[0] <= new_line <= head_span[1]:
+                    hit = True
+                new_line += 1
+            else:
+                old_line += 1
+                new_line += 1
+        if hit:
+            touching.append(hunk)
+    return touching
 
 
 def _hunks(context: RiskEvaluationInput, base_sources: dict[str, str], head_sources: dict[str, str]) -> list[dict]:
