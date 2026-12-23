@@ -114,6 +114,20 @@ class ScopeDeviationEvaluator:
                 ],
             )
 
+        decision_for_status = (
+            None if scope.semantic_scope is None else scope.semantic_scope.scope_decision
+        )
+        if decision_for_status is not None and decision_for_status.analysis_status == "analysis_failed":
+            return unscored(
+                dimension=self.dimension,
+                weight=weight,
+                status=DimensionEvidenceStatus.UNAVAILABLE,
+                confidence=RiskConfidence.NONE,
+                explanation="Scope deviation not scored: Scope Validation failed.",
+                limitations=["Scope Validation failed"],
+                unscored_reason="Scope Validation failed",
+            )
+
         files = list(scope.file_classifications)
         out_n = sum(
             1 for f in files if f.classification == ChangeClassification.OUT_OF_SCOPE
@@ -142,7 +156,12 @@ class ScopeDeviationEvaluator:
         elif verdict in {None, "insufficient_evidence"}:
             overall_pts = thresholds.scope_overall_uncertain_points
         # File-level Module 5 overlap is a retrieval hint, not a verdict.
-        score = min(overall_pts, thresholds.scope_score_cap)
+        from app.change_intelligence.analysis.risk.facts import unrelated_non_test_share
+
+        unrelated_lines, non_test_lines = unrelated_non_test_share(context)
+        share = (unrelated_lines / non_test_lines) if non_test_lines else 0.0
+        share_pts = thresholds.scope_unrelated_share_points * share
+        score = min(overall_pts + share_pts, thresholds.scope_score_cap)
 
         evidence = [
             RiskEvidence(
@@ -178,33 +197,24 @@ class ScopeDeviationEvaluator:
 
         factors = [
             RiskFactor(
-                factor_id=factor_id("scope", "out", str(out_n)),
+                factor_id=factor_id("scope", "verdict", str(verdict)),
                 dimension=self.dimension,
-                code="confirmed_out_of_scope_files",
-                summary=f"{out_n} confirmed out-of-scope file(s)",
-                direction="increases_risk" if out_n else "neutral",
+                code="scope_verdict",
+                summary=f"Scope verdict {verdict or 'insufficient_evidence'}",
+                direction="increases_risk" if overall_pts else "neutral",
                 confidence=RiskConfidence.HIGH,
-                explanation=f"+{out_n * thresholds.scope_out_of_scope_points_per_file} points",
+                explanation=f"+{overall_pts:.0f} points",
             ),
             RiskFactor(
-                factor_id=factor_id("scope", "partial", str(partial_n)),
+                factor_id=factor_id("scope", "unrelated_lines", str(unrelated_lines)),
                 dimension=self.dimension,
-                code="partially_in_scope_files",
-                summary=f"{partial_n} partially in-scope file(s)",
-                direction="increases_risk" if partial_n else "neutral",
-                confidence=RiskConfidence.MEDIUM,
-                explanation=f"+{partial_n * thresholds.scope_partial_points_per_file} points",
-            ),
-            RiskFactor(
-                factor_id=factor_id("scope", "uncertain", str(uncertain_n)),
-                dimension=self.dimension,
-                code="uncertain_scope_files",
-                summary=f"{uncertain_n} uncertain classification(s)",
-                direction="increases_risk" if uncertain_n else "neutral",
-                confidence=RiskConfidence.LOW,
+                code="unrelated_non_test_lines",
+                summary=f"{unrelated_lines} unrelated non-test line(s) of {non_test_lines}",
+                direction="increases_risk" if unrelated_lines else "neutral",
+                confidence=RiskConfidence.HIGH,
                 explanation=(
-                    f"+{uncertain_n * thresholds.scope_uncertain_points_per_file} points "
-                    "(uncertain ≠ confirmed out-of-scope)"
+                    f"+{share_pts:.1f} points = {thresholds.scope_unrelated_share_points:.0f} "
+                    f"× {unrelated_lines}/{non_test_lines}"
                 ),
             ),
         ]
@@ -214,17 +224,26 @@ class ScopeDeviationEvaluator:
             confidence = RiskConfidence.MEDIUM
 
         explanation = (
-            f"Scope deviation score {score:.0f}/100 from confirmed classifications "
-            f"(out={out_n}, partial={partial_n}, uncertain={uncertain_n}, "
-            f"overall={verdict or 'n/a'}). "
+            f"Scope deviation score {score:.0f}/100 = verdict base {overall_pts:.0f} "
+            f"({verdict or 'insufficient_evidence'}) + "
+            f"{thresholds.scope_unrelated_share_points:.0f} × "
+            f"{unrelated_lines}/{non_test_lines} unrelated non-test lines "
+            f"(+{share_pts:.1f}). "
             "Unusable mappings never produce a confirmed deviation score. "
             "Not a production failure probability."
         )
+        status = DimensionEvidenceStatus.AVAILABLE
+        limitations = list(scope.limitations)
+        if decision is None or not decision.hunk_attributions:
+            status = DimensionEvidenceStatus.PARTIAL
+            limitations.append(
+                "Hunk attributions unavailable; unrelated non-test line share is unscored"
+            )
         return scored(
             dimension=self.dimension,
             weight=weight,
             score=score,
-            status=DimensionEvidenceStatus.AVAILABLE,
+            status=status,
             confidence=confidence,
             explanation=explanation,
             limitations=list(scope.limitations),

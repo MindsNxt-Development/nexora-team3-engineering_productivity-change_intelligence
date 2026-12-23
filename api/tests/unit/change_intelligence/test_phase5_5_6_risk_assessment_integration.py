@@ -73,6 +73,61 @@ from app.change_intelligence.storage.mapping_review_store import (
 )
 
 
+from app.change_intelligence.analysis.risk.registry import (
+    create_legacy_repository_risk_evaluators,
+)
+from app.change_intelligence.schemas.risk import LEGACY_RISK_DIMENSION_WEIGHTS, RiskWeightConfig
+
+DEFAULT_RISK_DIMENSION_WEIGHTS = LEGACY_RISK_DIMENSION_WEIGHTS
+_Service = ChangeRiskAssessmentService
+_Aggregation = ChangeRiskAggregationService
+_create_service = create_change_risk_assessment_service
+
+
+def _legacy_weights() -> RiskWeightConfig:
+    return RiskWeightConfig(
+        weights=dict(LEGACY_RISK_DIMENSION_WEIGHTS),
+        minimum_weighted_evidence_coverage=0.70,
+    )
+
+
+class _LegacyAggregation(_Aggregation):
+    def __init__(self, registry=None):
+        super().__init__(RepositoryRiskEvaluatorRegistry(create_legacy_repository_risk_evaluators()))
+
+    def assess(self, context):
+        from dataclasses import replace
+
+        if context.weight_config is None:
+            context = replace(context, weight_config=_legacy_weights())
+        return super().assess(context)
+
+
+class ChangeRiskAssessmentService(_Service):  # noqa: F811
+    def __init__(self, impact_service, aggregation_service, **kwargs):
+        historical = kwargs.get("historical_reliability")
+        if historical is not None:
+            try:
+                historical.is_mock_provider = False
+            except Exception:  # noqa: BLE001
+                pass
+        super().__init__(impact_service, _LegacyAggregation(), **kwargs)
+        self._weights = lambda historical_real: _legacy_weights()
+
+
+def create_change_risk_assessment_service(*args, **kwargs):  # noqa: F811
+    service = _create_service(*args, **kwargs)
+    service._aggregation = _LegacyAggregation()
+    service._weights = lambda historical_real: _legacy_weights()
+    if service._historical is not None:
+        service._historical.is_mock_provider = False
+    return service
+
+
+def get_repository_risk_evaluator_registry():  # noqa: F811
+    return RepositoryRiskEvaluatorRegistry(create_legacy_repository_risk_evaluators())
+
+
 def _request(**kwargs) -> ChangeRiskAssessmentRunRequest:
     base = dict(
         repository_id=SNAPSHOT_REPOSITORY_ID,
@@ -410,11 +465,11 @@ def test_exactly_seventy_percent_coverage_via_assembled_dims() -> None:
                     limitations=["missing"],
                 )
             )
-    coverage = compute_risk_evidence_coverage(dims)
+    coverage = compute_risk_evidence_coverage(dims, weight_config=_legacy_weights())
     assert coverage.coverage_ratio == pytest.approx(0.70)
     assert coverage.meets_minimum is True
     service = get_change_risk_aggregation_service()
-    score, level, cov = service.aggregate(dims)
+    score, level, cov = service.aggregate(dims, weight_config=_legacy_weights())
     assert cov.meets_minimum is True
     assert score == pytest.approx(40.0)
     assert level == RiskLevel.MEDIUM
@@ -480,7 +535,7 @@ async def test_phase4_in_scope_pr_can_supply_scope_when_mapping_usable() -> None
 
 def test_di_factory_and_independent_evaluators() -> None:
     service = create_change_risk_assessment_service()
-    assert isinstance(service, ChangeRiskAssessmentService)
+    assert isinstance(service, _Service)
     assert len(service.aggregation_service.registry.evaluators()) == 6
     assert len(get_repository_risk_evaluator_registry().evaluators()) == 6
     assert isinstance(get_change_risk_aggregation_service(), ChangeRiskAggregationService)

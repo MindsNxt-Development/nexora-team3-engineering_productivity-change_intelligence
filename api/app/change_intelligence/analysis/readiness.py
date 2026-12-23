@@ -1322,7 +1322,7 @@ def _evaluate_risk(
     if (
         risk.status == RiskAssessmentStatus.INSUFFICIENT_EVIDENCE
         or risk.overall_level == RiskLevel.INSUFFICIENT_EVIDENCE
-        or not risk.coverage.meets_minimum
+        or (not risk.coverage.meets_minimum and risk.overall_score is None)
     ):
         out.lack(
             dim, Kind.INCOMPLETE, "risk_insufficient_evidence", rid,

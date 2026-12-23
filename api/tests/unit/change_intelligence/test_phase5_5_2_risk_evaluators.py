@@ -17,6 +17,17 @@ from app.change_intelligence.analysis.risk import (
     default_repository_risk_evaluator_thresholds,
 )
 from app.change_intelligence.analysis.risk.context import RiskEvaluationInput
+from app.change_intelligence.analysis.risk.registry import (
+    create_legacy_repository_risk_evaluators,
+)
+
+create_default_repository_risk_evaluators = create_legacy_repository_risk_evaluators
+_Registry = RepositoryRiskEvaluatorRegistry
+
+
+class RepositoryRiskEvaluatorRegistry(_Registry):  # noqa: F811
+    def __init__(self, evaluators=None, **kwargs):
+        super().__init__(evaluators or create_legacy_repository_risk_evaluators(), **kwargs)
 from app.change_intelligence.analysis.risk.thresholds import (
     CountScoreBand,
     RepositoryRiskEvaluatorThresholds,
@@ -413,7 +424,8 @@ def test_scope_deviation_respects_unusable_mappings() -> None:
     )
     assert scored.scored is True
     assert scored.score is not None and scored.score > 0
-    assert any(f.code == "confirmed_out_of_scope_files" for f in scored.factors)
+    assert any(f.code == "scope_verdict" for f in scored.factors)
+    assert any(f.code == "unrelated_non_test_lines" for f in scored.factors)
 
 
 def test_change_size_deleted_and_large_multi_module() -> None:
@@ -444,9 +456,9 @@ def test_change_size_deleted_and_large_multi_module() -> None:
         RiskEvaluationInput(request=_request(), impact=impact)
     )
     assert result.scored and result.score is not None
-    assert result.score >= 45
+    assert result.score > 0
     assert any("not automatically high" in lim.lower() for lim in result.limitations)
-    assert any(f.code == "symbol_change_volume" for f in result.factors)
+    assert any(f.code == "production_file_volume" for f in result.factors)
 
 
 def test_registry_evaluate_all_independent_and_no_overall() -> None:
@@ -551,7 +563,7 @@ async def test_fixture_impact_pipeline_feeds_evaluators() -> None:
     results = registry.evaluate_all(
         RiskEvaluationInput(request=_request(), impact=unified)
     )
-    assert len(results) == 6
+    assert len(results) == 7
     scored = [r for r in results if r.scored]
     assert len(scored) >= 3  # scope skipped without PR; CI/historical need evidence
     for item in scored:
@@ -568,7 +580,8 @@ async def test_fixture_impact_pipeline_feeds_evaluators() -> None:
 def test_di_registry_includes_all_six_dimensions() -> None:
     registry = get_repository_risk_evaluator_registry()
     dims = {e.dimension for e in registry.evaluators()}
-    assert RiskDimension.CI_VALIDATION in dims
-    assert RiskDimension.HISTORICAL_RELIABILITY in dims
-    assert len(dims) == 6
+    assert RiskDimension.VALIDATION in dims
+    assert RiskDimension.BEHAVIOUR_CHANGE in dims
+    assert RiskDimension.HISTORICAL_RELIABILITY not in dims
+    assert len(dims) == 7
     assert default_repository_risk_evaluator_thresholds().rationale

@@ -30,6 +30,9 @@ class BehaviourFacts:
     return_changed: bool = False
     params_changed: bool = False
     new_normalisation: list[str] = field(default_factory=list)
+    defaults_changed: bool = False
+    new_validation: list[str] = field(default_factory=list)
+    body_changed: bool = False
 
     def as_lines(self) -> list[str]:
         lines: list[str] = []
@@ -110,11 +113,16 @@ def behaviour_facts(path: str, name: str, base_source: str, head_source: str) ->
         return facts
     facts.new_calls = sorted(head.calls - base.calls)
     facts.new_raises = sorted(head.raises - base.raises)
+    if not facts.new_raises and head.raise_count > base.raise_count:
+        facts.new_raises = ["raise"]
     facts.return_changed = base.returns != head.returns
     facts.params_changed = base.params != head.params
     facts.new_normalisation = sorted(
         call for call in facts.new_calls if call.split(".")[-1] in _NORMALISE
     )
+    facts.defaults_changed = base.defaults != head.defaults
+    facts.new_validation = sorted(head.validations - base.validations)
+    facts.body_changed = base.body != head.body
     return facts
 
 
@@ -124,6 +132,44 @@ class _Fn:
     raises: set[str]
     returns: tuple[str, ...]
     params: tuple[str, ...]
+    defaults: tuple[str, ...] = ()
+    validations: set[str] = field(default_factory=set)
+    body: str = ""
+    raise_count: int = 0
+
+
+_VALIDATION_PREFIXES = ("validate", "verify", "ensure", "check_", "assert_")
+
+
+def _is_validation_call(name: str) -> bool:
+    leaf = name.split(".")[-1].lstrip("_").casefold()
+    return leaf.startswith(_VALIDATION_PREFIXES)
+
+
+def _own_nodes(fn: ast.AST) -> list[ast.AST]:
+    """Nodes of one function, excluding nested function and class bodies."""
+    found: list[ast.AST] = []
+    stack = list(ast.iter_child_nodes(fn))
+    while stack:
+        node = stack.pop()
+        found.append(node)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        stack.extend(ast.iter_child_nodes(node))
+    return found
+
+
+def _executable_dump(fn: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> str:
+    body = list(fn.body)
+    if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) and isinstance(body[0].value.value, str):
+        body = body[1:]
+    parts = []
+    for stmt in body:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            parts.append(f"def:{stmt.name}")
+            continue
+        parts.append(ast.dump(stmt))
+    return "\n".join(parts)
 
 
 def _function_info(source: str) -> _Fn | None:
@@ -135,7 +181,7 @@ def _function_info(source: str) -> _Fn | None:
         (
             node
             for node in ast.walk(tree)
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
         ),
         None,
     )
@@ -143,16 +189,70 @@ def _function_info(source: str) -> _Fn | None:
         return None
     calls: set[str] = set()
     raises: set[str] = set()
+    raise_count = 0
     returns: list[str] = []
+    validations: set[str] = set()
+    params_names: set[str] = set()
+    if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        params_names = {
+            arg.arg
+            for arg in [*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs]
+        }
+    own = set(map(id, _own_nodes(fn)))
     for node in ast.walk(fn):
         if isinstance(node, ast.Call):
-            calls.add(_call_name(node.func))
+            name = _call_name(node.func)
+            calls.add(name)
+            if id(node) in own and _is_validation_call(name):
+                validations.add(name)
         elif isinstance(node, ast.Raise):
             raises.add(_raise_name(node))
+            raise_count += 1
         elif isinstance(node, ast.Return):
             returns.append(ast.dump(node.value) if node.value is not None else "None")
-    params = tuple(arg.arg for arg in [*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs])
-    return _Fn(calls=calls, raises=raises, returns=tuple(returns), params=params)
+        elif isinstance(node, ast.If):
+            used = {
+                item.id
+                for item in ast.walk(node.test)
+                if isinstance(item, ast.Name)
+            }
+            guarded = any(isinstance(item, ast.Raise) for item in node.body)
+            if guarded and used & params_names:
+                validations.add("if:" + ast.dump(node.test))
+        elif isinstance(node, ast.Assert):
+            used = {
+                item.id
+                for item in ast.walk(node.test)
+                if isinstance(item, ast.Name)
+            }
+            if used & params_names:
+                validations.add("assert:" + ast.dump(node.test))
+    if isinstance(fn, ast.ClassDef):
+        params = tuple(ast.dump(base) for base in fn.bases)
+        defaults: tuple[str, ...] = ()
+        for stmt in fn.body:
+            if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+                defaults += (f"{stmt.target.id}={ast.dump(stmt.value) if stmt.value is not None else ''}",)
+    else:
+        params = tuple(arg.arg for arg in [*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs])
+        defaults = tuple(ast.dump(item) for item in fn.args.defaults) + tuple(
+            ast.dump(item) if item is not None else "" for item in fn.args.kw_defaults
+        )
+        defaults += (
+            "*" + (fn.args.vararg.arg if fn.args.vararg is not None else ""),
+            "**" + (fn.args.kwarg.arg if fn.args.kwarg is not None else ""),
+            "->" + (ast.dump(fn.returns) if fn.returns is not None else ""),
+        )
+    return _Fn(
+        calls=calls,
+        raises=raises,
+        returns=tuple(returns),
+        params=params,
+        defaults=defaults,
+        validations=validations,
+        body=_executable_dump(fn),
+        raise_count=raise_count,
+    )
 
 
 def _call_name(node: ast.AST) -> str:

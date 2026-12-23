@@ -1658,6 +1658,9 @@ class _CheckoutTestReports:
 
 
 class _CheckoutHistory:
+    # Fixture history is not a real historical reliability provider.
+    is_mock_provider = True
+
     def __init__(self, records: CheckoutSourceRecords) -> None:
         self._records = records
 

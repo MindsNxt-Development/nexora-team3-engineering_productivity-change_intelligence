@@ -188,6 +188,116 @@ class RepositoryRiskEvaluatorThresholds(CanonicalContext):
         min_length=1,
     )
 
+    # --- Behaviour change ---
+    # A new exception changes the caller's contract: callers that do not handle it fail.
+    behaviour_new_raise_points: float = 15.0
+    # A changed return value changes what every caller receives.
+    behaviour_return_changed_points: float = 12.0
+    # Changed parameters break existing call conventions.
+    behaviour_params_changed_points: float = 10.0
+    # Changed defaults silently change calls that omit the argument.
+    behaviour_defaults_changed_points: float = 8.0
+    # New input validation or normalisation changes which inputs are accepted.
+    behaviour_validation_points: float = 12.0
+    # Other executable body edits can still change behaviour, but less specifically.
+    behaviour_other_body_points: float = 6.0
+    # One symbol cannot exceed this before caller scaling.
+    behaviour_symbol_fact_cap: float = 30.0
+    # Each effective product caller adds 15% exposure.
+    behaviour_caller_scale: float = 0.15
+    # Modified public symbols are treated as having at least two effective callers,
+    # because callers outside this repository are unknown.
+    behaviour_public_minimum_exposure: float = 2.0
+    # Exposure beyond ten effective callers is treated as saturated.
+    behaviour_exposure_cap: float = 10.0
+    # Transitive callers are half as exposed as direct callers.
+    behaviour_transitive_caller_weight: float = 0.5
+
+    # --- Interface change ---
+    # Removing or renaming a symbol breaks every caller that still uses the old name.
+    interface_removed_points: float = 25.0
+    # A signature change breaks callers that rely on the previous signature.
+    interface_signature_points: float = 15.0
+    # Unresolved internal callers of the old interface.
+    interface_unresolved_caller_points: float = 20.0
+    # Another open pull request still references the old interface.
+    interface_other_open_pr_points: float = 25.0
+    # When every in-repo caller was updated, residual risk remains for external callers.
+    interface_all_callers_updated_factor: float = 0.6
+    # When no in-repo caller exists, the interface change is still not zero.
+    interface_no_caller_factor: float = 0.5
+
+    # --- Cross-task ---
+    # Regression on a Done task, a textual or semantic conflict, and behaviour change
+    # on another task are each high.
+    cross_task_high_points: float = 60.0
+    # Same-function clean merge is a coordination concern, not a break.
+    cross_task_low_points: float = 15.0
+    # Possibly impacted is a weak signal.
+    cross_task_possibly_points: float = 8.0
+    # Implementing another task is a small process signal.
+    cross_task_implements_points: float = 5.0
+
+    # --- Blast radius ---
+    blast_direct_bands: list[CountScoreBand] = Field(
+        default_factory=lambda: [
+            CountScoreBand(max_count=0, points=0),
+            CountScoreBand(max_count=2, points=20),
+            CountScoreBand(max_count=5, points=35),
+            CountScoreBand(max_count=10, points=50),
+            CountScoreBand(max_count=10**9, points=60),
+        ]
+    )
+    blast_transitive_bands: list[CountScoreBand] = Field(
+        default_factory=lambda: [
+            CountScoreBand(max_count=0, points=0),
+            CountScoreBand(max_count=3, points=10),
+            CountScoreBand(max_count=8, points=20),
+            CountScoreBand(max_count=10**9, points=30),
+        ]
+    )
+    # Unresolved internal references are uncertain reach, so they add a little.
+    blast_unresolved_internal_bands: list[CountScoreBand] = Field(
+        default_factory=lambda: [
+            CountScoreBand(max_count=0, points=0),
+            CountScoreBand(max_count=3, points=5),
+            CountScoreBand(max_count=10**9, points=10),
+        ]
+    )
+
+    # --- Scope deviation ---
+    # The share of unrelated non-test lines can add at most 50 points, so a fully
+    # unrelated change is high risk even when the verdict base is 20.
+    scope_unrelated_share_points: float = 50.0
+
+    # --- Validation ---
+    # An in-scope behaviour change with no test hunk serving it is a material gap.
+    validation_untested_behaviour_points: float = 40.0
+    # CI and tests are equally weighted parts of validation.
+    validation_ci_share: float = 0.5
+    validation_test_share: float = 0.5
+
+    # --- Change size (production lines and files) ---
+    size_production_line_bands: list[CountScoreBand] = Field(
+        default_factory=lambda: [
+            CountScoreBand(max_count=0, points=0),
+            CountScoreBand(max_count=20, points=10),
+            CountScoreBand(max_count=50, points=20),
+            CountScoreBand(max_count=150, points=35),
+            CountScoreBand(max_count=400, points=50),
+            CountScoreBand(max_count=10**9, points=65),
+        ]
+    )
+    size_production_file_bands: list[CountScoreBand] = Field(
+        default_factory=lambda: [
+            CountScoreBand(max_count=0, points=0),
+            CountScoreBand(max_count=1, points=5),
+            CountScoreBand(max_count=3, points=10),
+            CountScoreBand(max_count=6, points=20),
+            CountScoreBand(max_count=10**9, points=30),
+        ]
+    )
+
     @model_validator(mode="after")
     def _bands_non_decreasing(self) -> RepositoryRiskEvaluatorThresholds:
         for name in (
@@ -201,6 +311,11 @@ class RepositoryRiskEvaluatorThresholds(CanonicalContext):
             "size_file_change_bands",
             "size_symbol_change_bands",
             "size_module_distribution_bands",
+            "blast_direct_bands",
+            "blast_transitive_bands",
+            "blast_unresolved_internal_bands",
+            "size_production_line_bands",
+            "size_production_file_bands",
         ):
             bands: list[CountScoreBand] = getattr(self, name)
             previous = -1

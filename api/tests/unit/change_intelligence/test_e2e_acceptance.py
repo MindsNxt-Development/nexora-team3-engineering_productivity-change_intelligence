@@ -325,7 +325,7 @@ async def test_failed_required_check_is_not_ready() -> None:
     ci = next(
         dimension
         for dimension in result.risk.dimensions
-        if dimension.dimension == RiskDimension.CI_VALIDATION
+        if dimension.dimension == RiskDimension.VALIDATION
     )
     evidence = " ".join(item.explanation for item in ci.evidence).lower()
     assert "fail" in evidence or ci.scored is True
@@ -338,13 +338,10 @@ async def test_missing_risk_evidence_is_not_scored_as_zero() -> None:
         E2ECheckoutOptions(ci_available=False, historical_available=False)
     )
     dimensions = {item.dimension: item for item in result.risk.dimensions}
-    for name in (RiskDimension.CI_VALIDATION, RiskDimension.HISTORICAL_RELIABILITY):
-        assert dimensions[name].scored is False
-        assert dimensions[name].score is None
-    assert 0.0 not in {
-        dimensions[RiskDimension.CI_VALIDATION].score,
-        dimensions[RiskDimension.HISTORICAL_RELIABILITY].score,
-    }
+    assert dimensions[RiskDimension.HISTORICAL_RELIABILITY].scored is False
+    assert dimensions[RiskDimension.HISTORICAL_RELIABILITY].score is None
+    assert dimensions[RiskDimension.VALIDATION].unscored_reason == "No CI evidence"
+    assert "No CI evidence" in dimensions[RiskDimension.VALIDATION].explanation
     assert result.readiness.status in {
         ReadinessStatus.NOT_READY,
         ReadinessStatus.INSUFFICIENT_EVIDENCE,

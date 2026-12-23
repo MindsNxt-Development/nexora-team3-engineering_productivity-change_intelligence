@@ -17,6 +17,7 @@ from app.change_intelligence.schemas.historical_reliability import (
 from app.change_intelligence.schemas.repository_impact import UnifiedImpactAnalysisResult
 from app.change_intelligence.schemas.risk import (
     DEFAULT_RISK_DIMENSION_WEIGHTS,
+    LEGACY_RISK_DIMENSION_WEIGHTS,
     RiskAssessmentRequest,
     RiskDimension,
     RiskWeightConfig,
@@ -34,6 +35,10 @@ class RiskEvaluationInput:
     historical_reliability: HistoricalReliabilityResult | None = None
     thresholds: RepositoryRiskEvaluatorThresholds | None = None
     weight_config: RiskWeightConfig | None = None
+    # True only when historical reliability comes from a real, non-mock provider.
+    historical_provider_real: bool = False
+    # Other open pull requests: "<number>" -> path -> head source.
+    other_open_pr_sources: dict[str, dict[str, str]] | None = None
 
     def resolved_thresholds(self) -> RepositoryRiskEvaluatorThresholds:
         return self.thresholds or default_repository_risk_evaluator_thresholds()
@@ -47,7 +52,10 @@ class RiskEvaluationInput:
 
     def weight_for(self, dimension: RiskDimension) -> float:
         return self.resolved_weights().weights.get(
-            dimension, DEFAULT_RISK_DIMENSION_WEIGHTS[dimension]
+            dimension,
+            DEFAULT_RISK_DIMENSION_WEIGHTS.get(
+                dimension, LEGACY_RISK_DIMENSION_WEIGHTS.get(dimension, 0.0)
+            ),
         )
 
     def with_thresholds(
@@ -60,4 +68,6 @@ class RiskEvaluationInput:
             historical_reliability=self.historical_reliability,
             thresholds=thresholds,
             weight_config=self.weight_config,
+            historical_provider_real=self.historical_provider_real,
+            other_open_pr_sources=self.other_open_pr_sources,
         )

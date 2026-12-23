@@ -427,9 +427,9 @@ async def test_score_boundaries_and_no_impact_unscored(
 def test_registry_and_di_wire_historical() -> None:
     registry = get_repository_risk_evaluator_registry()
     dims = {e.dimension for e in registry.evaluators()}
-    assert RiskDimension.HISTORICAL_RELIABILITY in dims
-    assert len(dims) == 6
-    assert len(RepositoryRiskEvaluatorRegistry().evaluators()) == 6
+    assert RiskDimension.HISTORICAL_RELIABILITY not in dims
+    assert len(dims) == 7
+    assert len(RepositoryRiskEvaluatorRegistry().evaluators()) == 7
 
     from app.change_intelligence.api.dependencies import build_change_intelligence_providers
 

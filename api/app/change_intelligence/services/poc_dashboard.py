@@ -1790,6 +1790,7 @@ def _risk(result: AcceptancePipelineResult) -> PocRiskView:
                 status=item.status.value,
                 explanation=item.explanation,
                 reasons=[factor.summary for factor in item.factors],
+                unscored_reason=item.unscored_reason,
             )
             for item in risk.dimensions
         ],

@@ -461,6 +461,7 @@ export interface PocRiskDimension {
   status: string;
   explanation: string;
   reasons: string[];
+  unscored_reason?: string | null;
 }
 
 export interface PocRiskView {

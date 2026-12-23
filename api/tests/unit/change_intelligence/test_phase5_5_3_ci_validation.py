@@ -257,8 +257,8 @@ async def test_mixed_statuses_missing_not_pass_or_fail(
 def test_registry_and_di_wire_ci() -> None:
     registry = get_repository_risk_evaluator_registry()
     dims = {e.dimension for e in registry.evaluators()}
-    assert RiskDimension.CI_VALIDATION in dims
-    assert RiskDimension.HISTORICAL_RELIABILITY in dims
+    assert RiskDimension.VALIDATION in dims
+    assert RiskDimension.HISTORICAL_RELIABILITY not in dims
 
     from app.change_intelligence.api.dependencies import build_change_intelligence_providers
 

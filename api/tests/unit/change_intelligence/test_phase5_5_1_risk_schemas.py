@@ -33,7 +33,26 @@ from app.change_intelligence.schemas import (
 from app.change_intelligence.schemas.risk import (
     ContinuousIntegrationProvider,
     HistoricalReliabilityProvider,
+    LEGACY_RISK_DIMENSION_WEIGHTS,
 )
+
+# These tests cover the legacy six-dimension contract.
+DEFAULT_RISK_DIMENSION_WEIGHTS = LEGACY_RISK_DIMENSION_WEIGHTS
+_legacy_config = lambda: RiskWeightConfig(  # noqa: E731
+    weights=dict(LEGACY_RISK_DIMENSION_WEIGHTS),
+    minimum_weighted_evidence_coverage=0.70,
+)
+default_risk_weight_config = _legacy_config
+_compute_coverage = compute_risk_evidence_coverage
+_aggregate = aggregate_overall_risk_score
+
+
+def compute_risk_evidence_coverage(dimensions, *, weight_config=None):  # noqa: F811
+    return _compute_coverage(dimensions, weight_config=weight_config or _legacy_config())
+
+
+def aggregate_overall_risk_score(dimensions, *, weight_config=None):  # noqa: F811
+    return _aggregate(dimensions, weight_config=weight_config or _legacy_config())
 
 
 def _scored(
@@ -96,8 +115,8 @@ def test_default_weights_sum_to_one_and_match_spec() -> None:
     assert config.weights[RiskDimension.CHANGE_COMPLEXITY] == pytest.approx(0.15)
     assert config.weights[RiskDimension.SCOPE_DEVIATION] == pytest.approx(0.15)
     assert config.weights[RiskDimension.CHANGE_SIZE] == pytest.approx(0.10)
-    assert config.minimum_weighted_evidence_coverage == DEFAULT_MINIMUM_WEIGHTED_EVIDENCE_COVERAGE
-    assert DEFAULT_MINIMUM_WEIGHTED_EVIDENCE_COVERAGE == pytest.approx(0.70)
+    assert config.minimum_weighted_evidence_coverage == pytest.approx(0.70)
+    assert DEFAULT_MINIMUM_WEIGHTED_EVIDENCE_COVERAGE == pytest.approx(0.0)
 
 
 def test_invalid_weights_rejected() -> None:
@@ -222,6 +241,7 @@ def test_sufficient_coverage_aggregates_weighted_score() -> None:
 
     assessment = ChangeRiskAssessment(
         assessment_id="risk:test:ok",
+        weight_config=default_risk_weight_config(),
         status=RiskAssessmentStatus.COMPLETE,
         analyzed_at=datetime.now(tz=UTC),
         repository_id="repo",
@@ -310,6 +330,11 @@ def test_all_six_dimensions_enumerated() -> None:
         "change_complexity",
         "scope_deviation",
         "change_size",
+        "behaviour_change",
+        "interface_change",
+        "cross_task_risk",
+        "blast_radius",
+        "validation",
     }
     assert {level.value for level in RiskLevel} == {
         "low",

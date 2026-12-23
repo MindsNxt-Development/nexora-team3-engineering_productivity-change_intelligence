@@ -189,18 +189,18 @@ class CiValidationEvaluator:
             )
 
         if not validation.required_checks_configured:
-            points += thresholds.ci_missing_required_config_points
+            # Absent required-check configuration is not itself a failed check.
+            # Passed checks stay at 0.
             factors.append(
                 RiskFactor(
                     factor_id=factor_id("ci", "no_required_config"),
                     dimension=self.dimension,
                     code="missing_required_check_configuration",
                     summary="Required-check configuration not available",
-                    direction="increases_risk",
+                    direction="neutral",
                     confidence=RiskConfidence.LOW,
                     explanation=(
-                        f"+{thresholds.ci_missing_required_config_points} points; "
-                        "cannot distinguish required vs optional with certainty"
+                        "+0 points; absent required-check configuration is not a failed check"
                     ),
                 )
             )
@@ -230,9 +230,6 @@ class CiValidationEvaluator:
         incomplete = (
             counts["pending"] > 0
             or counts["missing"] > 0
-            or validation.availability
-            == ContinuousIntegrationValidationAvailability.PARTIAL
-            or not validation.required_checks_configured
             or counts["stale"] > 0
         )
         status_dim = (
@@ -280,8 +277,24 @@ class CiValidationEvaluator:
             factors=factors,
         )
 
-    @staticmethod
-    def _envelope_evidence(
+def ci_part_score(context: RiskEvaluationInput):
+    """CI part of Validation. Absent CI is unscored and labelled No CI evidence."""
+    result = CiValidationEvaluator().evaluate_dimension(context)
+    if not result.scored or result.score is None:
+        return None, "No CI evidence", [], []
+    factors = [
+        factor.model_copy(update={"dimension": RiskDimension.VALIDATION})
+        for factor in result.factors
+    ]
+    evidence = [
+        item.model_copy(update={"dimension": RiskDimension.VALIDATION})
+        for item in result.evidence
+    ]
+    return float(result.score), None, factors, evidence
+
+
+def _envelope_evidence(
+        self,
         validation: ContinuousIntegrationValidationResult,
     ) -> RiskEvidence:
         return RiskEvidence(
@@ -308,3 +321,6 @@ class CiValidationEvaluator:
             revision=validation.head_commit_sha,
             explanation=validation.explanation,
         )
+
+
+CiValidationEvaluator._envelope_evidence = _envelope_evidence  # type: ignore[method-assign]

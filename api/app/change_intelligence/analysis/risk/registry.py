@@ -36,9 +36,13 @@ class RepositoryRiskEvaluatorRegistry:
         evaluators: list | None = None,
         *,
         thresholds: RepositoryRiskEvaluatorThresholds | None = None,
+        include_historical: bool = False,
     ) -> None:
         self._thresholds = thresholds or default_repository_risk_evaluator_thresholds()
-        self._evaluators = list(evaluators or create_default_repository_risk_evaluators())
+        self._evaluators = list(
+            evaluators
+            or create_default_repository_risk_evaluators(include_historical=include_historical)
+        )
         dims = [e.dimension for e in self._evaluators]
         if len(dims) != len(set(dims)):
             raise ValueError("Duplicate risk evaluator dimensions registered")
@@ -70,8 +74,8 @@ class RepositoryRiskEvaluatorRegistry:
         raise KeyError(f"No evaluator registered for {dimension.value}")
 
 
-def create_default_repository_risk_evaluators() -> list:
-    """Four repo evaluators + CI validation + historical reliability."""
+def create_legacy_repository_risk_evaluators() -> list:
+    """Legacy six evaluators, kept for previously stored assessments."""
     return [
         DependencyExposureEvaluator(),
         ChangeComplexityEvaluator(),
@@ -80,3 +84,25 @@ def create_default_repository_risk_evaluators() -> list:
         CiValidationEvaluator(),
         HistoricalReliabilityEvaluator(),
     ]
+
+
+def create_default_repository_risk_evaluators(*, include_historical: bool = False) -> list:
+    """Seven redesigned factors. Historical reliability only for a real provider."""
+    from app.change_intelligence.analysis.risk.behaviour_change import BehaviourChangeEvaluator
+    from app.change_intelligence.analysis.risk.blast_radius import BlastRadiusEvaluator
+    from app.change_intelligence.analysis.risk.cross_task_risk import CrossTaskRiskEvaluator
+    from app.change_intelligence.analysis.risk.interface_change import InterfaceChangeEvaluator
+    from app.change_intelligence.analysis.risk.validation import ValidationEvaluator
+
+    evaluators: list = [
+        BehaviourChangeEvaluator(),
+        InterfaceChangeEvaluator(),
+        CrossTaskRiskEvaluator(),
+        BlastRadiusEvaluator(),
+        ScopeDeviationEvaluator(),
+        ValidationEvaluator(),
+        ChangeSizeEvaluator(),
+    ]
+    if include_historical:
+        evaluators.append(HistoricalReliabilityEvaluator())
+    return evaluators

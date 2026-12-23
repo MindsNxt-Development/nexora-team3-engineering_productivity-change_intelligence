@@ -218,6 +218,7 @@ class PocRiskDimension(BaseModel):
     status: str
     explanation: str
     reasons: list[str] = Field(default_factory=list)
+    unscored_reason: str | None = None
 
 
 class PocRiskView(BaseModel):

@@ -85,8 +85,10 @@ def unscored(
     limitations: list[str],
     evidence: list[RiskEvidence] | None = None,
     factors: list[RiskFactor] | None = None,
+    unscored_reason: str | None = None,
 ) -> DimensionRiskAssessment:
     return DimensionRiskAssessment(
+        unscored_reason=unscored_reason,
         dimension=dimension,
         weight=weight,
         score=None,
@@ -111,8 +113,10 @@ def scored(
     limitations: list[str],
     evidence: list[RiskEvidence],
     factors: list[RiskFactor],
+    unscored_reason: str | None = None,
 ) -> DimensionRiskAssessment:
     return DimensionRiskAssessment(
+        unscored_reason=unscored_reason,
         dimension=dimension,
         weight=weight,
         score=clamp_score(score),

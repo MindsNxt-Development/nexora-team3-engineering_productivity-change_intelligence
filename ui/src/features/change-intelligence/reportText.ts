@@ -1775,8 +1775,19 @@ export function formatScore(score: number): string {
   return String(Math.round(score * 100) / 100);
 }
 
+const RISK_LABELS: Record<string, string> = {
+  behaviour_change: "behaviour change",
+  interface_change: "interface change",
+  cross_task_risk: "cross-task risk",
+  blast_radius: "blast radius",
+  scope_deviation: "scope deviation",
+  validation: "validation",
+  change_size: "change size",
+  historical_reliability: "historical reliability",
+};
+
 export function riskLabel(name: string, capitalise = false): string {
-  const label = name.replaceAll("_", " ").replace(/\bci\b/gi, "CI");
+  const label = RISK_LABELS[name] ?? name.replaceAll("_", " ").replace(/\bci\b/gi, "CI");
   return capitalise ? label.charAt(0).toUpperCase() + label.slice(1) : label;
 }
 

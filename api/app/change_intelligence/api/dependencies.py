@@ -469,10 +469,12 @@ def create_test_pipeline_service(
     )
 
 
-def get_repository_risk_evaluator_registry() -> RepositoryRiskEvaluatorRegistry:
-    """Six independent dimension evaluators (5.5.2–5.5.4)."""
+def get_repository_risk_evaluator_registry(
+    include_historical: bool = False,
+) -> RepositoryRiskEvaluatorRegistry:
+    """Independent dimension evaluators. Historical reliability only when real."""
     return RepositoryRiskEvaluatorRegistry(
-        create_default_repository_risk_evaluators(),
+        create_default_repository_risk_evaluators(include_historical=include_historical),
         thresholds=default_repository_risk_evaluator_thresholds(),
     )
 

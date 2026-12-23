@@ -1367,11 +1367,23 @@ function RiskSection({ pullRequest, readable }: SectionProps) {
                   {risk.dimensions.map((dimension) => (
                     <tr key={dimension.dimension}>
                       <td>{riskLabel(dimension.dimension, true)}</td>
-                      <td>{dimension.scored && dimension.score !== null ? formatScore(dimension.score) : "Not scored"}</td>
+                      <td>
+                        {dimension.scored && dimension.score !== null
+                          ? formatScore(dimension.score)
+                          : dimension.unscored_reason || "Not scored"}
+                        {dimension.scored && dimension.unscored_reason ? (
+                          <span className="cid-note"> {dimension.unscored_reason}</span>
+                        ) : null}
+                      </td>
                       <td>
                         <Chip tone={dimension.status === "available" || dimension.status === "complete" ? "good" : "warn"}>
-                          {sentence(dimension.status)}
+                          {dimension.scored
+                            ? sentence(dimension.status)
+                            : dimension.unscored_reason || sentence(dimension.status)}
                         </Chip>
+                        {dimension.explanation ? (
+                          <div className="cid-note">{text(readable(dimension.explanation))}</div>
+                        ) : null}
                       </td>
                     </tr>
                   ))}

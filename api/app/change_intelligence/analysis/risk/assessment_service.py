@@ -63,11 +63,13 @@ class ChangeRiskAssessmentService:
         *,
         continuous_integration: ContinuousIntegrationProvider | None = None,
         historical_reliability: HistoricalReliabilityProvider | None = None,
+        github_client=None,
     ) -> None:
         self._impact = impact_service
         self._aggregation = aggregation_service
         self._ci = continuous_integration
         self._historical = historical_reliability
+        self._github = github_client
 
     @property
     def impact_service(self) -> RepositoryImpactService:
@@ -102,6 +104,16 @@ class ChangeRiskAssessmentService:
 
         historical, hr_notes, hr_available = await self._assemble_historical(request)
         orchestration_limitations.extend(hr_notes)
+        historical_real = self._historical is not None and not getattr(
+            self._historical, "is_mock_provider", False
+        )
+        if not historical_real:
+            historical = None
+        else:
+            self._ensure_historical_evaluator()
+        impact, source_notes = await self._attach_sources(impact, request)
+        orchestration_limitations.extend(source_notes)
+        other_open = await self._other_open_pull_requests(request)
 
         risk_request = RiskAssessmentRequest(
             repository_id=request.repository_id,
@@ -127,7 +139,9 @@ class ChangeRiskAssessmentService:
             impact=impact,
             ci_validation=ci_validation,
             historical_reliability=historical,
-            weight_config=request.weight_config,
+            weight_config=request.weight_config or self._weights(historical_real),
+            historical_provider_real=historical_real,
+            other_open_pr_sources=other_open,
         )
         assessment = self._aggregation.assess(context)
 
@@ -155,6 +169,104 @@ class ChangeRiskAssessmentService:
             explanation=explanation,
         )
 
+    def _ensure_historical_evaluator(self) -> None:
+        from app.change_intelligence.analysis.risk.historical_reliability import (
+            HistoricalReliabilityEvaluator,
+        )
+        from app.change_intelligence.schemas.risk import RiskDimension
+
+        registry = self._aggregation.registry
+        if all(item.dimension != RiskDimension.HISTORICAL_RELIABILITY for item in registry.evaluators()):
+            registry._evaluators.append(HistoricalReliabilityEvaluator())
+
+    def _weights(self, historical_real: bool):
+        from app.change_intelligence.schemas.risk import (
+            HISTORICAL_RISK_DIMENSION_WEIGHTS,
+            RiskWeightConfig,
+            default_risk_weight_config,
+        )
+
+        if historical_real:
+            return RiskWeightConfig(weights=dict(HISTORICAL_RISK_DIMENSION_WEIGHTS))
+        return default_risk_weight_config()
+
+    async def _attach_sources(self, impact, request):
+        if impact is None:
+            return impact, []
+        notes: list[str] = []
+        updates: dict = {}
+        # Always reload the inventory so reverse callers outside the changed files are visible.
+        if True:
+            paths = [
+                item.path
+                for item in impact.change_summary.file_changes
+                if str(getattr(item.change_kind, "value", item.change_kind)) != "unchanged"
+            ]
+            try:
+                from app.change_intelligence.schemas.repository_snapshot import (
+                    RepositoryPathInventoryRequest,
+                )
+
+                inventory = await self._impact._snapshots.list_paths(
+                    RepositoryPathInventoryRequest(
+                        repository_id=request.repository_id,
+                        revision=request.head_revision,
+                    )
+                )
+                paths = sorted(set(paths) | set(inventory.paths))[:400]
+                maps = await self._impact._load_content_maps(
+                    repository_id=request.repository_id,
+                    base_revision=request.base_revision,
+                    head_revision=request.head_revision,
+                    paths=paths,
+                )
+                updates["base_sources"] = {
+                    path: body for path, body in maps["base_content"].items() if isinstance(body, str)
+                }
+                updates["head_sources"] = {
+                    path: body for path, body in maps["head_content"].items() if isinstance(body, str)
+                }
+            except Exception as exc:  # noqa: BLE001
+                notes.append(f"Source content unavailable: {exc}")
+        if updates:
+            impact = impact.model_copy(update=updates)
+        return impact, notes
+
+    async def _other_open_pull_requests(self, request) -> dict[str, dict[str, str]]:
+        github = self._github or getattr(getattr(self._impact, "_snapshots", None), "_client", None)
+        if github is None or not hasattr(github, "list_pull_requests") or request.pull_request_number is None:
+            return {}
+        repository = request.repository_id.split("github:repository:")[-1]
+        if "/" not in repository:
+            return {}
+        owner, repo = repository.split("/", 1)
+        found: dict[str, dict[str, str]] = {}
+        try:
+            pulls, _more = await github.list_pull_requests(owner, repo, state="open", page=1, per_page=30)
+        except Exception:  # noqa: BLE001
+            return {}
+        for pull in pulls:
+            number = int(pull.get("number") or 0)
+            if not number or number == int(request.pull_request_number):
+                continue
+            head = str((pull.get("head") or {}).get("sha") or "")
+            if not head:
+                continue
+            try:
+                files, _ = await github.list_pull_request_files(owner, repo, number, per_page=100)
+                paths = [str(item.get("filename")) for item in files if item.get("filename")]
+                from app.change_intelligence.schemas.repository_snapshot import RepositorySnapshotRequest
+
+                snap = await self._impact._snapshots.get_snapshot(
+                    RepositorySnapshotRequest(repository_id=request.repository_id, revision=head, paths=paths)
+                )
+                found[str(number)] = {
+                    item.path: item.content for item in snap.files if item.content
+                }
+            except Exception:  # noqa: BLE001
+                continue
+        return found
+
     async def assemble_evaluation_context(
         self, request: ChangeRiskAssessmentRunRequest
     ) -> tuple[RiskEvaluationInput, list[str]]:
@@ -166,6 +278,14 @@ class ChangeRiskAssessmentService:
         limitations.extend(notes)
         historical, notes, _ = await self._assemble_historical(request)
         limitations.extend(notes)
+        historical_real = self._historical is not None and not getattr(
+            self._historical, "is_mock_provider", False
+        )
+        if not historical_real:
+            historical = None
+        impact, notes = await self._attach_sources(impact, request)
+        limitations.extend(notes)
+        other_open = await self._other_open_pull_requests(request)
         risk_request = RiskAssessmentRequest(
             repository_id=request.repository_id,
             base_revision=request.base_revision,
@@ -183,7 +303,9 @@ class ChangeRiskAssessmentService:
                 impact=impact,
                 ci_validation=ci_validation,
                 historical_reliability=historical,
-                weight_config=request.weight_config,
+                weight_config=request.weight_config or self._weights(historical_real),
+                historical_provider_real=historical_real,
+                other_open_pr_sources=other_open,
             ),
             limitations,
         )

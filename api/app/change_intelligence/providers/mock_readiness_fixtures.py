@@ -314,9 +314,15 @@ def risk_assessment(
     unscored: tuple[RiskDimension, ...] = (),
     head_revision: str | None = None,
 ) -> ChangeRiskAssessment:
+    from app.change_intelligence.schemas.risk import LEGACY_RISK_DIMENSION_WEIGHTS, RiskWeightConfig
+
+    legacy_config = RiskWeightConfig(
+        weights=dict(LEGACY_RISK_DIMENSION_WEIGHTS),
+        minimum_weighted_evidence_coverage=0.70,
+    )
     dims: list[DimensionRiskAssessment] = []
-    for dim in RiskDimension:
-        weight = DEFAULT_RISK_DIMENSION_WEIGHTS[dim]
+    for dim in LEGACY_RISK_DIMENSION_WEIGHTS:
+        weight = LEGACY_RISK_DIMENSION_WEIGHTS[dim]
         if dim in unscored or score is None:
             dims.append(
                 DimensionRiskAssessment(
@@ -347,11 +353,12 @@ def risk_assessment(
                 explanation=f"{dim.value} fixture score {score}",
             )
         )
-    coverage = compute_risk_evidence_coverage(dims)
+    coverage = compute_risk_evidence_coverage(dims, weight_config=legacy_config)
     insufficient = level == RiskLevel.INSUFFICIENT_EVIDENCE
     return ChangeRiskAssessment(
         assessment_id=f"risk:readiness:{world.pull_request_number}:{level.value}:{status.value}",
         schema_version="5.5.5",
+        weight_config=legacy_config,
         status=status,
         analyzed_at=FIXTURE_TIME,
         repository_id=world.repository_id,

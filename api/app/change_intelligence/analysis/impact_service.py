@@ -419,6 +419,17 @@ class RepositoryImpactService:
             base_extraction_id=base_extraction.extraction_id,
             head_extraction_id=head_extraction.extraction_id,
             head_dependency_graph=head_graph,
+            base_sources={
+                path: body
+                for path, body in content_maps["base_content"].items()
+                if isinstance(body, str)
+            },
+            head_sources={
+                path: body
+                for path, body in content_maps["head_content"].items()
+                if isinstance(body, str)
+            },
+            base_dependency_graph=base_graph,
             base_extraction=base_extraction if include_extractions else None,
             head_extraction=head_extraction if include_extractions else None,
             unresolved_dependencies=unresolved,

@@ -712,7 +712,7 @@ def test_policy_defaults_documented_and_upstream_thresholds_untouched():
     policy = ReadinessPolicy()
     assert policy.policy_version == "11.0-default"
     assert policy.risk_blocking_levels == [RiskLevel.CRITICAL]
-    assert DEFAULT_MINIMUM_WEIGHTED_EVIDENCE_COVERAGE == 0.70
+    assert DEFAULT_MINIMUM_WEIGHTED_EVIDENCE_COVERAGE == 0.0
     assert abs(sum(DEFAULT_RISK_DIMENSION_WEIGHTS.values()) - 1.0) < 1e-9
 
 

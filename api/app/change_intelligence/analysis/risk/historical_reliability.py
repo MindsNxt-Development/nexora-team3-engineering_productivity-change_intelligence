@@ -148,6 +148,7 @@ class HistoricalReliabilityEvaluator:
                     "Historical reliability evidence absent from evaluation context",
                     "Missing evidence is not interpreted as zero historical risk",
                 ],
+                unscored_reason="Not configured",
             )
 
         if history.availability == HistoricalReliabilityAvailability.UNAVAILABLE:

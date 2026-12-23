@@ -67,23 +67,26 @@ class ChangeSizeEvaluator:
                 factors=[],
             )
 
-        file_total = (
-            len(summary.added_files)
-            + len(summary.modified_files)
-            + len(summary.deleted_files)
+        from app.change_intelligence.analysis.risk.facts import (
+            changed_line_count,
+            collect_facts,
+            is_product_path,
         )
-        symbol_total = (
-            summary.added_symbol_count
-            + summary.modified_symbol_count
-            + summary.deleted_symbol_count
-        )
-        paths = changed_file_paths(summary)
-        roots = module_roots(paths)
 
-        file_pts = points_for_count(file_total, thresholds.size_file_change_bands)
-        symbol_pts = points_for_count(symbol_total, thresholds.size_symbol_change_bands)
-        dist_pts = points_for_count(len(roots), thresholds.size_module_distribution_bands)
-        score = min(file_pts + symbol_pts + dist_pts, thresholds.size_score_cap)
+        facts = collect_facts(context)
+        paths = [path for path in changed_file_paths(summary) if is_product_path(path)]
+        excluded = [path for path in changed_file_paths(summary) if not is_product_path(path)]
+        file_total = len(paths)
+        sources_available = facts is not None and facts.sources_available
+        line_total = 0
+        if sources_available:
+            line_total = sum(
+                changed_line_count(facts.base_sources.get(path), facts.head_sources.get(path))
+                for path in paths
+            )
+        file_pts = points_for_count(file_total, thresholds.size_production_file_bands)
+        line_pts = points_for_count(line_total, thresholds.size_production_line_bands)
+        score = min(file_pts + line_pts, thresholds.size_score_cap)
 
         evidence = [
             change_summary_evidence(impact, self.dimension),
@@ -93,15 +96,13 @@ class ChangeSizeEvaluator:
                 source_kind=RiskEvidenceSourceKind.CHANGE_SUMMARY,
                 reference=impact.analysis_id,
                 summary=(
-                    f"file_changes={file_total}, symbol_changes={symbol_total}, "
-                    f"module_roots={sorted(roots)}"
+                    f"production_files={file_total}, production_lines={line_total}, "
+                    f"excluded_test_or_docs={len(excluded)}"
                 ),
                 confidence=RiskConfidence.HIGH,
                 revision=impact.head_revision,
                 related_analysis_id=impact.analysis_id,
-                explanation=(
-                    "Size reflects volume and distribution — not automatic high risk"
-                ),
+                explanation="Production lines and files only; tests and documentation are excluded.",
             ),
         ]
         if summary.unavailable_files:
@@ -121,35 +122,29 @@ class ChangeSizeEvaluator:
             RiskFactor(
                 factor_id=factor_id("size", "files", str(file_total)),
                 dimension=self.dimension,
-                code="file_change_volume",
-                summary=(
-                    f"+{len(summary.added_files)} ~{len(summary.modified_files)} "
-                    f"-{len(summary.deleted_files)} files"
-                ),
+                code="production_file_volume",
+                summary=f"{file_total} production file(s) changed",
                 direction="increases_risk" if file_total else "neutral",
                 confidence=RiskConfidence.HIGH,
-                explanation=f"+{file_pts} points",
+                explanation=f"+{file_pts:.0f} points",
             ),
             RiskFactor(
-                factor_id=factor_id("size", "symbols", str(symbol_total)),
+                factor_id=factor_id("size", "lines", str(line_total)),
                 dimension=self.dimension,
-                code="symbol_change_volume",
-                summary=(
-                    f"+{summary.added_symbol_count} ~{summary.modified_symbol_count} "
-                    f"-{summary.deleted_symbol_count} symbols"
-                ),
-                direction="increases_risk" if symbol_total else "neutral",
+                code="production_line_volume",
+                summary=f"{line_total} production line(s) changed",
+                direction="increases_risk" if line_total else "neutral",
                 confidence=RiskConfidence.HIGH,
-                explanation=f"+{symbol_pts} points",
+                explanation=f"+{line_pts:.0f} points",
             ),
             RiskFactor(
-                factor_id=factor_id("size", "modules", str(len(roots))),
+                factor_id=factor_id("size", "excluded", str(len(excluded))),
                 dimension=self.dimension,
-                code="module_distribution",
-                summary=f"Changes span {len(roots)} module root(s)",
-                direction="increases_risk" if len(roots) > 1 else "neutral",
-                confidence=RiskConfidence.MEDIUM,
-                explanation=f"+{dist_pts} points",
+                code="excluded_test_or_documentation",
+                summary=f"{len(excluded)} test or documentation file(s) excluded",
+                direction="neutral",
+                confidence=RiskConfidence.HIGH,
+                explanation="+0 points; tests and documentation are excluded",
             ),
         ]
 
@@ -163,11 +158,15 @@ class ChangeSizeEvaluator:
         if summary.unavailable_files:
             confidence = RiskConfidence.MEDIUM
             status = DimensionEvidenceStatus.PARTIAL
+        if not sources_available:
+            confidence = RiskConfidence.LOW
+            status = DimensionEvidenceStatus.PARTIAL
+            limitations.append("Production line counts unavailable without base and head sources")
 
         explanation = (
-            f"Change size score {score:.0f}/100 from files={file_pts}, "
-            f"symbols={symbol_pts}, distribution={dist_pts} "
-            f"(cap {thresholds.size_score_cap}). "
+            f"Change size score {score:.0f}/100 from production files={file_pts:.0f} "
+            f"+ production lines={line_pts:.0f} "
+            f"(cap {thresholds.size_score_cap:.0f}); tests and documentation excluded. "
             "Volume indicator only — not production failure probability."
         )
         return scored(

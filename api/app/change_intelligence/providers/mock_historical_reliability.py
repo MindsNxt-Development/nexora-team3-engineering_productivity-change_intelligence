@@ -113,6 +113,9 @@ def normalize_events(
 class MockHistoricalReliabilityProvider:
     """Local fixture historical reliability provider."""
 
+    # Risk excludes historical reliability unless a real provider is configured.
+    is_mock_provider = True
+
     def __init__(self) -> None:
         self._by_repo: dict[str, HistoricalReliabilityResult] = {}
         self._seed()

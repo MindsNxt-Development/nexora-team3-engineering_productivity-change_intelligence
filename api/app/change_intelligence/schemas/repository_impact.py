@@ -186,6 +186,13 @@ class UnifiedImpactAnalysisResult(CanonicalContext):
     unresolved_dependencies: list[UnresolvedDependencyNote] = Field(
         default_factory=list
     )
+    # Ephemeral base/head sources and the base graph, for deterministic risk facts.
+    # Excluded from serialized payloads.
+    base_sources: dict[str, str] = Field(default_factory=dict, exclude=True)
+    head_sources: dict[str, str] = Field(default_factory=dict, exclude=True)
+    base_dependency_graph: DependencyGraph | None = Field(default=None, exclude=True)
+    # Other open pull requests in this repository: number -> path -> head source.
+    other_open_pr_sources: dict[str, dict[str, str]] = Field(default_factory=dict, exclude=True)
     coverage: ImpactCoverage
     limitations: list[str] = Field(default_factory=list)
     explanation: str = Field(min_length=1)

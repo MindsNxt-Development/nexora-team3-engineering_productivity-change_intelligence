@@ -39,14 +39,44 @@ ContinuousIntegrationRunStatus = ContinuousIntegrationCheckStatus
 
 
 class RiskDimension(StrEnum):
-    """Six fixed risk dimensions for Change Intelligence risk assessment."""
+    """Risk dimensions for Change Intelligence risk assessment.
 
+    The current factors are behaviour_change, interface_change, cross_task_risk,
+    blast_radius, scope_deviation, validation and change_size. historical_reliability
+    joins them only when a real history provider is configured. The legacy values
+    remain so previously stored assessments can still be read.
+    """
+
+    BEHAVIOUR_CHANGE = "behaviour_change"
+    INTERFACE_CHANGE = "interface_change"
+    CROSS_TASK_RISK = "cross_task_risk"
+    BLAST_RADIUS = "blast_radius"
+    VALIDATION = "validation"
     DEPENDENCY_EXPOSURE = "dependency_exposure"
     CI_VALIDATION = "ci_validation"
     HISTORICAL_RELIABILITY = "historical_reliability"
     CHANGE_COMPLEXITY = "change_complexity"
     SCOPE_DEVIATION = "scope_deviation"
     CHANGE_SIZE = "change_size"
+
+
+ACTIVE_RISK_DIMENSIONS: tuple[RiskDimension, ...] = (
+    RiskDimension.BEHAVIOUR_CHANGE,
+    RiskDimension.INTERFACE_CHANGE,
+    RiskDimension.CROSS_TASK_RISK,
+    RiskDimension.BLAST_RADIUS,
+    RiskDimension.SCOPE_DEVIATION,
+    RiskDimension.VALIDATION,
+    RiskDimension.CHANGE_SIZE,
+)
+LEGACY_RISK_DIMENSIONS: tuple[RiskDimension, ...] = (
+    RiskDimension.DEPENDENCY_EXPOSURE,
+    RiskDimension.CI_VALIDATION,
+    RiskDimension.HISTORICAL_RELIABILITY,
+    RiskDimension.CHANGE_COMPLEXITY,
+    RiskDimension.SCOPE_DEVIATION,
+    RiskDimension.CHANGE_SIZE,
+)
 
 
 class RiskConfidence(StrEnum):
@@ -110,7 +140,34 @@ class RiskAssessmentStatus(StrEnum):
 
 
 # Default weights (must sum to 1.0). Configurable via RiskWeightConfig.
+# Behaviour change and cross-task risk carry the most weight because they describe
+# unintended effects on existing behaviour. Interface change and blast radius describe
+# how far that effect can travel. Scope deviation and validation are process evidence.
+# Change size is the weakest predictor of harm, so it has the smallest weight.
 DEFAULT_RISK_DIMENSION_WEIGHTS: dict[RiskDimension, float] = {
+    RiskDimension.BEHAVIOUR_CHANGE: 0.25,
+    RiskDimension.CROSS_TASK_RISK: 0.20,
+    RiskDimension.INTERFACE_CHANGE: 0.15,
+    RiskDimension.BLAST_RADIUS: 0.15,
+    RiskDimension.SCOPE_DEVIATION: 0.10,
+    RiskDimension.VALIDATION: 0.10,
+    RiskDimension.CHANGE_SIZE: 0.05,
+}
+
+# Used only when a real (non-mock) historical reliability provider is configured.
+# Historical reliability then takes a share of the weight; otherwise it is excluded.
+HISTORICAL_RISK_DIMENSION_WEIGHTS: dict[RiskDimension, float] = {
+    RiskDimension.BEHAVIOUR_CHANGE: 0.22,
+    RiskDimension.CROSS_TASK_RISK: 0.18,
+    RiskDimension.INTERFACE_CHANGE: 0.13,
+    RiskDimension.BLAST_RADIUS: 0.13,
+    RiskDimension.HISTORICAL_RELIABILITY: 0.12,
+    RiskDimension.SCOPE_DEVIATION: 0.09,
+    RiskDimension.VALIDATION: 0.09,
+    RiskDimension.CHANGE_SIZE: 0.04,
+}
+
+LEGACY_RISK_DIMENSION_WEIGHTS: dict[RiskDimension, float] = {
     RiskDimension.DEPENDENCY_EXPOSURE: 0.20,
     RiskDimension.CI_VALIDATION: 0.20,
     RiskDimension.HISTORICAL_RELIABILITY: 0.20,
@@ -119,8 +176,9 @@ DEFAULT_RISK_DIMENSION_WEIGHTS: dict[RiskDimension, float] = {
     RiskDimension.CHANGE_SIZE: 0.10,
 }
 
-# Overall assessment requires at least this fraction of weighted evidence.
-DEFAULT_MINIMUM_WEIGHTED_EVIDENCE_COVERAGE: float = 0.70
+# Coverage is reported, but the overall score is withheld only when Scope Validation
+# or Impact Analysis failed. Zero means coverage alone never withholds the score.
+DEFAULT_MINIMUM_WEIGHTED_EVIDENCE_COVERAGE: float = 0.0
 
 # Default score→level bands for overall aggregation when coverage is sufficient.
 # Inclusive upper bounds: 0–24 low, 25–49 medium, 50–74 high, 75–100 critical.
@@ -163,8 +221,13 @@ class RiskWeightConfig(CanonicalContext):
 
     @model_validator(mode="after")
     def _validate_weights_and_bands(self) -> RiskWeightConfig:
-        expected = set(RiskDimension)
         present = set(self.weights)
+        accepted = (
+            set(DEFAULT_RISK_DIMENSION_WEIGHTS),
+            set(HISTORICAL_RISK_DIMENSION_WEIGHTS),
+            set(LEGACY_RISK_DIMENSION_WEIGHTS),
+        )
+        expected = next((item for item in accepted if present == item), set(DEFAULT_RISK_DIMENSION_WEIGHTS))
         if present != expected:
             missing = sorted(d.value for d in expected - present)
             extra = sorted(d.value for d in present - expected)
@@ -254,6 +317,8 @@ class DimensionRiskAssessment(CanonicalContext):
     explanation: str = Field(min_length=1)
     limitations: list[str] = Field(default_factory=list)
     scored: bool = False
+    # Why an unscored factor was not scored, e.g. "No CI evidence" or "Not configured".
+    unscored_reason: str | None = None
 
     @model_validator(mode="after")
     def _score_consistency(self) -> DimensionRiskAssessment:
@@ -319,6 +384,8 @@ class ChangeRiskAssessment(CanonicalContext):
 
     explanation: str = Field(min_length=1)
     limitations: list[str] = Field(default_factory=list)
+    # Unscored factors and why each was not scored.
+    unscored_factors: dict[str, str] = Field(default_factory=dict)
     # Explicit non-claims for consumers.
     claims_production_failure_probability: Literal[False] = False
 
@@ -341,11 +408,15 @@ class ChangeRiskAssessment(CanonicalContext):
                     "COMPLETE assessments with a scored overall_level require overall_score"
                 )
         dim_set = {item.dimension for item in self.dimensions}
-        if self.dimensions and dim_set != set(RiskDimension):
+        weighted = set(self.weight_config.weights)
+        if self.dimensions and not (
+            dim_set == weighted
+            or dim_set == weighted | {RiskDimension.HISTORICAL_RELIABILITY}
+        ):
             # Allow partial lists only when status is not_implemented / failed / insufficient.
             if self.status == RiskAssessmentStatus.COMPLETE:
                 raise ValueError(
-                    "COMPLETE assessments must include all six RiskDimension entries"
+                    "COMPLETE assessments must include every weighted RiskDimension entry"
                 )
         return self
 
@@ -389,7 +460,7 @@ def compute_risk_evidence_coverage(
     limitations: list[str] = []
 
     by_dim = {item.dimension: item for item in dimensions}
-    for dimension in RiskDimension:
+    for dimension in config.weights:
         weight = config.weights[dimension]
         item = by_dim.get(dimension)
         if item is not None and item.scored and item.score is not None:
@@ -400,10 +471,21 @@ def compute_risk_evidence_coverage(
             if item is None:
                 limitations.append(f"Dimension '{dimension.value}' not assessed")
             else:
+                reason = item.unscored_reason or f"status={item.status.value}"
                 limitations.append(
-                    f"Dimension '{dimension.value}' unscored "
-                    f"(status={item.status.value})"
+                    f"Dimension '{dimension.value}' unscored ({reason})"
                 )
+    historical = by_dim.get(RiskDimension.HISTORICAL_RELIABILITY)
+    if (
+        RiskDimension.HISTORICAL_RELIABILITY not in config.weights
+        and historical is not None
+        and not historical.scored
+    ):
+        unscored.append(RiskDimension.HISTORICAL_RELIABILITY)
+        limitations.append(
+            "Dimension 'historical_reliability' excluded from weights and coverage "
+            f"({historical.unscored_reason or 'Not configured'})"
+        )
 
     total = sum(config.weights.values())
     ratio = covered / total if total else 0.0
@@ -418,11 +500,27 @@ def compute_risk_evidence_coverage(
         unscored_dimensions=unscored,
         limitations=limitations,
         explanation=(
-            f"Weighted evidence coverage {ratio:.0%} "
-            f"(required {config.minimum_weighted_evidence_coverage:.0%}); "
-            f"scored={len(scored)}, unscored={len(unscored)}."
+            f"Weighted evidence coverage {ratio:.0%}; "
+            f"scored={len(scored)}, unscored={len(unscored)}. "
+            "Unscored factors are listed with their reason and are never counted as 0."
         ),
     )
+
+
+def _scope_validation_available(dimensions: list[DimensionRiskAssessment]) -> bool:
+    item = next((d for d in dimensions if d.dimension == RiskDimension.SCOPE_DEVIATION), None)
+    return item is not None and item.scored
+
+
+def _impact_available(dimensions: list[DimensionRiskAssessment]) -> bool:
+    impact_dimensions = {
+        RiskDimension.BEHAVIOUR_CHANGE,
+        RiskDimension.INTERFACE_CHANGE,
+        RiskDimension.BLAST_RADIUS,
+        RiskDimension.CHANGE_SIZE,
+    }
+    present = [d for d in dimensions if d.dimension in impact_dimensions]
+    return bool(present) and any(d.scored for d in present)
 
 
 def aggregate_overall_risk_score(
@@ -440,6 +538,11 @@ def aggregate_overall_risk_score(
     config = weight_config or default_risk_weight_config()
     coverage = compute_risk_evidence_coverage(dimensions, weight_config=config)
     if not coverage.meets_minimum or coverage.covered_weight <= 0:
+        return None, RiskLevel.INSUFFICIENT_EVIDENCE, coverage
+    if RiskDimension.BEHAVIOUR_CHANGE in config.weights and (
+        not _scope_validation_available(dimensions) or not _impact_available(dimensions)
+    ):
+        coverage = coverage.model_copy(update={"meets_minimum": False})
         return None, RiskLevel.INSUFFICIENT_EVIDENCE, coverage
 
     by_dim = {item.dimension: item for item in dimensions}

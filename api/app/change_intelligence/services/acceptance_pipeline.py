@@ -559,7 +559,12 @@ def create_acceptance_pipeline(
         ChangeRiskAggregationService(get_repository_risk_evaluator_registry()),
         continuous_integration=providers.continuous_integration,
         historical_reliability=providers.historical_reliability,
+        github_client=github_client,
     )
+    if not getattr(providers.historical_reliability, "is_mock_provider", False) and providers.historical_reliability is not None:
+        risk._aggregation = ChangeRiskAggregationService(
+            get_repository_risk_evaluator_registry(include_historical=True)
+        )
     tests = create_test_pipeline_service(providers=providers, extraction=extraction)
     validation = ValidationEvidenceService(
         providers.continuous_integration,

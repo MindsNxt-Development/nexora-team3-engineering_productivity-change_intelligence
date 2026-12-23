@@ -79,12 +79,13 @@ def build_aggregation_explanation(
     contributions.sort(key=lambda row: (-row[0], row[1]))
 
     if overall_level == RiskLevel.INSUFFICIENT_EVIDENCE:
-        missing = ", ".join(d.value for d in coverage.unscored_dimensions) or "none"
+        missing = ", ".join(
+            f"{d.value} ({by_dim[d].unscored_reason or 'unscored'})" if d in by_dim else d.value
+            for d in coverage.unscored_dimensions
+        ) or "none"
         return (
-            f"Insufficient weighted evidence coverage "
-            f"({coverage.coverage_ratio:.0%} < "
-            f"{coverage.minimum_required_ratio:.0%}). "
-            f"Overall score withheld. Unscored dimensions: {missing}. "
+            "Overall score withheld because Scope Validation or Impact Analysis failed. "
+            f"Unscored factors: {missing}. "
             "Not a production failure probability."
         )
 
@@ -152,14 +153,30 @@ class ChangeRiskAggregationService:
                 historical_reliability=context.historical_reliability,
                 thresholds=context.thresholds,
                 weight_config=weight_config,
+                historical_provider_real=context.historical_provider_real,
+                other_open_pr_sources=context.other_open_pr_sources,
             )
 
         dimensions, evaluator_failures = self._evaluate_all_safe(context, weight_config)
         dimensions = self._ensure_all_six(dimensions, weight_config)
+        dimensions = [
+            item
+            if item.scored or item.unscored_reason
+            else item.model_copy(update={"unscored_reason": item.explanation})
+            for item in dimensions
+        ]
 
         overall_score, overall_level, coverage = aggregate_overall_risk_score(
             dimensions, weight_config=weight_config
         )
+        unscored_factors = {
+            item.dimension.value: item.unscored_reason or "Unscored"
+            for item in dimensions
+            if not item.scored
+        }
+        for item in dimensions:
+            if item.scored and item.unscored_reason:
+                unscored_factors[f"{item.dimension.value}.ci"] = item.unscored_reason
         overall_confidence = derive_overall_confidence(
             dimensions, level=overall_level
         )
@@ -207,6 +224,7 @@ class ChangeRiskAggregationService:
             coverage=coverage,
             explanation=explanation,
             limitations=list(dict.fromkeys(limitations)),
+            unscored_factors=unscored_factors,
             claims_production_failure_probability=False,
         )
 
@@ -265,7 +283,7 @@ class ChangeRiskAggregationService:
             for item in ordered:
                 by_dim.setdefault(item.dimension, item)
         complete: list[DimensionRiskAssessment] = []
-        for dimension in RiskDimension:
+        for dimension in weight_config.weights:
             existing = by_dim.get(dimension)
             if existing is not None:
                 # Align weight with active config for aggregation consistency.
@@ -286,6 +304,24 @@ class ChangeRiskAggregationService:
                             "dimension left unscored."
                         ),
                         limitations=[f"Missing evaluator result for {dimension.value}"],
+                        unscored_reason=f"Missing evaluator result for {dimension.value}",
+                    )
+                )
+        if RiskDimension.HISTORICAL_RELIABILITY not in weight_config.weights:
+            historical = by_dim.get(RiskDimension.HISTORICAL_RELIABILITY)
+            if historical is None:
+                complete.append(
+                    unscored(
+                        dimension=RiskDimension.HISTORICAL_RELIABILITY,
+                        weight=0.0,
+                        status=DimensionEvidenceStatus.UNAVAILABLE,
+                        confidence=RiskConfidence.NONE,
+                        explanation=(
+                            "Historical reliability is excluded from weights and coverage "
+                            "because no real historical reliability provider is configured."
+                        ),
+                        limitations=["Historical reliability: Not configured"],
+                        unscored_reason="Not configured",
                     )
                 )
         return complete
