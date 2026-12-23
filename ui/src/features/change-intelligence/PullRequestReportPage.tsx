@@ -21,8 +21,7 @@ import {
   evidenceSymbolName,
   fileChangeNotes,
   fileCount,
-  impactStatusLabel,
-  impactSummary,
+  crossTaskExplanation,
   analysisFailureReason,
   primaryScopeDecision,
   primaryScopeLabel,
@@ -68,7 +67,6 @@ const SECTIONS = [
   { id: "code", label: "Code" },
   { id: "scope", label: "Scope" },
   { id: "cross-task", label: "Other tasks" },
-  { id: "impact", label: "Impact" },
   { id: "risk", label: "Risk" },
   { id: "tests", label: "Tests" },
   { id: "validation", label: "Validation" },
@@ -371,7 +369,6 @@ function Report({
       <CodeSection {...props} />
       <ScopeSection {...props} />
       <CrossTaskSection {...props} />
-      <ImpactSection {...props} />
       <RiskSection {...props} />
       <TestsSection {...props} />
       <ValidationSection {...props} />
@@ -823,45 +820,6 @@ function ScopeSection({ pullRequest }: SectionProps) {
             </div>
           )}
         </div>
-        {(semantic?.scope_decision?.hunk_attributions ?? []).length > 0 ? (
-          <div className="cid-scope-criteria" data-testid="scope-hunk-attributions">
-            <h3 className="cid-scope-review-title">Hunk attribution</h3>
-            <div className="cid-scope-table-wrap">
-              <table className="cid-scope-table">
-                <thead>
-                  <tr>
-                    <th scope="col">Hunk</th>
-                    <th scope="col">Path</th>
-                    <th scope="col">Role</th>
-                    <th scope="col">Serves</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(semantic?.scope_decision?.hunk_attributions ?? []).map((hunk) => (
-                    <tr key={hunk.hunk_id} data-testid="scope-hunk-row">
-                      <td>{hunk.hunk_id}</td>
-                      <td>{hunk.path}</td>
-                      <td>{hunk.role}</td>
-                      <td>{(hunk.serves_criteria ?? []).join(", ") || "—"}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            {(semantic?.scope_decision?.attribution_normalisations ?? []).length > 0 ? (
-              <p className="cid-note" data-testid="scope-hunk-normalisations">
-                {(semantic?.scope_decision?.attribution_normalisations ?? [])
-                  .map(
-                    (item) =>
-                      `${item.hunk_id} normalised from ${item.from_role} to ${item.to_role}${
-                        item.reason ? `: ${item.reason}` : ""
-                      }`,
-                  )
-                  .join("; ")}
-              </p>
-            ) : null}
-          </div>
-        ) : null}
       </div>
     </section>
   );
@@ -1254,113 +1212,109 @@ function DirectEvidenceItem({ item }: { item: PocSemanticEvidenceItemView }) {
 }
 
 const CROSS_TASK_LABELS: Record<string, string> = {
-  behaviour_change: "Behaviour change",
-  conflict_risk: "Conflict risk",
-  regression_risk: "Regression risk",
-  implements_other_task: "Implements another task",
-  possibly_impacted: "Possibly impacted",
-  no_impact: "No impact",
+  possibly_impacted: "Possibly Impacted",
+  behaviour_change: "Behaviour Change",
+  conflict_risk: "Conflict Risk",
+  regression_risk: "Regression Risk",
+  implements_other_task: "Implements Another Task",
 };
 
 const CROSS_TASK_ORDER = [
+  "possibly_impacted",
   "behaviour_change",
   "conflict_risk",
   "regression_risk",
   "implements_other_task",
-  "possibly_impacted",
-  "no_impact",
 ];
+
+function InlineCode({ value }: { value: string }) {
+  const parts = value.split(/(`[^`]+`)/g);
+  return (
+    <>
+      {parts.map((part, index) =>
+        part.startsWith("`") && part.endsWith("`") && part.length > 2 ? (
+          <code key={index}>{part.slice(1, -1)}</code>
+        ) : (
+          <Fragment key={index}>{part}</Fragment>
+        ),
+      )}
+    </>
+  );
+}
 
 function CrossTaskSection({ pullRequest, readable }: SectionProps) {
   const decision = pullRequest.scope.semantic?.scope_decision;
   const impacts = decision?.cross_task_impacts ?? [];
-  const notes = decision?.cross_task_notes ?? [];
-  const affected = impacts.filter((item) => item.impact_type !== "no_impact");
-  const quiet = impacts.filter((item) => item.impact_type === "no_impact");
+  const affected = impacts.filter((item) => CROSS_TASK_ORDER.includes(item.impact_type));
   return (
-    <ReportSection id="cross-task" title="Other tasks affected">
-      {notes.length > 0 ? (
-        <ul data-testid="cross-task-notes">
-          {notes.map((note) => (
-            <li key={note}>{text(readable(note))}</li>
-          ))}
-        </ul>
-      ) : null}
-      {impacts.length === 0 ? (
-        <p className="cid-note">No other-task assessment was published for this pull request.</p>
+    <ReportSection id="cross-task" title="Other Tasks Affected">
+      {affected.length === 0 ? (
+        <p className="cid-note" data-testid="cross-task-empty">
+          No other project tasks are potentially affected.
+        </p>
       ) : (
-        <>
-          {CROSS_TASK_ORDER.filter((kind) => kind !== "no_impact").map((kind) => {
-            const rows = affected.filter((item) => item.impact_type === kind);
-            if (rows.length === 0) return null;
-            return (
-              <div key={kind} data-testid={`cross-task-${kind}`}>
-                <h3>{CROSS_TASK_LABELS[kind]}</h3>
-                <ul>
-                  {rows.map((item) => (
-                    <li key={item.task_id}>
-                      <strong>{item.title}</strong> ({item.status})
-                      {item.delivery ? ` — ${item.delivery}` : ""}
-                      {item.severity ? ` — severity ${item.severity}` : ""} — {text(readable(item.reason))}
-                      {(item.affected_criteria ?? []).length > 0 ? (
-                        <ul>
-                          {(item.affected_criteria ?? []).map((criterion) => (
-                            <li key={criterion}>{criterion}</li>
-                          ))}
-                        </ul>
+        CROSS_TASK_ORDER.map((kind) => {
+          const rows = affected.filter((item) => item.impact_type === kind);
+          if (rows.length === 0) return null;
+          return (
+            <div key={kind} className="cid-cross-task-group" data-testid={`cross-task-${kind}`}>
+              <h3>{CROSS_TASK_LABELS[kind]}</h3>
+              <ul className="cid-cross-task-list">
+                {rows.map((item) => {
+                  const explanation = crossTaskExplanation(pullRequest, item, readable);
+                  return (
+                    <li key={item.task_id} className="cid-cross-task-card" data-testid="cross-task-card">
+                      <p className="cid-cross-task-task">
+                        <strong>{explanation.title}</strong>
+                        <Chip tone="neutral">{explanation.status}</Chip>
+                        <span data-testid="cross-task-type">{CROSS_TASK_LABELS[kind]}</span>
+                        {explanation.severity ? (
+                          <span data-testid="cross-task-severity">Severity: {explanation.severity}</span>
+                        ) : null}
+                        {explanation.delivery ? (
+                          <span data-testid="cross-task-delivery">{explanation.delivery}</span>
+                        ) : null}
+                      </p>
+                      <p data-testid="cross-task-reason">
+                        <InlineCode value={explanation.reason} />
+                      </p>
+                      {explanation.missing ? (
+                        <p data-testid="cross-task-missing">Missing: {explanation.missing}</p>
                       ) : null}
-                      {(item.evidence ?? []).length > 0 ? (
-                        <ul>
-                          {(item.evidence ?? []).map((line) => (
-                            <li key={line}>
-                              <code>{line}</code>
+                      {explanation.evidence.length > 0 ? (
+                        <ul className="cid-cross-task-evidence" data-testid="cross-task-evidence">
+                          {explanation.evidence.map((entry, index) => (
+                            <li key={`${entry.file}:${entry.lineNumber ?? index}:${entry.line}`}>
+                              {entry.file ? <code>{entry.file}</code> : null}
+                              {entry.symbol ? (
+                                <>
+                                  {entry.file ? " · " : null}
+                                  <code>{entry.symbol}</code>
+                                </>
+                              ) : null}
+                              {entry.lineNumber !== null ? (
+                                <>
+                                  {entry.file || entry.symbol ? " · " : null}
+                                  line {entry.lineNumber}
+                                </>
+                              ) : null}
+                              {entry.line.trim() ? (
+                                <>
+                                  {entry.file || entry.symbol || entry.lineNumber !== null ? " · " : null}
+                                  <code>{entry.line.trim()}</code>
+                                </>
+                              ) : null}
                             </li>
                           ))}
                         </ul>
                       ) : null}
                     </li>
-                  ))}
-                </ul>
-              </div>
-            );
-          })}
-          {quiet.length > 0 ? (
-            <details className="cid-cross-task-quiet" data-testid="cross-task-no-impact">
-              <summary>No impact ({quiet.length})</summary>
-              <ul>
-                {quiet.map((item) => (
-                  <li key={item.task_id}>
-                    {item.title}: {text(readable(item.reason))}
-                  </li>
-                ))}
+                  );
+                })}
               </ul>
-            </details>
-          ) : null}
-        </>
-      )}
-    </ReportSection>
-  );
-}
-
-function ImpactSection({ pullRequest, readable }: SectionProps) {
-  const impact = pullRequest.impact;
-  const summary = impactSummary(pullRequest);
-  return (
-    <ReportSection
-      id="impact"
-      title="Impact Analysis"
-      status={
-        <Chip tone={impact.status === "complete" ? "good" : "warn"}>
-          <span data-testid="impact-status">{impactStatusLabel(impact.status)}</span>
-        </Chip>
-      }
-    >
-      {summary ? (
-        <p data-testid="impact-summary">{summary}</p>
-      ) : (
-        <p className="cid-note" data-testid="impact-summary">
-          {text(readable(impact.explanation) || "Impact analysis is unavailable.")}
-        </p>
+            </div>
+          );
+        })
       )}
     </ReportSection>
   );

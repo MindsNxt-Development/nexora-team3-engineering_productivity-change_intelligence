@@ -7,9 +7,18 @@ this module so a rewritten expectation is exactly what the test compares.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
+from app.change_intelligence.analysis.cross_task_criteria import (
+    build_dependency_index,
+    refine_cross_task_criteria,
+)
+from app.change_intelligence.analysis.cross_task_impact import (
+    line_locations_from_sources,
+    publish_cross_task_impacts,
+)
 from app.change_intelligence.analysis.hunk_inventory import parse_file_hunks
 from app.change_intelligence.analysis.hunk_scope_verdict import (
     HunkAttribution,
@@ -27,7 +36,8 @@ _FINDING_KEYS = (
     "impact_type",
     "delivery",
     "severity",
-    "affected_criteria",
+    "reason",
+    "missing",
     "evidence",
 )
 
@@ -95,9 +105,70 @@ def cross_task_findings(impacts: list[dict[str, Any]] | None) -> list[dict[str, 
     for row in impacts or []:
         if str(row.get("impact_type") or "no_impact") == "no_impact":
             continue
-        findings.append({key: row.get(key) for key in _FINDING_KEYS})
+        findings.append(
+            {
+                key: row.get(key)
+                for key in _FINDING_KEYS
+                if key != "missing" or str(row.get("impact_type") or "") == "implements_other_task"
+            }
+        )
     findings.sort(key=lambda item: (str(item.get("task_id") or ""), str(item.get("impact_type") or "")))
     return findings
+
+
+def _base_from_patch(head: str | None, patch: str | None) -> str | None:
+    """Undo a unified patch against the head source."""
+    if head is None:
+        return None
+    if not patch:
+        return head
+    head_lines = head.splitlines()
+    base: list[str] = []
+    cursor = 0
+    in_hunk = False
+    for raw in patch.splitlines():
+        if raw.startswith("@@"):
+            match = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@", raw)
+            if not match:
+                return None
+            new_start = int(match.group(1))
+            target = max(new_start - 1, 0)
+            base.extend(head_lines[cursor:target])
+            cursor = target
+            in_hunk = True
+            continue
+        if not in_hunk:
+            continue
+        if raw.startswith("\\"):
+            continue
+        if raw.startswith("+"):
+            cursor += 1
+            continue
+        if raw.startswith("-"):
+            base.append(raw[1:])
+            continue
+        if raw.startswith(" ") or raw == "":
+            if cursor < len(head_lines):
+                base.append(head_lines[cursor])
+                cursor += 1
+            continue
+        break
+    base.extend(head_lines[cursor:])
+    text = "\n".join(base)
+    if head.endswith("\n") and text:
+        text += "\n"
+    return text
+
+
+def _replay_locations(case: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    sources: list[tuple[str, str | None, str | None]] = []
+    for item in case.get("files") or []:
+        head = item.get("head_source")
+        patch = item.get("patch")
+        if head is None:
+            continue
+        sources.append((str(item["path"]), _base_from_patch(str(head), patch), str(head)))
+    return line_locations_from_sources(sources)
 
 
 def replay_case(case: dict[str, Any]) -> dict[str, Any]:
@@ -125,6 +196,19 @@ def replay_case(case: dict[str, Any]) -> dict[str, Any]:
     if unmatched:
         raise AssertionError(f"{case['id']}: cached attribution missing for {unmatched}")
     impacts = list(case.get("cross_task_impacts") or [])
+    context = dict(case.get("criterion_context") or {})
+    if context:
+        sources = {
+            str(path): str(source or "")
+            for path, source in dict(context.get("sources") or {}).items()
+        }
+        patches = {str(item["path"]): str(item.get("patch") or "") for item in case["files"]}
+        tasks = {
+            str(task_id): [str(criterion) for criterion in criteria]
+            for task_id, criteria in dict(context.get("tasks") or {}).items()
+        }
+        index = build_dependency_index(sources, patches)
+        impacts = refine_cross_task_criteria([dict(item) for item in impacts], tasks, index)
     updated, _notes = promote_used_helpers(rows, hunks, cross_task_impacts=impacts)
     verdict = scope_verdict_from_hunks(updated).scope_verdict
     fulfilment = dict(case.get("fulfilment_labels") or {})
@@ -138,7 +222,9 @@ def replay_case(case: dict[str, Any]) -> dict[str, Any]:
         "scope_verdict": verdict,
         "hunk_roles": dict(sorted(roles.items())),
         "fulfilment_labels": dict(sorted(fulfilment.items())),
-        "cross_task_findings": cross_task_findings(impacts),
+        "cross_task_findings": cross_task_findings(
+            publish_cross_task_impacts(impacts, _replay_locations(case))
+        ),
     }
 
 

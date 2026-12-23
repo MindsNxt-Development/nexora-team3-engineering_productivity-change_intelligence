@@ -189,6 +189,10 @@ class ScopeDecisionRecord(CanonicalContext):
     # Each switch to JUDGE_FALLBACK_MODEL: stage, fallback_from, fallback_to, reason.
     judge_fallbacks: list[dict[str, object]] = Field(default_factory=list)
     # Other board tasks this pull request affects. Absent on older snapshots.
+    # Each record is task-level: impact_type, severity for conflict_risk,
+    # a one-line reason, and evidence as file/symbol/line. An
+    # implements_other_task record also carries delivery fully or partially
+    # and, when partial, a one-line missing summary.
     # A supports-only hunk that implements another task is relabelled unrelated
     # and the scope verdict is recomputed, lower only.
     cross_task_impacts: list[dict[str, object]] = Field(default_factory=list)

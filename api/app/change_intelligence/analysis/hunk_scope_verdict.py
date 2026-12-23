@@ -553,6 +553,8 @@ def _other_task_citations(cross_task_impacts: list[dict] | None) -> tuple[set[st
         if str(row.get("impact_type") or "") != "implements_other_task":
             continue
         for line in row.get("evidence") or []:
+            if isinstance(line, dict):
+                line = line.get("line") or ""
             text = _bare(str(line)).strip()
             if text:
                 cited_lines.add(text)

@@ -7,9 +7,12 @@
 - ticketing PR #1–#5
 
 Each case stores the cached hunk attributions, fulfilment labels, cross-task
-findings, pull-request patches, and head-file sources. The regression test
-replays the deterministic scope steps and compares the result with
-`expectations.json`.
+findings, pull-request patches, and head-file sources. Each case also stores
+`criterion_context`: the repository's Python sources at the pull-request head
+and the other tasks' acceptance criteria. The regression test replays the
+deterministic scope steps, including the internal cross-task criterion
+dependency check, publishes each cross-task finding at task level, and
+compares the result with `expectations.json`.
 
 ## Update expectations after a reviewed change
 

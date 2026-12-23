@@ -819,3 +819,275 @@ def test_implements_hunk_is_not_relabelled_when_it_also_serves_another_task() ->
     assert not lowered
     assert updated.scope_verdict == "in_scope"
     assert updated.hunk_attributions[0]["role"] == "implements"
+
+
+_BALANCE_SOURCES = {
+    "leave/models.py": """class LeaveRequest:
+    working_days: float
+    half_day: str | None = None
+    start_date: date
+""",
+    "leave/balances.py": """
+class AnnualBalance:
+    entitlement: int
+    used: float
+    pending: float
+
+    @property
+    def available(self) -> float:
+        return self.entitlement - self.used - self.pending
+
+
+def annual_balance(store, employee_id):
+    used = 0
+    pending = 0
+    for request in store.requests_for_employee(employee_id):
+        if request.status is RequestStatus.APPROVED:
+            used += request.working_days
+        elif request.status is RequestStatus.PENDING:
+            pending += request.working_days
+    return AnnualBalance(entitlement=employee.annual_entitlement, used=used, pending=pending)
+""",
+    "leave/half_day.py": """
+def submit_half_day_request(store, employee_id):
+    request = LeaveRequest(working_days=0.5, half_day="am")
+    return store.add_request(request)
+""",
+    "leave/store.py": """
+class LeaveStore:
+    def add_request(self, request):
+        self._requests[request.id] = request
+        return request
+
+    def requests_for_employee(self, employee_id):
+        return list(self._requests.values())
+""",
+}
+_BALANCE_PATCHES = {
+    "leave/models.py": "@@ -2,1 +2,2 @@\n-    working_days: int\n+    working_days: float\n+    half_day: str | None = None\n",
+    "leave/half_day.py": '@@ -0,0 +1,3 @@\n+def submit_half_day_request(store, employee_id):\n+    request = LeaveRequest(working_days=0.5, half_day="am")\n+    return store.add_request(request)\n',
+}
+_STATEMENT = [
+    "The statement shows the employee's entitlement, used days, pending days and available days.",
+    "Carried-forward days are shown separately from the base entitlement.",
+    "The statement lists each approved annual leave request with its dates and number of days.",
+    "Available days equal entitlement plus carried-forward days minus used days minus pending days.",
+]
+
+
+def _balance_index():
+    from app.change_intelligence.analysis.cross_task_criteria import (
+        build_dependency_index,
+    )
+
+    return build_dependency_index(_BALANCE_SOURCES, _BALANCE_PATCHES)
+
+
+def test_criterion_values_derived_from_changed_field_are_kept() -> None:
+    from app.change_intelligence.analysis.cross_task_criteria import (
+        refine_cross_task_criteria,
+    )
+
+    index = _balance_index()
+    assert index.depends("working_days")
+    assert index.depends("used")
+    assert not index.depends("entitlement")
+    rows = refine_cross_task_criteria(
+        [
+            {
+                "task_id": "team3:task:leave-balance-statement",
+                "impact_type": "possibly_impacted",
+                "affected_criteria": [_STATEMENT[0], _STATEMENT[1]],
+                "evidence": ["    working_days: float"],
+                "criteria": [],
+                "reason": "The pull request changes the type of working_days, which this task reads.",
+            }
+        ],
+        {"team3:task:leave-balance-statement": _STATEMENT},
+        index,
+    )
+    assert rows[0]["affected_criteria"] == [_STATEMENT[0], _STATEMENT[2], _STATEMENT[3]]
+    for item in rows[0]["criteria"]:
+        assert item["affected_value"]
+        assert item["derived_from"] == "working_days"
+        assert (
+            item["affected_value"].casefold() in item["criterion"].casefold()
+            or item["affected_value"] in item["criterion"]
+        )
+
+
+def test_judge_value_independent_of_changed_symbols_is_dropped() -> None:
+    from app.change_intelligence.analysis.cross_task_criteria import (
+        refine_cross_task_criteria,
+    )
+
+    index = _balance_index()
+    rows = refine_cross_task_criteria(
+        [
+            {
+                "task_id": "team3:task:leave-balance-statement",
+                "impact_type": "possibly_impacted",
+                "affected_criteria": [_STATEMENT[1]],
+                "evidence": ["    working_days: float"],
+                "criteria": [
+                    {
+                        "criterion": _STATEMENT[1],
+                        "affected_value": "Carried-forward days",
+                        "derived_from": "working_days",
+                    }
+                ],
+            }
+        ],
+        {"team3:task:leave-balance-statement": _STATEMENT},
+        index,
+    )
+    assert _STATEMENT[1] not in rows[0]["affected_criteria"]
+
+
+def test_cross_task_judge_returns_task_level_output() -> None:
+    import json
+
+    from app.change_intelligence.analysis.cross_task_impact import _SYSTEM, _parse_reply
+
+    assert "Judge each task as a whole" in _SYSTEM
+    assert "affected_value" not in _SYSTEM
+    assert "List a criterion only when" not in _SYSTEM
+    assert "evidence_lines must be copied verbatim" in _SYSTEM
+    task = _task(
+        task_id="team3:task:leave-balance-statement", acceptance_criteria=_STATEMENT
+    )
+    parsed = _parse_reply(
+        json.dumps(
+            {
+                "tasks": [
+                    {
+                        "task_id": task.task_id,
+                        "impact_type": "possibly_impacted",
+                        "evidence_lines": ["    working_days: float"],
+                        "reason": "The statement reads working_days.",
+                        "delivery": "",
+                        "missing": "",
+                    }
+                ]
+            }
+        ),
+        [task],
+    )
+    row = parsed[task.task_id]
+    assert row["task_level"] is True
+    assert row["evidence_lines"] == ["    working_days: float"]
+    assert row["criteria"] == []
+
+    reach = {
+        "changed_lines": ["    working_days: float"],
+        "files": {"leave/models.py"},
+        "symbols": [{"name": "working_days", "kind": "modified"}],
+        "renames": [],
+        "callers": [],
+        "side_hunks": [],
+        "facts": [],
+    }
+    kept = _apply_rules(
+        task,
+        row,
+        status="to_do",
+        repository="acme/app",
+        reach=reach,
+        code=CodeMap(),
+        links=[],
+    )
+    assert kept["impact_type"] == "possibly_impacted"
+    assert kept["evidence"] == ["    working_days: float"]
+
+    vetoed = _apply_rules(
+        task,
+        {**row, "evidence_lines": ["not a changed line"]},
+        status="to_do",
+        repository="acme/app",
+        reach=reach,
+        code=CodeMap(),
+        links=[],
+    )
+    assert vetoed["impact_type"] == "no_impact"
+
+
+def test_published_cross_task_record_is_task_level() -> None:
+    from app.change_intelligence.analysis.cross_task_impact import (
+        line_locations_from_sources,
+        publish_cross_task_impacts,
+    )
+
+    base = "class LeaveRequest:\n    working_days: int\n"
+    head = "class LeaveRequest:\n    working_days: float\n"
+    locations = line_locations_from_sources([("leave/models.py", base, head)])
+    published = publish_cross_task_impacts(
+        [
+            {
+                "task_id": "team3:task:leave-balance-statement",
+                "title": "Leave Balance Statement",
+                "status": "To Do",
+                "repository": "acme/leave",
+                "impact_type": "possibly_impacted",
+                "affected_criteria": ["The statement shows used days."],
+                "criteria": [{"criterion": "The statement shows used days."}],
+                "evidence": ["    working_days: float"],
+                "reason": "The statement reads working_days.",
+                "confidence": "medium",
+                "delivery": None,
+                "severity": None,
+            },
+            {
+                "task_id": "team3:task:overlap",
+                "title": "Overlap",
+                "status": "In Progress",
+                "repository": "acme/leave",
+                "impact_type": "conflict_risk",
+                "affected_criteria": ["Overlap is rejected."],
+                "evidence": ["    working_days: float"],
+                "reason": "Both pull requests edit working_days.",
+                "confidence": "high",
+                "delivery": None,
+                "severity": "low",
+            },
+            {
+                "task_id": "team3:task:statement",
+                "title": "Statement",
+                "status": "To Do",
+                "repository": "acme/leave",
+                "impact_type": "implements_other_task",
+                "affected_criteria": ["The statement shows pending days."],
+                "criteria": [
+                    {
+                        "criterion": "The statement shows pending days.",
+                        "delivery": "partially",
+                        "missing_parts": ["pending days"],
+                        "cases": [{"case": "pending days", "covered": False}],
+                    }
+                ],
+                "evidence": ["    working_days: float"],
+                "reason": "Partially implemented: The statement shows pending days.: pending days. The PR builds the statement.",
+                "task_reason": "The PR builds the statement.",
+                "confidence": "medium",
+                "delivery": "partially",
+                "severity": None,
+            },
+        ],
+        locations,
+    )
+    for row in published:
+        assert "affected_criteria" not in row
+        assert "criteria" not in row
+        assert row["evidence"] == [
+            {
+                "file": "leave/models.py",
+                "symbol": "working_days",
+                "line": "    working_days: float",
+                "line_number": 2,
+            }
+        ]
+    assert published[0]["reason"] == "The statement reads working_days."
+    assert published[0]["severity"] is None
+    assert published[1]["severity"] == "low"
+    assert published[2]["delivery"] == "partially"
+    assert published[2]["missing"] == "pending days not included"
+    assert published[2]["reason"] == "The PR builds the statement."

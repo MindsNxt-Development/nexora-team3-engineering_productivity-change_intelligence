@@ -34,6 +34,8 @@ export function readableFor(pullRequest: PocPullRequest): Readable {
       .replace(/github:repository:[\w.-]+/g, pullRequest.repository_name)
       .replace(/\s*@[0-9a-f]{7,}\b/g, "")
       .replace(/\b(?:req|rd-\w+|team\d+)[\w-]*:[\w:.#-]+/g, "")
+      .replace(/\b[\w./-]+\.[A-Za-z0-9]+#\d+\b/g, "")
+      .replace(/\bNormalised hunk\s+from\s+\w+\s+to\s+\w+:\s*[^.]*\.?/gi, "")
       .replace(/\b[a-z][\w-]*:[0-9a-f]{8,}(?::[\w-]+)*/g, "")
       .replace(/\s*\(Phase [\d.]+\)/g, "")
       .replace(/\bPR→task\b/g, "pull request to task")
@@ -1776,6 +1778,177 @@ export function formatScore(score: number): string {
 export function riskLabel(name: string, capitalise = false): string {
   const label = name.replaceAll("_", " ").replace(/\bci\b/gi, "CI");
   return capitalise ? label.charAt(0).toUpperCase() + label.slice(1) : label;
+}
+
+type CrossTaskImpact = NonNullable<
+  NonNullable<NonNullable<PocPullRequest["scope"]["semantic"]>["scope_decision"]>["cross_task_impacts"]
+>[number];
+
+export interface CrossTaskEvidence {
+  file: string;
+  symbol: string;
+  line: string;
+  lineNumber: number | null;
+}
+
+export interface CrossTaskExplanation {
+  title: string;
+  status: string;
+  reason: string;
+  delivery: "fully" | "partially" | null;
+  missing: string;
+  severity: string | null;
+  evidence: CrossTaskEvidence[];
+}
+
+const TYPE_NAMES: Record<string, string> = {
+  int: "an integer",
+  integer: "an integer",
+  float: "a fractional number",
+  str: "text",
+  string: "text",
+  bool: "true or false",
+  boolean: "true or false",
+};
+
+function plainType(value: string): string {
+  const key = value.trim().toLowerCase();
+  return TYPE_NAMES[key] ?? `\`${value.trim()}\``;
+}
+
+function bareLine(line: string): string {
+  return line[0] === "+" || line[0] === "-" || line[0] === " " ? line.slice(1) : line;
+}
+
+function fieldType(line: string, field: string): string | null {
+  const match = new RegExp(`^\\s*${field}\\s*:\\s*([^,=(]+)`).exec(bareLine(line));
+  return match ? match[1].trim() : null;
+}
+
+function typeChange(pullRequest: PocPullRequest, field: string): { before: string | null; after: string | null } {
+  let before: string | null = null;
+  let after: string | null = null;
+  const hunks = pullRequest.scope.semantic?.scope_decision?.hunk_attributions ?? [];
+  for (const hunk of hunks) {
+    for (const line of hunk.evidence_lines ?? []) {
+      const kind = fieldType(line, field);
+      if (!kind) continue;
+      if (line.startsWith("-")) before = kind;
+      if (line.startsWith("+")) after = kind;
+    }
+  }
+  return { before, after };
+}
+
+function fractionalExample(pullRequest: PocPullRequest, field: string): string | null {
+  const hunks = pullRequest.scope.semantic?.scope_decision?.hunk_attributions ?? [];
+  for (const hunk of hunks) {
+    for (const line of hunk.evidence_lines ?? []) {
+      if (!line.startsWith("+")) continue;
+      const match = new RegExp(`\\b${field}\\s*=\\s*(\\d+\\.\\d+)`).exec(bareLine(line));
+      if (match) return match[1];
+    }
+  }
+  return null;
+}
+
+function cleanReason(value: string): string {
+  return value
+    .replace(/^(?:Fully implemented|Largely implemented|Partially implemented)\.\s*/i, "")
+    .replace(/^(?:Largely|Partially) implemented:\s*/i, "")
+    .replace(/\bPartial:\s*/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function asSentence(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) return "";
+  const body = trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
+  return /[.!?]$/.test(body) ? body : `${body}.`;
+}
+
+function taskTitle(item: CrossTaskImpact, readable: Readable): string {
+  const title = readable(item.title).trim();
+  if (title && !/^(?:team\d+:|req:)/i.test(title)) return title;
+  return "Another project task";
+}
+
+function evidenceRows(item: CrossTaskImpact): CrossTaskEvidence[] {
+  const rows: CrossTaskEvidence[] = [];
+  for (const entry of item.evidence ?? []) {
+    if (typeof entry === "string") {
+      if (entry.trim()) rows.push({ file: "", symbol: "", line: entry, lineNumber: null });
+      continue;
+    }
+    const line = entry.line ?? "";
+    if (!line.trim() && !entry.file) continue;
+    rows.push({
+      file: entry.file ?? "",
+      symbol: entry.symbol ?? "",
+      line,
+      lineNumber: typeof entry.line_number === "number" ? entry.line_number : null,
+    });
+  }
+  return rows.slice(0, 3);
+}
+
+function oneLineReason(pullRequest: PocPullRequest, item: CrossTaskImpact, title: string, reason: string): string {
+  const typeMatch = /changes the type of ([A-Za-z_]\w*)/i.exec(reason);
+  if (typeMatch) {
+    const field = typeMatch[1];
+    const { before, after } = typeChange(pullRequest, field);
+    const evidenceAfter = evidenceRows(item)
+      .map((entry) => fieldType(entry.line, field))
+      .find((value): value is string => Boolean(value));
+    const next = after ?? evidenceAfter ?? null;
+    const example = fractionalExample(pullRequest, field);
+    if (before && next && before !== next) {
+      const fractional = next.toLowerCase() === "float" && (before.toLowerCase() === "int" || before.toLowerCase() === "integer");
+      const now = fractional
+        ? `a fractional number${example ? ` such as \`${example}\`` : ""}`
+        : plainType(next);
+      return `This PR changes \`${field}\` from ${plainType(before)} to ${now}, which ${title} may depend on.`;
+    }
+    return `This PR changes how \`${field}\` is represented, which ${title} may depend on.`;
+  }
+  const behaviour = /A modified symbol changes behaviour this task's criteria rely on:\s*([A-Za-z_]\w*)/i.exec(reason);
+  if (behaviour) {
+    return `This PR changes how \`${behaviour[1]}\` behaves, and ${title} relies on that behaviour.`;
+  }
+  const overlap = /Both pull requests edit ([A-Za-z_]\w*)/i.exec(reason);
+  if (overlap) {
+    return `This PR and another pull request both change \`${overlap[1]}\`, so the two may overlap.`;
+  }
+  const renamed = /removes or renames ([A-Za-z_]\w*)/i.exec(reason);
+  if (renamed) {
+    return `This PR removes or renames \`${renamed[1]}\`, which ${title} may still rely on.`;
+  }
+  if (reason) return asSentence(reason.replace(/^The pull request\b/i, "This PR"));
+  return `This PR changes code that ${title} may depend on.`;
+}
+
+export function crossTaskExplanation(
+  pullRequest: PocPullRequest,
+  item: CrossTaskImpact,
+  readable: Readable,
+): CrossTaskExplanation {
+  const title = taskTitle(item, readable);
+  const status = readable(item.status).trim() || "Status not given";
+  const delivers = item.impact_type === "implements_other_task";
+  const deliveryValue = (item.delivery ?? "").toLowerCase();
+  const delivery = delivers ? (deliveryValue === "fully" ? "fully" : "partially") : null;
+  const missing = delivers && delivery === "partially" ? (item.missing ?? "").trim() : "";
+  const severity = item.impact_type === "conflict_risk" ? (item.severity ?? "").trim() || null : null;
+  return {
+    title,
+    status,
+    reason: oneLineReason(pullRequest, item, title, cleanReason(readable(item.reason))),
+    delivery,
+    missing,
+    severity,
+    evidence: evidenceRows(item),
+  };
 }
 
 export function riskFactors(pullRequest: PocPullRequest): Array<{ name: string; score: number }> {

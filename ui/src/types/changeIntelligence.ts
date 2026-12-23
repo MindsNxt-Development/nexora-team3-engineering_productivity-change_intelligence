@@ -340,6 +340,7 @@ export interface PocSemanticScopeView {
       role: string;
       serves_criteria?: string[];
       what_it_does?: string;
+      evidence_lines?: string[];
     }>;
     attribution_normalisations?: Array<{
       hunk_id: string;
@@ -355,10 +356,19 @@ export interface PocSemanticScopeView {
       repository: string;
       impact_type: string;
       affected_criteria?: string[];
-      evidence?: string[];
+      evidence?: Array<
+        | string
+        | {
+            file?: string;
+            symbol?: string;
+            line?: string;
+            line_number?: number | null;
+          }
+      >;
       reason: string;
       confidence?: string;
       delivery?: string | null;
+      missing?: string | null;
       severity?: string | null;
     }>;
     cross_task_notes?: string[];

@@ -17,7 +17,6 @@ const SECTION_IDS = [
   "code",
   "scope",
   "cross-task",
-  "impact",
   "risk",
   "tests",
   "validation",
@@ -67,13 +66,206 @@ describe("PullRequestReportPage", () => {
     expect(screen.getByTestId("pr-report-page").textContent).not.toMatch(INTERNAL_ID);
   });
 
-  it("groups other affected tasks and collapses tasks with no impact", async () => {
+  it("shows only meaningfully affected tasks and hides no-impact tasks", async () => {
     await openReport(88);
     const section = screen.getByTestId("report-section-cross-task");
-    expect(section).toHaveTextContent("Other tasks affected");
+    expect(section).toHaveTextContent("Other Tasks Affected");
     expect(section).toHaveTextContent("Export orders");
-    expect(section).toHaveTextContent("Export writes a header row.");
-    expect(within(section).getByTestId("cross-task-no-impact")).toHaveTextContent("Other repository task");
+    expect(section).toHaveTextContent("To Do");
+    expect(section).toHaveTextContent("Implements Another Task");
+    expect(section).toHaveTextContent("partially");
+    expect(section).toHaveTextContent("Missing: header row not included");
+    expect(section).toHaveTextContent("shopcore/orders.py");
+    expect(section).toHaveTextContent("export_orders");
+    expect(section).toHaveTextContent("line 12");
+    expect(section).toHaveTextContent("def export_orders()");
+    expect(section).not.toHaveTextContent("Why it matters:");
+    expect(section).not.toHaveTextContent("Export writes a header row.");
+    expect(section).not.toHaveTextContent("Other repository task");
+    expect(section).not.toHaveTextContent("No impact");
+    expect(section).not.toHaveTextContent("different repository");
+    expect(within(section).queryByTestId("cross-task-no-impact")).not.toBeInTheDocument();
+    expect(within(section).queryByTestId("cross-task-notes")).not.toBeInTheDocument();
+  });
+
+  it("explains a possibly impacted task in plain language", async () => {
+    const patched = structuredClone(dashboard);
+    const target = patched.pull_requests.find((item) => item.pull_request_number === 88);
+    expect(target?.scope.semantic?.scope_decision).toBeTruthy();
+    target!.scope.semantic!.scope_decision!.cross_task_notes = [
+      "Boards loaded: 5033024870, 5033062203",
+      "Other tasks were selected from every loaded board.",
+    ];
+    target!.scope.semantic!.scope_decision!.hunk_attributions = [
+      {
+        hunk_id: "leave/models.py#1",
+        path: "leave/models.py",
+        role: "supports",
+        serves_criteria: ["req:ac:team3:task:half-day-leave:2"],
+        what_it_does: "Changes the LeaveRequest model to allow working_days to be a float.",
+        evidence_lines: ["-    working_days: int", "+    working_days: float", "+        working_days=0.5,"],
+      },
+    ];
+    target!.scope.semantic!.scope_decision!.cross_task_impacts = [
+      {
+        task_id: "team3:task:leave-balance-statement",
+        title: "Leave Balance Statement",
+        status: "To Do",
+        repository: "example/leave",
+        impact_type: "possibly_impacted",
+        affected_criteria: [
+          "The statement shows the employee's entitlement, used days, pending days and available days.",
+          "Carried-forward days are shown separately from the base entitlement.",
+        ],
+        evidence: [
+          {
+            file: "leave/models.py",
+            symbol: "working_days",
+            line: "    working_days: float",
+            line_number: 18,
+          },
+        ],
+        reason: "The pull request changes the type of working_days, which this task reads.",
+        confidence: "medium",
+      },
+      {
+        task_id: "team3:task:sick-leave-certificate",
+        title: "Sick Leave Certificate",
+        status: "In Progress",
+        repository: "example/leave",
+        impact_type: "conflict_risk",
+        severity: "low",
+        evidence: [
+          {
+            file: "leave/models.py",
+            symbol: "LeaveRequest",
+            line: "    working_days: float",
+            line_number: 18,
+          },
+        ],
+        reason: "Both pull requests edit working_days.",
+        confidence: "high",
+      },
+      {
+        task_id: "team3:task:half-day",
+        title: "Half-Day Leave Requests",
+        status: "To Do",
+        repository: "example/leave",
+        impact_type: "implements_other_task",
+        delivery: "fully",
+        missing: "",
+        evidence: [
+          {
+            file: "leave/models.py",
+            symbol: "half_day",
+            line: "    half_day: bool = False",
+            line_number: 19,
+          },
+        ],
+        reason: "The pull request delivers half-day leave.",
+        confidence: "medium",
+      },
+      {
+        task_id: "team2:task:other-repo",
+        title: "Other repository task",
+        status: "To Do",
+        repository: "example/other",
+        impact_type: "no_impact",
+        affected_criteria: [],
+        evidence: [],
+        reason: "different repository",
+        confidence: "high",
+      },
+    ];
+    vi.mocked(getChangeIntelligenceDashboard).mockResolvedValue(patched);
+    const report = await openReport(88);
+    const section = screen.getByTestId("report-section-cross-task");
+    expect(section).toHaveTextContent("Possibly Impacted");
+    expect(section).toHaveTextContent("Leave Balance Statement");
+    expect(section).toHaveTextContent("To Do");
+    expect(section).toHaveTextContent(
+      "This PR changes working_days from an integer to a fractional number such as 0.5, which Leave Balance Statement may depend on.",
+    );
+    expect(section).toHaveTextContent("leave/models.py");
+    expect(section).toHaveTextContent("working_days: float");
+    expect(section).toHaveTextContent("line 18");
+    expect(section).toHaveTextContent("Conflict Risk");
+    expect(section).toHaveTextContent("Severity: low");
+    expect(within(section).getAllByTestId("cross-task-severity")).toHaveLength(1);
+    expect(section).toHaveTextContent("fully");
+    expect(within(section).queryAllByTestId("cross-task-missing")).toHaveLength(0);
+    expect(section).not.toHaveTextContent("Why it matters:");
+    expect(section).not.toHaveTextContent(
+      "The statement shows the employee's entitlement, used days, pending days and available days.",
+    );
+    expect(section).not.toHaveTextContent("Boards loaded");
+    expect(section).not.toHaveTextContent("5033024870");
+    expect(section).not.toHaveTextContent("Other tasks were selected");
+    expect(section).not.toHaveTextContent("Other repository task");
+    expect(section).not.toHaveTextContent("different repository");
+    expect(report).not.toHaveTextContent("Hunk attribution");
+    expect(report).not.toHaveTextContent("leave/models.py#1");
+    expect(report.textContent).not.toMatch(/req:ac:/);
+    expect(screen.queryByTestId("scope-hunk-attributions")).not.toBeInTheDocument();
+  });
+
+  it("says no other project tasks are potentially affected when none are", async () => {
+    const patched = structuredClone(dashboard);
+    const target = patched.pull_requests.find((item) => item.pull_request_number === 88);
+    expect(target?.scope.semantic?.scope_decision).toBeTruthy();
+    target!.scope.semantic!.scope_decision!.cross_task_notes = ["Boards loaded: 5033024870"];
+    target!.scope.semantic!.scope_decision!.cross_task_impacts = [
+      {
+        task_id: "team2:task:other-repo",
+        title: "Other repository task",
+        status: "To Do",
+        repository: "example/other",
+        impact_type: "no_impact",
+        affected_criteria: [],
+        evidence: [],
+        reason: "different repository",
+        confidence: "high",
+      },
+    ];
+    vi.mocked(getChangeIntelligenceDashboard).mockResolvedValue(patched);
+    await openReport(88);
+    const section = screen.getByTestId("report-section-cross-task");
+    expect(section).toHaveTextContent("No other project tasks are potentially affected.");
+    expect(section).not.toHaveTextContent("Other repository task");
+    expect(section).not.toHaveTextContent("Possibly Impacted");
+    expect(section).not.toHaveTextContent("Boards loaded");
+  });
+
+  it("does not show hunk attribution or the duplicate impact summary", async () => {
+    const patched = structuredClone(dashboard);
+    const target = patched.pull_requests.find((item) => item.pull_request_number === 88);
+    expect(target?.scope.semantic?.scope_decision).toBeTruthy();
+    target!.scope.semantic!.scope_decision!.hunk_attributions = [
+      {
+        hunk_id: "shopcore/checkout.py#1",
+        path: "shopcore/checkout.py",
+        role: "implements",
+        serves_criteria: ["req:ac:team3:task:reserve:1"],
+        what_it_does: "Reserves inventory.",
+      },
+    ];
+    target!.scope.semantic!.scope_decision!.attribution_normalisations = [
+      {
+        hunk_id: "shopcore/checkout.py#1",
+        from_role: "unrelated",
+        to_role: "supports",
+        reason: "used by checkout",
+      },
+    ];
+    vi.mocked(getChangeIntelligenceDashboard).mockResolvedValue(patched);
+    const report = await openReport(88);
+    expect(screen.queryByTestId("scope-hunk-attributions")).not.toBeInTheDocument();
+    expect(report).not.toHaveTextContent("Hunk attribution");
+    expect(report).not.toHaveTextContent("shopcore/checkout.py#1");
+    expect(report.textContent).not.toMatch(/req:ac:/);
+    expect(screen.queryByTestId("report-section-impact")).not.toBeInTheDocument();
+    expect(report).not.toHaveTextContent("Impact Analysis");
+    expect(report).not.toHaveTextContent("other dependent file");
   });
 
   it("shows only the task name and description", async () => {
@@ -345,19 +537,14 @@ describe("PullRequestReportPage", () => {
     expect(screen.queryByTestId("scope-criterion-confidence")).not.toBeInTheDocument();
   });
 
-  it("shows a short impact summary without dependency lists or coverage diagnostics", async () => {
-    await openReport(88);
-    const impact = screen.getByTestId("report-section-impact");
-    expect(screen.getByTestId("impact-summary")).toHaveTextContent(
-      "2 files changed; 1 other dependent file was identified.",
-    );
-    expect(impact).not.toHaveTextContent("called from");
-    expect(impact).not.toHaveTextContent("Unresolved");
-    expect(impact).not.toHaveTextContent("Analysis detail");
-    expect(impact).not.toHaveTextContent("Limitations");
-    expect(impact).not.toHaveTextContent("Why impact coverage is incomplete");
-    expect(screen.queryByTestId("impact-coverage-gaps")).not.toBeInTheDocument();
-    expect(impact.querySelector("details")).toBeNull();
+  it("does not repeat the impact analysis summary", async () => {
+    const report = await openReport(88);
+    expect(screen.queryByTestId("report-section-impact")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("impact-summary")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("impact-status")).not.toBeInTheDocument();
+    expect(report).not.toHaveTextContent("Impact Analysis");
+    expect(report).not.toHaveTextContent("other dependent file");
+    expect(screen.queryByRole("button", { name: "Impact" })).not.toBeInTheDocument();
   });
 
   it("keeps the risk level, a concise explanation and the factors, without evidence or limitations", async () => {
@@ -496,69 +683,19 @@ describe("PullRequestReportPage", () => {
     expect(overview).not.toHaveTextContent("Analysed");
   });
 
-  it("takes the impact status from the explicit status field", async () => {
-    await openReport(88);
-    expect(screen.getByTestId("impact-status")).toHaveTextContent("Complete");
+  it("keeps the impact analysis summary off the report for every impact status", async () => {
+    const report = await openReport(88);
+    expect(screen.queryByTestId("report-section-impact")).not.toBeInTheDocument();
+    expect(report).not.toHaveTextContent("Impact Analysis");
+    expect(report).not.toHaveTextContent("other dependent file");
     expect(screen.queryByTestId("impact-coverage-gaps")).not.toBeInTheDocument();
   });
 
-  it("keeps a complete impact complete when only generic limitations are present", async () => {
-    const [pr88, ...rest] = dashboard.pull_requests;
-    vi.mocked(getChangeIntelligenceDashboard).mockResolvedValue({
-      ...dashboard,
-      pull_requests: [
-        {
-          ...pr88,
-          impact: {
-            ...pr88.impact,
-            limitations: ["Static analysis cannot prove runtime behaviour."],
-          },
-        },
-        ...rest,
-      ],
-    });
-    await openReport(88);
-    expect(screen.getByTestId("impact-status")).toHaveTextContent("Complete");
-    expect(screen.getByTestId("report-section-impact")).not.toHaveTextContent("Partial");
-  });
-
-  it("keeps partial impact as a status and short summary without unresolved-import diagnostics", async () => {
-    await openReport(90);
-    expect(screen.getByTestId("impact-status")).toHaveTextContent("Partial");
-    expect(screen.getByTestId("impact-summary")).toHaveTextContent(
-      "1 file changed; no other dependent files were identified.",
-    );
-    const impact = screen.getByTestId("report-section-impact");
-    expect(impact).not.toHaveTextContent("Unresolved internal import");
-    expect(impact).not.toHaveTextContent("shopcore.reservation_events");
-    expect(screen.queryByTestId("impact-coverage-gaps")).not.toBeInTheDocument();
-  });
-
-  it("shows an insufficient-evidence impact status without coverage-gap diagnostics", async () => {
-    const [pr88, ...rest] = dashboard.pull_requests;
-    vi.mocked(getChangeIntelligenceDashboard).mockResolvedValue({
-      ...dashboard,
-      pull_requests: [
-        {
-          ...pr88,
-          impact: {
-            ...pr88.impact,
-            status: "insufficient_evidence",
-            status_explanation: "Dependency traversal was not run, so the impact of this change was not assessed.",
-          },
-        },
-        ...rest,
-      ],
-    });
-    await openReport(88);
-    expect(screen.getByTestId("impact-status")).toHaveTextContent("Insufficient evidence");
-    expect(screen.getByTestId("impact-summary")).toHaveTextContent(
-      "2 files changed; 1 other dependent file was identified.",
-    );
-    expect(screen.queryByTestId("impact-coverage-gaps")).not.toBeInTheDocument();
-    expect(screen.getByTestId("report-section-impact")).not.toHaveTextContent(
-      "Dependency traversal was not run",
-    );
+  it("does not show a partial impact summary", async () => {
+    const report = await openReport(90);
+    expect(screen.queryByTestId("report-section-impact")).not.toBeInTheDocument();
+    expect(report).not.toHaveTextContent("no other dependent files were identified");
+    expect(report).not.toHaveTextContent("Unresolved internal import");
   });
 
   it("lists out-of-scope paths without per-file reason diagnostics", async () => {
@@ -782,9 +919,7 @@ describe("PullRequestReportPage", () => {
   it("uses singular wording for a single changed file", async () => {
     await openReport(90);
     expect(within(screen.getByTestId("report-section-code")).getByText("1 file")).toBeInTheDocument();
-    expect(screen.getByTestId("impact-summary")).toHaveTextContent(
-      "1 file changed; no other dependent files were identified.",
-    );
+    expect(screen.queryByTestId("impact-summary")).not.toBeInTheDocument();
   });
 
   it("styles readiness and risk badges differently", async () => {
@@ -808,7 +943,10 @@ describe("PullRequestReportPage", () => {
     expect(screen.getByTestId("scope-criteria-empty")).toHaveTextContent(
       "No acceptance criteria or inferred requirements were available",
     );
-    expect(screen.getByTestId("report-section-impact")).toHaveTextContent("Impact analysis is unavailable.");
+    expect(screen.queryByTestId("report-section-impact")).not.toBeInTheDocument();
+    expect(screen.getByTestId("report-section-cross-task")).toHaveTextContent(
+      "No other project tasks are potentially affected.",
+    );
     expect(screen.getByTestId("report-section-overview")).toHaveTextContent("Not supplied");
     expect(screen.getByTestId("readiness-summary")).toHaveTextContent("Task mapping unavailable.");
     expect(screen.getByTestId("readiness-highlights")).toHaveTextContent("Task mapping unavailable");
